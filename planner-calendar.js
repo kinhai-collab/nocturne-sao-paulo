@@ -14,9 +14,29 @@ async function loadCalendarStatus(force=false) {
   try {calendarAccount=await api('calendar-status');calendarStatusAt=Date.now();}
   catch {calendarAccount=null;}
 }
+const calendarOnboardingKey = 'enkai-calendar-offer-seen';
+let calendarOnboardingActive = false;
+let calendarOnboardingSeen = false;
+function calendarOnboardingMarkup() {
+  if (!credential || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
+  if (!calendarOnboardingActive) {
+    if (calendarOnboardingSeen) return '';
+    try { if (localStorage.getItem(calendarOnboardingKey)) return ''; } catch {}
+    calendarOnboardingActive = true;
+    calendarOnboardingSeen = true;
+    try { localStorage.setItem(calendarOnboardingKey, '1'); } catch {}
+  }
+  return '<section class="card stack calendar-onboarding"><h2>Want to connect your calendar?</h2><p>Connecting is optional. Enkai checks free/busy only: it reads only when you\'re busy (event start and end times and your own busy/response status), never event titles, descriptions, locations or other attendees. Only you see your conflicts; conflict details are not saved in the Enkai database.</p><p>Enkai stores your calendar account email, provider identifier, connection status and encrypted refresh credential in private server storage. Disconnect in Settings to remove Enkai’s stored calendar credential; existing calendar events remain. Event identifiers and sync status are stored to manage dinner invitations.</p><p>Your dinner availability is processed privately to find a time and deleted after the dinner.</p><div class="row"><button type="button" data-action="calendar-onboarding-connect">Connect calendar</button><button type="button" data-action="calendar-onboarding-dismiss">Not now</button></div><a href="privacy.html">Calendar privacy</a></section>';
+}
+function dismissCalendarOnboarding() {
+  calendarOnboardingActive = false;
+  try { localStorage.setItem(calendarOnboardingKey, '1'); } catch {}
+  document.querySelectorAll('.calendar-onboarding').forEach(node => node.remove());
+  render();
+}
 function calendarSettingsMarkup() {
   return '<section class="card stack calendar-settings"><h2>Your calendars</h2><p>Check your Google primary calendar and Outlook default calendar for conflicts. Confirmed dinners can send and accept calendar invitations.</p>'+
-    '<small>Enkai checks only free/busy times, never event titles. Only you see your conflict details. Connecting is optional; you can still vote and RSVP without it.</small>'+
+    '<small>Enkai checks free/busy only: it reads only when you\'re busy (event start and end times and your own busy/response status), never event titles, descriptions, locations or other attendees. Only you see your conflicts. Conflict details are not saved in the Enkai database. Connecting is optional; you can still vote and RSVP without it.</small>'+
     ['google','microsoft'].map(p=>{
       const c=calendarAccount?.connections?.find(c=>c.provider===p),primary=calendarAccount?.preferredProvider===p;
       return '<div class="calendar-provider stack"><strong>'+calendarNames[p]+'</strong>'+(c?'<small>'+escape(c.email)+' · '+(c.status==='connected'?'Connected':'Reconnect needed')+'</small>':'')+
@@ -114,6 +134,8 @@ async function refreshCalendars(force=false) {
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-action]');if(!button)return;
   const action=button.dataset.action,p=button.dataset.provider;
+  if(action==='calendar-onboarding-dismiss')dismissCalendarOnboarding();
+  if(action==='calendar-onboarding-connect') {dismissCalendarOnboarding();await loadCalendarStatus();showCalendarSettings();}
   if(action==='calendar-settings') {await loadCalendarStatus();showCalendarSettings();}
   if(action==='calendar-connect')connectCalendar(p);
   if(action==='calendar-back'&&activeMeal)mealDetails(state.meals.find(m=>m.id===activeMeal.id)||activeMeal);

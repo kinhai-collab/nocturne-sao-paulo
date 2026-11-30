@@ -30,7 +30,7 @@ function harness(responses = {}) {
     show(title,html){screens.push({title,html});panel.innerHTML=html;panel.open=true;},
     message:text=>messages.push(text),render(){},persistOpenDraft(){},loadDinnerPhoto(){},
     dinnerPhotoMarkup:()=>'',setMealAddress(value){context.pendingMealId=value;},
-    mealDetails(meal){screens.push({meal});context.activeMeal=meal;},
+    mealDetails(meal){screens.push({meal});context.activeMeal=meal;},calendarOnboardingMarkup:()=>'',
     api:async(action,payload={})=>{
       calls.push({action,payload:plain(payload)});
       if(action in responses) {

@@ -36,6 +36,7 @@ function renderDinner(meal, receipt = false, options = {}) {
     isPolling: meal => !finalPlan(meal), timeZoneSelector: () => '', restaurantPicker: () => '', timeInput: () => '',
     attendanceLabels: { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' }, statuses: ['Unbooked'],
     connectedCalendars: () => [], hasConflict: () => false,
+    calendarOnboardingMarkup: () => '',
   });
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8')+'\nconnectionReceipt=receiptData;', context);
   vm.runInContext(section(mobile, 'function noneChoice(', '\nfunction wizardGuests('), context);

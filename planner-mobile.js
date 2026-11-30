@@ -140,6 +140,42 @@ function invitationLanding() {
     '</p><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner.</small>'+dinnerReportButton(info,true)+
     '<div class="invite-response-action pinned-action"><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
 }
+function pastedInviteCode(value) {
+  let code = String(value || '').trim();
+  if (socialId(code)) return code;
+  try {
+    const url = new URL(code);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+    code = new URLSearchParams(url.hash.slice(1)).get('invite');
+    if (socialId(code)) return code;
+    // Also accept the compact links produced by Enkai's existing Share action.
+    code = url.searchParams.get('code') || Array.from(url.searchParams.keys()).find(key => /^[A-Za-z0-9_-]{22}$/.test(key));
+  } catch { /* A bare code can also be a compact invitation code. */ }
+  if (!/^[A-Za-z0-9_-]{22}$/.test(code || '')) return null;
+  try {
+    const hex = Array.from(atob(code.replaceAll('-', '+').replaceAll('_', '/') + '=='),
+      byte => byte.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+    const decoded = [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+    return socialId(decoded) ? decoded : null;
+  } catch { return null; }
+}
+function openInviteForm() {
+  show('Open an invitation', '<form class="stack" data-form="open-invite" novalidate><label>Invitation link or code<input name="invitation" maxlength="2048" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="invite-input-error"></label><p id="invite-input-error" role="status"></p><button type="submit" class="primary">Open it</button></form>');
+}
+function submitInviteForm(form) {
+  const input = form.querySelector('[name=invitation]');
+  const code = pastedInviteCode(input.value);
+  const error = form.querySelector('#invite-input-error');
+  if (!code) {
+    error.textContent = 'Enter a full invitation link or invite code.';
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+    return;
+  }
+  error.textContent = '';
+  input.removeAttribute('aria-invalid');
+  openInvitation(code);
+}
 async function loadInvitation() {
   const opening=invite;
   inviteError = '';

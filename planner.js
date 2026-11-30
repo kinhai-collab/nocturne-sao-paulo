@@ -383,6 +383,9 @@ function card(meal) {
 }
 function dashboard() {
   if (!credential) return '';
+  if (!state.meals.length) return `${invitationsMarkup()}<section class="card stack first-dinner">
+    <h2>Your first dinner starts here</h2><p>Choose a place or a date, then share your invitation.</p>
+    <p>Have an invitation link? <button type="button" data-action="open-invite">Open it</button></p></section>`;
 
   const now = Date.now();
   const dated = state.meals
@@ -399,7 +402,7 @@ function dashboard() {
     ? `<section class="meal-group"><h2>${title}</h2><div class="stack">${meals.map(card).join('')}</div></section>`
     : '';
 
-  return `${invitationsMarkup()}<section class="meal-group next-dinner"><h2>Next Dinner Date</h2>
+  return `${calendarOnboardingMarkup()}${invitationsMarkup()}<section class="meal-group next-dinner"><h2>Next Dinner Date</h2>
       ${next ? card(next) : '<p class="muted">Your next dinner will appear here once a date and restaurant are chosen.</p>'}</section>
     ${group('Reserved', confirmed)}
     ${group('Pending', pending)}
@@ -411,7 +414,7 @@ function wishlist() {
   syncGuideSaves();
   return `<div class="row spread"><h2>Places to try</h2><button class="primary" data-action="wish-new">Add a restaurant</button></div><p class="muted">Saved on this device. Companion names are your own notes; they aren’t invitations or RSVPs.</p><div class="stack">
     ${state.wishes.map(w => `<article class="card stack"><h3>${escape(w.name)}</h3><small>${escape(w.location)} · ${w.interested.length} interested</small>
-      <div class="row"><a class="button" href="${maps(w.name,w.location)}" target="_blank" rel="noopener">Find on Google Maps</a><button data-action="wish-interest" data-id="${w.id}">Interest list</button><button data-action="wish-date" data-id="${w.id}">It’s a Date</button></div></article>`).join('') || '<p class="muted">Save a restaurant you’d like to visit.</p>'}</div>`;
+      <div class="row"><a class="button" href="${maps(w.name,w.location)}" target="_blank" rel="noopener">Find on Google Maps</a><button data-action="wish-interest" data-id="${w.id}">Interest list</button><button data-action="wish-date" data-id="${w.id}">It’s a Date</button></div></article>`).join('') || '<p class="muted">Add a restaurant you’d like to visit. You can also save restaurants from the restaurant shortlist in Discover.</p><button type="button" data-view="discover">Explore restaurants</button>'}</div>`;
 }
 function settings() {
   const link = provider === 'google'
@@ -433,7 +436,7 @@ function render() {
   const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'Your saved places',settings:'Settings',discover:'Find your next table'};
   root.innerHTML=`<section class="hero"><h1>${invite?'You’re invited':names[view]}</h1>
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
-    ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?'Plan an evening':'Get started'}</button>`:''}
+    ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}</section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
       '<div class="stack">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}`;
@@ -800,6 +803,14 @@ function guardDinnerPrimaryAction(dinner) {
     if(button!==owner)button.classList.remove('primary');
   }
 }
+function dinnerFactRow(meal) {
+  const host = String(meal.hostName || '').trim().split(/\s+/)[0] || 'Your host';
+  const plannedCount = meal.organizer ? new Set(meal.guests || []).size : 0;
+  return `<div class="dinner-fact-row" aria-label="Dinner facts"><span>Hosted by ${escape(host)}</span>
+    <span data-dinner-date>${meal.selectedTime ? escape(mealDateTime(meal.selectedTime, meal)) : 'Date to be decided'}</span>
+    ${meal.restaurant || meal.location ? '<span>'+escape(meal.restaurant || meal.location)+'</span>' : ''}
+    ${plannedCount ? '<span>'+plannedCount+' planned '+(plannedCount === 1 ? 'guest' : 'guests')+'</span>' : ''}</div>`;
+}
 function mealDetails(meal) {
   if (!meal) {
     show('Dinner unavailable', '<p>We could not find this dinner. Reopen your invitation or refresh your dashboard.</p>');
@@ -818,29 +829,37 @@ function mealDetails(meal) {
   const restaurants = meal.restaurants.map(r=>`<option value="${escape(r)}" ${r===meal.restaurant?'selected':''}>${escape(r)} · ${tally('restaurants',r)} votes</option>`).join('');
   const responses = (meal.attendanceResponses || []).filter(response=>response.attendance==='going');
   show(meal.title, `<div class="stack dinner-detail">
-    ${socialReceiptMarkup(meal)}
-    <div class="dinner-facts"><p class="eyebrow">${meal.organizer?'Your plan':'You’re invited'}</p>
+    <div class="dinner-hero dinner-facts">
+      ${dinnerFactRow(meal)}
       ${dinnerPhotoMarkup(meal)}
-      ${meal.restaurant?'<h3>'+escape(meal.restaurant)+'</h3>':''}
-      <p>${escape(meal.location)}${meal.selectedTime?' · '+durationLabel(meal.duration):''}</p>
-      ${meal.selectedTime?'<p class="dinner-date">'+escape(mealDateTime(meal.selectedTime,meal))+'</p>':''}
+      <p>${statusPill(dinner.statusLabel)}</p>
+    </div>
+    <nav class="dinner-jumps row" aria-label="Dinner sections"><a href="#dinner-who">Who</a><a href="#dinner-when">When</a><a href="#dinner-where">Where</a></nav>
+    ${socialReceiptMarkup(meal)}
+    <section id="dinner-who" class="stack guest-details" tabindex="-1"><h3>Who</h3>
+      ${meal.organizer?'<h4>Your planned guests</h4>'+((meal.guests || []).map(name=>'<p>'+escape(name)+'</p>').join('') || '<p>No names added.</p>'):
+        '<h4>Going</h4>'+((finalPlan(meal)?responses:[]).map(r=>'<p>'+escape(r.name)+'</p>').join('') || '<p>Names appear here when people choose Going.</p>')}
+    </section>
+    <section id="dinner-when" class="stack" tabindex="-1"><h3>When</h3>
+      <p>${meal.selectedTime?escape(mealDateTime(meal.selectedTime,meal)):'Date to be decided'}</p>
+      ${meal.selectedTime?'<small>'+escape(durationLabel(meal.duration))+'</small>':''}
       ${meal.organizer&&meal.selectedTime&&hostChoices.get(meal.id)===meal.selectedTime?'<small>Host choice</small>':''}
       <small>${escape(destinationLabel(meal))}</small>${localTimeNote(meal)}
       ${!meal.timeZone?'<p class="muted">Your host needs to confirm the destination time zone for this existing plan.</p>':''}
-      <p>${statusPill(dinner.statusLabel)}</p>
+    </section>
+    <section id="dinner-where" class="stack" tabindex="-1"><h3>Where</h3>
+      <p>${escape(meal.restaurant || 'Restaurant to be decided')}</p><p>${escape(meal.location)}</p>
       ${meal.restaurant?`<a href="${venueMaps(meal.restaurant,meal)}" target="_blank" rel="noopener">Restaurant reviews & directions ↗</a>`:''}
-    </div>
+    </section>
     ${meal.cancelled?`<section class="cancelled-banner stack" role="status"><strong>This dinner has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>`:dinnerNextMarkup(meal,dinner,formRendered,receiptRendered)}
     ${agentCard(meal,dinner)}
     ${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}
-    ${meal.organizer&&!meal.cancelled?`<section class="share-card stack"><h3>Share your invitation</h3><p>Share this link to invite your guests. Adding names doesn’t send messages.</p><div class="row">${dinner.nextAction?.id==='share-invitation'?'':'<button data-action="share">Share invitation</button>'}<button data-action="copy-invite">Copy invitation</button><a class="button" href="https://wa.me/?text=${encodeURIComponent(invitationMessage(meal))}" target="_blank" rel="noopener">WhatsApp</a></div><details><summary>Preview message</summary><p class="share-message">${escape(invitationMessage(meal))}</p></details><p><strong>Planned guests:</strong> ${escape(meal.guests.join(', ')||'No names added')}<br><small>Names are a planning list, not delivery confirmations.</small></p><small>Enkai cannot tell who received a shared link. Responses are private.</small></section>`:''}
+    ${meal.organizer&&!meal.cancelled?`<section class="share-card stack"><h3>Share your invitation</h3><p>Share this link to invite your guests. Adding names doesn’t send messages.</p><div class="row">${dinner.nextAction?.id==='share-invitation'?'':'<button data-action="share">Share invitation</button>'}<button data-action="copy-invite">Copy invitation</button><a class="button" href="https://wa.me/?text=${encodeURIComponent(invitationMessage(meal))}" target="_blank" rel="noopener">WhatsApp</a></div><details><summary>Preview message</summary><p class="share-message">${escape(invitationMessage(meal))}</p></details><small>Enkai cannot tell who received a shared link. Responses are private.</small></section>`:''}
     ${targetsMarkup(meal)}
     ${responseMarkup}
+    ${calendarOnboardingMarkup()}
     ${calendarDinnerMarkup(meal)}
     ${meal.selectedTime && meal.restaurant && meal.timeZone&&!meal.calendarEnabled&&!meal.cancelled?'<button type="button" data-action="calendar">Download calendar file</button><small>Manual fallback. This file does not sync updates.</small>':''}
-    <details class="guest-details"><summary>Who's going</summary>
-      <div class="stack">${(finalPlan(meal)?responses:[]).map(r=>`<p><strong>${escape(r.name)}</strong> · Going</p>`).join('')||(finalPlan(meal)?'<p>No confirmed attendees yet.</p>':'<p>RSVP opens once the date and restaurant are set.</p>')}</div>
-    </details>
     ${meal.organizer&&!meal.cancelled?`<details class="organizer-details" ${meal.selectedTime&&!meal.restaurant&&!meal.restaurants.length?'open':''}><summary>Finalize the plan & reservation</summary>
       <form class="stack" data-form="manage"><p class="muted">Choose the group’s date and restaurant, then record the reservation separately.</p>
       ${timeZoneSelector(meal.timeZone||EnkaiTime.guessZone(meal.location))}
@@ -931,12 +950,23 @@ panel.addEventListener('change',event=>{
   updateTimeInputs(options.closest('form'));
 });
 document.addEventListener('click', event=>{
+  const jump = event.target.closest('.dinner-jumps a');
+  if (jump?.tagName === 'A') {
+    const section = panel.querySelector(jump.getAttribute('href'));
+    if (section) {
+      event.preventDefault();
+      section.scrollIntoView({block:'start'});
+      section.focus({preventScroll:true});
+    }
+    return;
+  }
   const button = event.target.closest('button');
   if (!button) return;
   const { action, id, view: tab } = button.dataset;
   if (tab) { navigatePlanner(tab); return; }
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   switch(action) {
+    case 'open-invite': openInviteForm(); break;
     case 'close': if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
     case 'retry-invite': loadInvitation(); break;
     case 'theme': applyPlannerTheme(id); render(); break;
@@ -1046,6 +1076,7 @@ document.addEventListener('click', event=>{
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
+  if(event.target.dataset.form==='open-invite') {submitInviteForm(event.target);return;}
   if(event.target.dataset.form?.startsWith('social-')) {submitSocialForm(event.target,event.submitter);return;}
   const form=event.target, data=new FormData(form);
   const value=name=>String(data.get(name)||'').trim();

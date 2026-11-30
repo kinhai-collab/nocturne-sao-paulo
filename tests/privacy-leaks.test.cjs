@@ -274,5 +274,5 @@ test('calendar conflict UI ignores even injected event titles', () => {
   Object.defineProperty(conflict, 'title', { get() { assert.fail('Never read event titles'); } });
   context.paintCalendarChecks(baseMeal(), { status: 'checked', options: [{ time: first, conflicts: [conflict] }] });
   assert.match(target.innerHTML, /<strong>Busy<\/strong>/);
-  assert.match(calendar, /Enkai checks only free\/busy times, never event titles/);
+  assert.match(calendar, /Enkai checks free\/busy only:[^<]*never event titles, descriptions, locations or other attendees/);
 });

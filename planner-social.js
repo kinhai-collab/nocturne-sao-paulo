@@ -66,9 +66,9 @@ function friendsGroupsMarkup() {
     '<details class="social-person"><summary>'+escape(person.name)+'</summary><div class="row">'+
     socialButton('connection-remove',person.id,'Remove')+socialButton('block',person.id,'Block')+socialButton('report',person.id,'Report')+
     socialButton('stop-inclusion',person.id,"Stop inclusion in "+person.name+"'s saved groups")+socialButton('allow-inclusion',person.id,'Allow again')+'</div><small>They won’t be notified.</small></details>').join('')+
-    (!socialData.connections.length?'<p class="muted">No dinner connections yet.</p>':'')+'</section><section class="stack"><h3>Saved groups</h3><p>'+socialGroupCopy+'</p>'+
+    (!socialData.connections.length?'<p class="muted">No dinner connections yet.</p>'+(!socialData.suggestions.length||socialData.optedOut?'<button type="button" data-action="new">Plan a dinner</button>':''):'')+'</section><section class="stack"><h3>Saved groups</h3><p>'+socialGroupCopy+' Groups are made from your connections.</p>'+
     socialData.groups.map(group=>'<div class="social-group stack"><h4>'+escape(group.title)+'</h4><div class="row">'+socialButton('group-members',group.id,'Edit people')+socialButton('group-rename',group.id,'Rename')+socialButton('group-delete',group.id,'Delete')+'</div></div>').join('')+
-    (!socialData.groups.length?'<p class="muted">Save a group to invite the same people again.</p>':'')+socialButton('group-create','','Create group')+'</section><section class="stack"><h3>Blocked</h3><p>Unblocking does not restore the connection.</p>'+
+    (!socialData.groups.length?'<p class="muted">Save a group to invite the same people again.</p>':'')+(!socialData.groups.length&&!socialData.connections.length?'<button type="button" data-action="new">Plan a dinner</button>':socialButton('group-create','','New group'))+'</section><section class="stack"><h3>Blocked</h3><p>Unblocking does not restore the connection.</p>'+
     socialData.blocks.map(person=>'<div class="row spread"><span>'+escape(person.name)+'</span>'+socialButton('unblock',person.id,'Unblock')+'</div>').join('')+
     (!socialData.blocks.length?'<p class="muted">No blocked connections.</p>':'')+'</section><section class="stack"><button type="button" data-action="people">Names on this device</button><small>These names stay on this device and are not accounts.</small></section></div>';
 }

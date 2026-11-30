@@ -299,3 +299,9 @@ body:has(#panel[open]) .dock,
 body:has(.invite-response-action) .dock{display:none}
 /* A response submit or wizard owns the action whenever its form is showing. */
 #panel:has(.guest-response,.wizard) .dinner-action{display:none}
+.dinner-fact-row{display:flex;flex-wrap:wrap;gap:.5rem 1rem;color:var(--muted);margin-bottom:1rem;overflow-wrap:anywhere}
+.dinner-jumps a{display:inline-flex;align-items:center;min-height:44px;padding:.5rem .75rem;border:1px solid var(--line);border-radius:.65rem}
+.dinner-jumps a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+.dinner-detail>section[id]{scroll-margin-block:1rem;padding-block:.5rem;border-top:1px solid var(--line)}
+.dinner-detail h4{margin:0;color:var(--muted);font-size:1rem;font-weight:400}
+.calendar-onboarding{margin-bottom:1.5rem}
