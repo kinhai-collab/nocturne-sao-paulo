@@ -25,12 +25,10 @@
       confirmed: reservationLabels[meal.status] })[stage] || 'Reserved';
     const action = (id, label, hint = '') => ({ id, label, hint });
     let nextAction = null;
-    if (stage !== 'cancelled') {
-      if (stage === 'past') nextAction = action('view-plan', 'View plan');
-      else if (role === 'guest') {
+    if (stage !== 'cancelled' && stage !== 'past') {
+      if (role === 'guest') {
         if (final) nextAction = action('respond', meal.myVote?.attendance && !meal.myVote.needsReconfirmation ? 'Change my RSVP' : 'RSVP');
         else if (!meal.selectedTime || (!meal.restaurant && meal.restaurants?.length)) nextAction = action('respond', 'Share your availability', 'RSVP opens once the date and restaurant are set.');
-        else nextAction = action('view-plan', 'View plan', 'RSVP opens once the date and restaurant are set.');
       } else if (stage === 'needs-restaurant-options') nextAction = action('find-place', 'Find a place');
       else if (stage === 'reservation-needed') nextAction = action('record-reservation', 'Record your reservation');
       else if (stage === 'confirmed' || !hasOtherResponses) nextAction = action('share-invitation', 'Share invitation');

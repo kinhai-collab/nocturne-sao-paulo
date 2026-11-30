@@ -9,10 +9,10 @@ test('guest poll and RSVP forms own the single primary action and show a non-but
   for (const meal of [baseMeal(), baseMeal({ selectedTime: first, restaurant: 'Cedar' })]) {
     const html = renderDinner(meal);
     assert.equal(primaryCount(html), 1);
-    assert.match(html, /class="sticky-actions"><button class="primary" type="submit">Save/);
+    assert.match(html, /class="sticky-actions pinned-action"><button class="primary" type="submit">Save/);
     assert.doesNotMatch(html, /data-action="dinner-next"/);
     assert.match(html, /Your turn:/);
-    if (finalPlan(meal)) assert.match(html, /let Chloe know if you’re coming/);
+    if (finalPlan(meal)) assert.match(html, /Your turn: send your RSVP/);
   }
 });
 

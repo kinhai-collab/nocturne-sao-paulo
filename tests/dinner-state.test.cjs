@@ -90,7 +90,7 @@ test('past dinner uses supplied now and duration, with cancellation taking prece
   const meal = plan({ selectedTime: first, restaurant: 'Cedar', status: 'Booked' });
   const after = { ...context, now: '2026-12-06T01:00:00.000Z' };
   assert.equal(derive(meal, after).stage, 'past');
-  assert.equal(derive(meal, after).nextAction.label, 'View plan');
+  assert.equal(derive(meal, after).nextAction, null);
   assert.equal(derive({ ...meal, cancelled: true }, after).stage, 'cancelled');
 });
 

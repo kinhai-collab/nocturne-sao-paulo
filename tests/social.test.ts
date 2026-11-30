@@ -10,6 +10,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
   const calls:{rpc:string;body:any}[]=[],logs:unknown[][]=[],jobs:Promise<unknown>[]=[];
   const methods:string[]=[];
   let lookupPlan:any={id:'11111111-1111-4111-8111-111111111111',owner:'someone-else'},lookupMember=false;
+  let previewDetails:any={title:'Invitation',hostName:'Host',location:'Toronto'};
   const originalConsole={log:console.log,warn:console.warn,error:console.error};
   for (const key of ['log','warn','error'] as const) console[key]=(...args:unknown[])=>logs.push(args);
   Deno.serve=((h:any)=>{handler=h;return {};}) as typeof Deno.serve;
@@ -35,7 +36,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     if(url.pathname.endsWith('/meal_plans')) {
       assert.equal(url.searchParams.get('invite'),'eq.22222222-2222-4222-8222-222222222222');
       if(url.searchParams.get('select')==='id,details')return Response.json({id:lookupPlan.id,
-        details:{title:'Invitation',hostName:'Host',location:'Toronto'}});
+        details:previewDetails});
       assert.equal(url.searchParams.get('select'),'id,owner');
       return Response.json(lookupPlan);
     }
@@ -69,6 +70,17 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       body:{title:'Invitation',location:'Toronto',cancelled:false,hasPhoto:false,hostName:'Host'}});
     assert.deepEqual(methods.slice(beforePreview),['GET'],'Signed-in preview only reads; no view tracking write');
     assert.equal(calls.length,0,'Preview never calls a social or other mutating RPC');
+    previewDetails={title:'Dinner',location:'Toronto',restaurant:'Cedar',cancelled:false,hostName:'  Chloe Smith  ',
+      guests:['PRIVATE_GUEST'],attending:['PRIVATE_ATTENDEE'],times:['PRIVATE_TIME'],selectedTime:'PRIVATE_SELECTED_TIME',
+      responses:[{name:'PRIVATE_RESPONSE'}],members:['PRIVATE_MEMBER'],targets:['PRIVATE_TARGET'],
+      venues:[{name:'PRIVATE_VENUE',placeId:'PRIVATE_PLACE'}],groups:['PRIVATE_GROUP'],joinedCount:987,
+      attendanceResponses:[{name:'PRIVATE_ATTENDANCE'}]};
+    const publicPreview=await call({action:'preview',invite:id2},'');
+    assert.deepEqual(publicPreview,{status:200,body:{title:'Dinner',location:'Toronto',restaurant:'Cedar',
+      cancelled:false,hasPhoto:false,hostName:'Chloe'}});
+    assert.deepEqual(Object.keys(publicPreview.body).sort(),['title','location','restaurant','cancelled','hasPhoto','hostName'].sort());
+    assert.doesNotMatch(JSON.stringify(publicPreview.body),/PRIVATE_|987|Smith|guests|attending|times|selectedTime|responses|members|targets|venues|groups/);
+    assert.equal(calls.length,0,'Signed-out preview never joins or writes');
     assert.equal((await call({action:'connections-list'},'')).status,401);
     assert.equal(calls.length,0);
     assert.equal((await call({action:'invitation-member',invite:id2},'')).status,401);

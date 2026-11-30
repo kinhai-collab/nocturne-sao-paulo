@@ -20,6 +20,17 @@ test('Share text stays generic even for a finalized dinner',()=>{
   const text=sharing.text(meal);assert.doesNotMatch(text,/6:00|EST|2026|Dec|RSVP|vote/i);assert.match(text,/view your invitation/);assert(!text.includes('Hai'));assert(!text.includes('booked'));
   assert.equal(sharing.message(meal,'https://example.com/invite').split('https://example.com/invite').length,2);
 });
+test('Share messages ignore injected rosters, answers, counts, times and group metadata',()=>{
+  const privateMeal={...meal,guests:['PRIVATE_GUEST'],attending:['PRIVATE_ATTENDEE'],joinedCount:987,
+    times:['PRIVATE_TIME'],responses:[{name:'PRIVATE_RESPONSE',vote:{times:['PRIVATE_ANSWER']}}],
+    attendanceResponses:[{name:'PRIVATE_ATTENDANCE',attendance:'declined'}],members:['PRIVATE_MEMBER'],
+    targets:['PRIVATE_TARGET'],venues:[{name:'PRIVATE_VENUE'}],groups:['PRIVATE_GROUP'],
+    restaurantTallies:[{value:'PRIVATE_LEADER',count:987}],selectedTime:'2026-12-24T23:00:00.000Z'};
+  for(const restaurant of [meal.restaurant,'']) {
+    const text=sharing.message({...privateMeal,restaurant},'https://example.com/invite');
+    assert.doesNotMatch(text,/PRIVATE_|987|2026|23:00|\d+\s+of\s+\d+|attend|declin|responses|members|targets|votes|ties|leaders/i);
+  }
+});
 test('A restaurant poll avoids featuring one candidate as the selected restaurant',()=>{
   const poll={...meal,restaurant:'',selectedTime:'',times:['a','b'],restaurants:['A','B','C','D']};
   assert.doesNotMatch(sharing.text(poll),/date options|vote|time/i);assert.match(sharing.text(poll),/Options: A, B, C and more/);

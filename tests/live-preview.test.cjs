@@ -20,6 +20,21 @@ test('Crawlers receive personalized server-rendered tags, fresh photos, escaped 
   assert.match(html,/<meta property="og:image" content="https:\/\/lh3.googleusercontent.com\/fresh"/);
   assert(!html.includes('<tag>'));assert.deepEqual(actions.sort(),['preview','preview-photo']);
 });
+test('Open Graph output ignores injected rosters, counts, scheduling and social fields',async()=>{
+  const {invitationResponse}=await import('../preview-service/core.mjs');
+  for(const cancelled of [false,true]) {
+    const info={title:'Dinner',location:'Toronto',restaurant:'Cedar',hostName:'Chloe Smith',cancelled,
+      guests:['PRIVATE_GUEST'],attending:['PRIVATE_ATTENDEE'],times:['PRIVATE_TIME'],selectedTime:'PRIVATE_SELECTED_TIME',
+      responses:[{name:'PRIVATE_RESPONSE',answers:['PRIVATE_ANSWER']}],members:['PRIVATE_MEMBER'],targets:['PRIVATE_TARGET'],
+      venues:[{name:'PRIVATE_VENUE'}],groups:['PRIVATE_GROUP'],joinedCount:987,
+      restaurantTallies:[{value:'PRIVATE_LEADER',count:987}],attendanceResponses:[{name:'PRIVATE_ATTENDANCE'}]};
+    const response=await invitationResponse(url,'WhatsApp',async(_,options)=>
+      Response.json(JSON.parse(options.body).action==='preview'?info:{photo:null}));
+    const html=await response.text();
+    assert.equal(response.status,200);
+    assert.doesNotMatch(html,/PRIVATE_|987|Smith|\d+\s+of\s+\d+|attending|responses|members|targets|venues|groups|votes|ties|leaders/i);
+  }
+});
 test('Unavailable photo falls back; invalid, expired, or incomplete invites reveal no dinner',async()=>{
   const {invitationResponse}=await import('../preview-service/core.mjs');
   const invalid=await invitationResponse('https://preview.example/i?code=bad','WhatsApp',()=>{throw Error('Must not fetch')});assert.equal(invalid.status,400);

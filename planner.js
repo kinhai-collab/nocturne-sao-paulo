@@ -256,7 +256,7 @@ function chooseSignIn() {
   show(invite ? 'Join this dinner' : 'Sign in to Enkai', `<div class="stack">
     <p><strong>New to Enkai? No separate sign-up needed.</strong></p>
     <p class="muted">Continue with Google or Outlook to keep your invitations and dinner plans together.</p>
-    ${invite ? '<small>Your host will see your name and choices when you respond.</small>' : ''}
+    ${invite ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
     <div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>
     <button type="button" data-action="microsoft">Continue with Outlook / Microsoft</button><small>Use a personal Outlook, Hotmail or Microsoft account.</small>
     <label class="option"><input type="checkbox" data-remember-me><span>Keep me signed in for 30 days</span></label>
@@ -355,6 +355,7 @@ function show(title, body) {
   panel.innerHTML = `<div class="panel-heading row spread"><h2 id="panel-title">${escape(title)}</h2><button type="button" data-action="close" aria-label="Close">×</button></div><p class="dialog-notice" role="status"></p>${body}`;
   if (!panel.open) panel.showModal();
   panel.scrollTop = 0;
+  syncPinnedActionLayout();
 }
 function statusPill(text) { return `<span class="pill">${escape(text)}</span>`; }
 
@@ -441,7 +442,7 @@ function render() {
     if(button.dataset.view===view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   });
-  syncInviteResponseLayout();
+  syncPinnedActionLayout();
 }
 
 function timeZoneSelector(selected = '') {
@@ -557,6 +558,7 @@ function closeRestaurantBrowser() {
   restaurantReturn = null;
   panel.classList.remove('restaurant-browser');
   panel.replaceChildren(...previous.nodes);
+  syncPinnedActionLayout();
   updateSelectedRestaurants();
   persistOpenDraft();
   panel.scrollTop = previous.scrollTop;
@@ -781,9 +783,9 @@ function dinnerNextMarkup(meal, dinner, formRendered, receiptRendered) {
   if(!action)return '';
   const prompt=action.id==='respond' && formRendered;
   const label=prompt
-    ? finalPlan(meal)?'Your turn: let '+(meal.hostName || 'your host')+' know if you’re coming':'Your turn: pick the times and places that work'
+    ? finalPlan(meal)?'Your turn: send your RSVP':'Your turn: pick the times and places that work for you'
     : action.id==='respond' && receiptRendered?'Change my response':action.label;
-  return '<section class="dinner-next-step stack" aria-label="Next step">'+
+  return '<section class="dinner-next-step stack'+(prompt?'':' dinner-action pinned-action')+'" aria-label="Your next step">'+
     (prompt?'<p>'+escape(label)+'</p>':'<button type="button" class="primary" data-action="dinner-next">'+escape(label)+'</button>')+
     (action.hint?'<small>'+escape(action.hint)+'</small>':'')+'</section>';
 }
@@ -808,7 +810,7 @@ function mealDetails(meal) {
   const vote = meal.myVote || { times: [], restaurants: [] };
   const dinner = dinnerState(meal);
   const receiptRendered = !meal.cancelled && responseReceipt===meal.id && !meal.myVote?.needsReconfirmation;
-  const responseMarkup = meal.cancelled?'':receiptRendered?receiptView(meal, dinner.nextAction?.id!=='respond'):
+  const responseMarkup = ['cancelled','past'].includes(dinner.stage)?'':receiptRendered?receiptView(meal, dinner.nextAction?.id!=='respond'):
     !meal.organizer||isPolling(meal)?responseForm(meal):'';
   const formRendered = responseMarkup.includes('data-form="respond"');
   const tally = (key, val) => dinner.tallies[key].find(row=>row.value===val)?.count || 0;
@@ -872,7 +874,7 @@ function busyForm() {
     <label>Start <input type="datetime-local" name="start" required></label><label>End <input type="datetime-local" name="end" required></label><button class="primary">Add block</button></form>`);
 }
 
-panel.addEventListener('close',()=>{ stopRestaurantPhotos(); restaurantReturn=null; panel.classList.remove('restaurant-browser'); });
+panel.addEventListener('close',()=>{ stopRestaurantPhotos(); restaurantReturn=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
 panel.addEventListener('input',persistOpenDraft);
 panel.addEventListener('change',persistOpenDraft);
 panel.addEventListener('cancel',()=>persistOpenDraft());

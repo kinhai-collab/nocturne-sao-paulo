@@ -87,9 +87,9 @@ test('invitation landing and save notices explain who can see answers', async ()
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8'), context);
   vm.runInContext(section(mobile, 'function invitationLanding(', '\nasync function loadInvitation('), context);
   const html = context.invitationLanding();
-  assert.match(html, /Sign in to see the date and details\./);
+  assert.match(html, /Sign in with Google or Microsoft to join\. Your host sees your name; nobody sees your calendar\./);
   assert.match(html, /Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner\./);
-  assert.match(html, /Only Going is shown to other guests\./);
+  assert.doesNotMatch(html, /Choosing Going|Only Going/);
   assert.doesNotMatch(html, /Open Enkai to view your invitation/);
   const messages = [];
   const saving = vm.createContext({ requestInFlight: false, activeMeal: {}, finalPlan,

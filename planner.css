@@ -221,10 +221,6 @@ summary{cursor:pointer;min-height:44px;align-content:center;color:var(--accent)}
 #panel .wizard-step>*{margin-bottom:1rem}
 #panel .wizard .sticky-actions{position:static;flex-shrink:0;margin-top:auto}
 #panel:has(.wizard) .dialog-notice:not(:empty){max-height:7rem;overflow:auto}
-@media(max-width:600px){
-  .guest-response{padding-bottom:76px}
-  .guest-response>.sticky-actions{position:fixed;left:0;right:0;bottom:0;padding:.75rem max(.75rem,env(safe-area-inset-right)) max(.75rem,env(safe-area-inset-bottom))}
-}
 #time-options>.time-option:only-child [data-action=remove-time]{display:none}
 /* Calendar states share theme variables and never rely on colour alone. */
 .calendar-time-option { display:grid; gap:.35rem; padding-bottom:.75rem; }
@@ -250,10 +246,6 @@ summary{cursor:pointer;min-height:44px;align-content:center;color:var(--accent)}
 .calendar-dinner p { margin:0; }
 .calendar-provider .row { flex-wrap:wrap; }
 .calendar-settings small,.calendar-dinner small { overflow-wrap:anywhere; }
-@media(max-width:600px){
-  #panel:has(.guest-response){scroll-padding-bottom:100px;padding-bottom:calc(100px + env(safe-area-inset-bottom))}
-  #panel:has(.guest-response) button,#panel:has(.guest-response) summary{scroll-margin-block:90px}
-}
 
 .calendar-before-rsvp{padding:16px;border:1px solid var(--line);border-radius:16px;display:grid;gap:10px}.calendar-before-rsvp small{display:block}.share-card p{margin:0}
 .invite-next-evening{border-top:1px solid var(--line);padding-top:18px;margin-top:8px}.invite-next-evening p{margin:0}
@@ -291,10 +283,19 @@ summary{cursor:pointer;min-height:44px;align-content:center;color:var(--accent)}
 .restaurant-photo-credit .photo-author-avatar{width:24px;height:24px;border-radius:50%}
 .restaurant-photo-credit .google-maps-credit{font:400 13px/1.5 sans-serif;white-space:nowrap}
 @media(max-width:360px){.restaurant-result-preview{grid-template-columns:100px minmax(0,1fr)}.restaurant-thumbnail{width:100px}}
-@media(max-width:700px),(max-height:500px) and (max-width:950px){
-  .invite-response-action{position:fixed;left:0;right:0;bottom:var(--planner-dock-height,calc(70px + env(safe-area-inset-bottom)));z-index:4;display:grid;justify-items:center;padding:.75rem max(1rem,env(safe-area-inset-right)) .75rem max(1rem,env(safe-area-inset-left));background:var(--bg);border-top:1px solid var(--line)}
-  .invite-response-action>.primary{max-width:64rem}
-  body:has(.invite-response-action) #planner{padding-bottom:calc(var(--planner-dock-height,70px) + var(--invite-response-height,74px) + 1rem)}
-  body:has(.invite-response-action) footer{padding-bottom:calc(var(--planner-dock-height,70px) + var(--invite-response-height,74px) + 1rem)!important}
-  body:has(.invite-response-action) #notice{bottom:calc(var(--planner-dock-height,70px) + var(--invite-response-height,74px) + 1rem)}
-}
+/* One viewport action, on phones and desktop. Measured height also handles zoom
+   and wrapped disclosure/hint text without covering the last content or focus. */
+.pinned-action{position:fixed;left:0;right:0;bottom:0;z-index:5;display:grid;justify-items:center;gap:.5rem;margin:0;padding:.8rem max(1rem,env(safe-area-inset-right)) calc(.8rem + env(safe-area-inset-bottom)) max(1rem,env(safe-area-inset-left));background:var(--bg);border-top:1px solid var(--line);border-bottom:0}
+.pinned-action>*{width:100%;max-width:36rem;margin:0;overflow-wrap:anywhere}
+.pinned-action>.primary{min-height:48px}
+.pinned-action button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+#panel:has(.pinned-action){padding-bottom:calc(var(--pinned-action-height,14rem) + 1rem);scroll-padding-bottom:calc(var(--pinned-action-height,14rem) + 1rem)}
+#panel:has(.pinned-action) :is(button,input,select,textarea,summary){scroll-margin-block:1rem}
+body:has(.invite-response-action) #planner{padding-bottom:calc(var(--pinned-action-height,14rem) + 1rem)}
+body:has(.invite-response-action) footer{padding-bottom:calc(var(--pinned-action-height,14rem) + 1rem)!important}
+body:has(.invite-response-action) #notice{bottom:calc(var(--pinned-action-height,14rem) + 1rem)}
+body:has(#panel[open]) .invite-response-action,
+body:has(#panel[open]) .dock,
+body:has(.invite-response-action) .dock{display:none}
+/* A response submit or wizard owns the action whenever its form is showing. */
+#panel:has(.guest-response,.wizard) .dinner-action{display:none}

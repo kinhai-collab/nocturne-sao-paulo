@@ -111,21 +111,19 @@ function restoreResponseDraft(meal) {
     input.checked = draft.values.some(([name,value]) => name === input.name && value === input.value);
   }
 }
-let inviteResponseObserver;
-function syncInviteResponseLayout() {
-  inviteResponseObserver?.disconnect();
-  const action=root.querySelector('.invite-response-action');
-  const dock=document.querySelector('.dock');
-  if(!action||!dock)return;
+let pinnedActionObserver;
+function syncPinnedActionLayout() {
+  pinnedActionObserver?.disconnect();
+  // A modal owns the viewport. Its form replaces the landing or dinner action.
+  const action=(panel.open?panel:root).querySelector('.pinned-action');
+  if(!action)return;
   const measure=()=>{
-    document.documentElement.style.setProperty('--planner-dock-height',Math.ceil(dock.getBoundingClientRect().height)+'px');
-    document.documentElement.style.setProperty('--invite-response-height',Math.ceil(action.getBoundingClientRect().height)+'px');
+    document.documentElement.style.setProperty('--pinned-action-height',Math.ceil(action.getBoundingClientRect().height)+'px');
   };
   measure();
   if(window.ResizeObserver){
-    inviteResponseObserver=new ResizeObserver(measure);
-    inviteResponseObserver.observe(dock);
-    inviteResponseObserver.observe(action);
+    pinnedActionObserver=new ResizeObserver(measure);
+    pinnedActionObserver.observe(action);
   }
 }
 function invitationLanding() {
@@ -138,8 +136,9 @@ function invitationLanding() {
   return '<section class="invite-summary card stack"><p class="eyebrow">An invitation from ' + escape(info.hostName) +
     '</p><h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
     '</p><p>' + escape(info.location) + '</p><p>' +
-    (credential?'Join to see the date and details.':'Sign in to see the date and details.') +
-    '</p><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><p>Joining shares your display name with the host. Choosing Going shares it with dinner participants.</p><div class="invite-response-action"><button class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to respond')+'</button></div><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Only Going is shown to other guests.</small>'+dinnerReportButton(info,true)+'</section>';
+    (credential?'Join to see the dinner details. Your host sees your name; nobody sees your calendar.':'Sign in with Google or Microsoft to join. Your host sees your name; nobody sees your calendar.') +
+    '</p><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner.</small>'+dinnerReportButton(info,true)+
+    '<div class="invite-response-action pinned-action"><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
 }
 async function loadInvitation() {
   const opening=invite;
@@ -240,7 +239,7 @@ function responseForm(meal) {
       escape(venueMaps(r,meal)) + '" target="_blank" rel="noopener">Reviews & location ↗</a></div>').join('') + noneChoice('restaurants') +
       (!meal.organizer && !meal.suggested ? '<button type="button" data-action="suggest-restaurant">Suggest one restaurant</button>' : '') + '</fieldset>' : '') +
     (finalPlan(meal)&&!meal.organizer?'<small>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</small>':'')+
-    '<div'+(!meal.organizer?' class="sticky-actions"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
+    '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
 }
 function receiptView(meal, showEdit = true) {
   const vote = meal.myVote || {times:[],restaurants:[]};

@@ -231,6 +231,33 @@ test('invite hash after sign-in performs membership lookup and preview, with no 
   assert.match(h.context.socialReceiptMarkup({id:id(90)}),/You and Chloe are now dinner connections/);
 });
 
+test('signed-out invite returns after sign-in to an explicit Join, then sends connect only on tap',async()=>{
+  const h=harness({'invitation-member':{id:null},join:{id:id(90),connected:true},list:[baseMeal({id:id(90)})]});
+  h.context.credential='';
+  await h.context.openInvitation(id(70));
+  assert.match(h.context.invitationLanding(),/data-action="choose-signin">Sign in to join<\/button>/);
+  assert.match(h.context.invitationLanding(),/By joining, you and Chloe become dinner connections/);
+  assert.deepEqual(h.calls,[{action:'preview',payload:{invite:id(70)}}]);
+  let click;
+  h.context.document={addEventListener:(_,callback)=>{click=callback;}};
+  let signIns=0;
+  h.context.chooseSignIn=()=>{signIns++;};
+  vm.runInContext(section(planner,"document.addEventListener('click', event=>{","\npanel.addEventListener('submit',event=>{"),h.context);
+  click({target:{closest:()=>({dataset:{action:'choose-signin'}})}});
+  assert.equal(signIns,1);
+  assert(!h.calls.some(call=>call.action==='join'));
+  h.context.credential='session-after-signin';
+  Object.assign(h.context,{loadCalendarStatus:async()=>{},calendarQueueAt:Date.now(),calendarNotice:''});
+  vm.runInContext(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),h.context);
+  await h.context.finishSignIn();
+  assert.equal(h.context.invite,id(70));
+  assert.match(h.context.invitationLanding(),/data-action="social-join">Join<\/button>/);
+  assert(!h.calls.some(call=>call.action==='join'));
+  click({target:{closest:()=>({dataset:{action:'social-join'},disabled:false})}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.calls.filter(call=>call.action==='join'),[{action:'join',payload:{invite:id(70),connect:1}}]);
+});
+
 test('returning members open their dinner directly and blocked join uses the generic unavailable screen',async()=>{
   const h=harness({'invitation-member':{id:id(90)}});
   h.context.state.meals=[baseMeal({id:id(90)})];
@@ -430,7 +457,7 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261130/);assert.doesNotMatch(html,/v=20261129/);
+  assert.match(html,/planner-social\.js\?v=20261201/);assert.doesNotMatch(html,/v=20261130/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

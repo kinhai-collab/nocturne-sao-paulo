@@ -90,7 +90,8 @@ Deno.serve(async req => {
     if (input.action === 'preview-photo') return dinnerPhoto(data);
     const d = data.details;
     return reply({ title: d.title, location: d.location, restaurant: d.restaurant,
-      cancelled: d.cancelled === true, hasPhoto:Boolean(selectedPlaceId(d)), hostName: d.hostName?.split(/\s+/)[0] || 'Your host' });
+      cancelled: d.cancelled === true, hasPhoto:Boolean(selectedPlaceId(d)),
+      hostName: typeof d.hostName === 'string' ? d.hostName.trim().split(/\s+/)[0] || 'Your host' : 'Your host' });
   }
   const credential = req.headers.get('authorization')?.match(/^Bearer ([\w.-]+)$/)?.[1];
   if (!credential || credential.length > 10000) return reply({ error: 'Sign in with Google or Microsoft to continue.' }, 401);
