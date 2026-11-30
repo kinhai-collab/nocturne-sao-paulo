@@ -136,6 +136,40 @@ Deno.serve(async req => {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    const socialActions = ['connections-list','connection-remove','block','unblock','blocks-list','stop-inclusion',
+      'allow-inclusion','report','groups-list','group-create','group-rename','group-delete','group-set-members',
+      'invitations-list','targets-list','targets-set'];
+    if (socialActions.includes(input.action)) {
+      const validId = (v: unknown) => typeof v === 'string' && uuid.test(v);
+      const validTitle = (v: unknown) => text(v,60) && (v as string).trim().length > 0;
+      const validVersion = Number.isSafeInteger(input.version) && input.version >= 1;
+      let socialPayload: Record<string,unknown> = {};
+      let valid = true;
+      switch (input.action) {
+        case 'connection-remove': case 'block': case 'unblock': case 'stop-inclusion': case 'allow-inclusion': case 'group-delete':
+          valid=validId(input.id); socialPayload={id:input.id}; break;
+        case 'group-create':
+          valid=validTitle(input.title); socialPayload={title:input.title}; break;
+        case 'group-rename':
+          valid=validId(input.id)&&validVersion&&validTitle(input.title);
+          socialPayload={id:input.id,version:input.version,title:input.title}; break;
+        case 'group-set-members':
+          valid=validId(input.id)&&validVersion&&list(input.members,11,v=>uuid.test(v));
+          socialPayload={id:input.id,version:input.version,members:input.members}; break;
+        case 'targets-list': case 'targets-set':
+          valid=validId(input.mealId)&&(input.action==='targets-list'||list(input.targets,11,v=>uuid.test(v)));
+          socialPayload={mealId:input.mealId,...(input.action==='targets-set'?{targets:input.targets}:{})}; break;
+        case 'report':
+          valid=(input.id===undefined||validId(input.id))&&(input.mealId===undefined||validId(input.mealId))&&
+            ['spam','harassment','impersonation','other'].includes(input.reason)&&(input.text===undefined||text(input.text,500));
+          socialPayload={reason:input.reason,...(input.id===undefined?{}:{id:input.id}),
+            ...(input.mealId===undefined?{}:{mealId:input.mealId}),...(input.text===undefined?{}:{text:input.text})}; break;
+      }
+      if (!valid) return reply({error:'invalid_request'},400);
+      const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload:socialPayload});
+      if (error) return reply({error:'The request is unavailable. Please retry.'},503);
+      return reply(data,data?.error?409:200);
+    }
     if (input.action === 'agent-check') {
       if (typeof input.id !== 'string' || !uuid.test(input.id)) return reply({error:'invalid_request'},400);
       const result=await agentCheck(db,canonical,input.id);
@@ -231,7 +265,8 @@ Deno.serve(async req => {
       catch { return reply({ error: 'Google account could not be verified. Try signing in again.' }, 400); }
       payload = {};
     } else if (action === 'list') payload = {};
-    else if (action === 'join' && typeof invite === 'string' && uuid.test(invite)) payload = { invite };
+    else if (action === 'join' && typeof invite === 'string' && uuid.test(invite) &&
+      (input.connect === undefined || input.connect === 1)) payload = { invite, ...(input.connect===1?{connect:1}:{}) };
     else if (action === 'suggest' && typeof id === 'string' && uuid.test(id) && typeof restaurant === 'string' && label(restaurant) && restaurant.length <= 120 &&
       (placeId === undefined || (typeof placeId === 'string' && /^[\w-]{1,255}$/.test(placeId)))) payload = { id, restaurant, ...(placeId?{placeId}:{}) };
     else if (action === 'rsvp' && typeof id === 'string' && uuid.test(id) &&
@@ -247,6 +282,8 @@ Deno.serve(async req => {
              list(vote?.times, 10, time) && list(vote?.restaurants, 30, label)) {
       payload = { id, vote: { times: vote.times, restaurants: vote.restaurants } };
     } else if (action === 'create' || action === 'manage') {
+      if (action==='create' && ((input.targets!==undefined&&!list(input.targets,11,v=>uuid.test(v))) ||
+        (input.groups!==undefined&&!list(input.groups,50,v=>uuid.test(v))))) return reply({error:'invalid_request'},400);
       if (!details || (details.timeZone !== undefined && !validTimeZone(details.timeZone)) || !text(details.title, 100) || !details.title.trim() || !text(details.location, 120) ||
           ![60, 90, 120, 150, 180, 240].includes(details.duration) ||
           !list(details.times, 10, time) || !list(details.restaurants, 30, label) ||
@@ -279,6 +316,8 @@ Deno.serve(async req => {
         venues:(venues||[]).map((v:{name:string;placeId:string})=>({name:v.name,placeId:v.placeId})),
         ...(timeZone ? { timeZone } : {}),
       } };
+      if (action==='create') payload={...payload,...(input.targets===undefined?{}:{targets:input.targets}),
+        ...(input.groups===undefined?{}:{groups:input.groups})};
     } else return reply({ error: 'Invalid planner request.' }, 400);
 
     const { data, error } = microsoft

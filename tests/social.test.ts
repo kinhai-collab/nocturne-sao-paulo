@@ -1,0 +1,129 @@
+import {strict as assert} from 'node:assert';
+import {generateKeyPair,exportJWK,SignJWT} from 'npm:jose@6.2.12';
+
+Deno.test('Social handler: verified identities, strict validation, allowlisted payloads and routing without real network', async () => {
+  const originalFetch=globalThis.fetch, originalServe=Deno.serve, originalEnvGet=Deno.env.get;
+  const originalRuntime=(globalThis as any).EdgeRuntime;
+  const env:Record<string,string>={SUPABASE_URL:'https://synthetic.invalid',SUPABASE_SERVICE_ROLE_KEY:'synthetic-service-key'};
+  Deno.env.get=key=>env[key];
+  let handler:any, rememberedMicrosoft=false, rpcResult:any={ok:true}, failRPC=false, responseText='';
+  const calls:{rpc:string;body:any}[]=[],logs:unknown[][]=[],jobs:Promise<unknown>[]=[];
+  const originalConsole={log:console.log,warn:console.warn,error:console.error};
+  for (const key of ['log','warn','error'] as const) console[key]=(...args:unknown[])=>logs.push(args);
+  Deno.serve=((h:any)=>{handler=h;return {};}) as typeof Deno.serve;
+  (globalThis as any).EdgeRuntime={waitUntil:(task:Promise<unknown>)=>jobs.push(task)};
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const jwk={...await exportJWK(publicKey),kid:'synthetic-key',alg:'RS256',use:'sig'};
+  const google=await new SignJWT({sub:'123456789',email_verified:true,name:'Google Name'})
+    .setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer('https://accounts.google.com')
+    .setAudience('701098268942-l2sf5ldelqt3b4q1jro8cppv18bcvdlq.apps.googleusercontent.com').setIssuedAt().setExpirationTime('1h').sign(privateKey);
+  const microsoft=await new SignJWT({sub:'raw-microsoft-sub',name:'Microsoft Name',tid:'9188040d-6c67-4c5b-b112-36a304b66dad'})
+    .setProtectedHeader({alg:'RS256',kid:jwk.kid}).setIssuer('https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0')
+    .setAudience('f3b49437-bb05-4ea3-a4cb-9925ea767320').setIssuedAt().setExpirationTime('1h').sign(privateKey);
+  globalThis.fetch=(async(input:any,init:any={})=>{
+    const url=new URL(String(input));
+    if(url.hostname==='www.googleapis.com'||url.hostname==='login.microsoftonline.com') {
+      assert(url.pathname.endsWith('/certs')||url.pathname.endsWith('/keys'));
+      return Response.json({keys:[jwk]});
+    }
+    assert.equal(url.origin,'https://synthetic.invalid','No real network requests');
+    if(url.pathname.endsWith('/meal_remembered_sessions'))return Response.json({account:rememberedMicrosoft?'raw-microsoft-sub':'remembered-google',display_name:'Remembered Name',microsoft:rememberedMicrosoft});
+    if(url.pathname.endsWith('/meal_microsoft_links'))return Response.json({google_sub:'canonical-google'});
+    if(url.pathname.includes('/rpc/')) {
+      const rpc=url.pathname.split('/').at(-1)!;
+      if(rpc==='meal_calendar_claim')return Response.json([]);
+      calls.push({rpc,body:JSON.parse(init.body)});
+      return failRPC?Response.json({code:'synthetic_failure'},{status:500}):Response.json(rpcResult);
+    }
+    throw Error('Unexpected synthetic request '+url.pathname);
+  }) as typeof fetch;
+  const id='11111111-1111-4111-8111-111111111111',id2='22222222-2222-4222-8222-222222222222';
+  const token='nocturne_'+'a'.repeat(64);
+  const call=async(body:any,credential=token,provider?:string)=>{
+    const response=await handler(new Request('https://synthetic.invalid/functions/v1/meal-planner',{method:'POST',
+      headers:{origin:'https://kinhai-collab.github.io',...(credential?{authorization:'Bearer '+credential}:{}),...(provider?{'authorization-provider':provider}:{})},body:JSON.stringify(body)}));
+    responseText=await response.text();
+    return {status:response.status,body:JSON.parse(responseText)};
+  };
+  try {
+    await import('../supabase/functions/meal-planner/index.ts');
+    assert(handler);
+    assert.equal((await call({action:'connections-list'},'')).status,401);
+    assert.equal(calls.length,0);
+    const cases:[string,any,any][]=[
+      ...['connections-list','groups-list','blocks-list','invitations-list'].map(action=>[action,{},{}] as [string,any,any]),
+      ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete'].map(action=>[action,{id},{id}] as [string,any,any]),
+      ['group-create',{title:'Family'},{title:'Family'}],
+      ['group-rename',{id,version:1,title:'Friends'},{id,version:1,title:'Friends'}],
+      ['group-set-members',{id,version:2,members:[id2]},{id,version:2,members:[id2]}],
+      ['targets-list',{mealId:id},{mealId:id}],
+      ['targets-set',{mealId:id,targets:[id2]},{mealId:id,targets:[id2]}],
+      ['report',{id,mealId:id2,reason:'spam',text:'Synthetic evidence'},{id,mealId:id2,reason:'spam',text:'Synthetic evidence'}],
+      ['report',{reason:'other'},{reason:'other'}],
+    ];
+    for(const [action,input,payload] of cases) {
+      assert.equal((await call({action,...input,account:'SPOOF',owner:'SPOOF',unknown:'ignored'})).status,200);
+      assert.deepEqual(calls.at(-1),{rpc:'meal_social_action',body:{actor:'remembered-google',actor_name:'Remembered Name',operation:action,payload}});
+    }
+    rememberedMicrosoft=true;
+    await call({action:'connections-list'});
+    assert.equal(calls.at(-1)!.body.actor,'canonical-google');
+    rememberedMicrosoft=false;
+    await call({action:'connections-list'},google);
+    assert.equal(calls.at(-1)!.body.actor,'123456789');assert.equal(calls.at(-1)!.body.actor_name,'Google Name');
+    await call({action:'connections-list'},microsoft,'microsoft');
+    assert.equal(calls.at(-1)!.body.actor,'canonical-google');assert.equal(calls.at(-1)!.body.actor_name,'Microsoft Name');
+    const invalid:any[]=[
+      ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete'].flatMap(action=>[{action},{action,id:'account-string'},{action,id:null}]),
+      ...['',' ','x'.repeat(61),null,45].map(title=>({action:'group-create',title})),
+      {action:'group-rename',id,version:0,title:'Valid'}, {action:'group-rename',id,version:1.5,title:'Valid'},
+      {action:'group-rename',id,version:1,title:'x'.repeat(61)}, {action:'group-rename',id:'bad',version:1,title:'Valid'},
+      ...[undefined,null,{},['bad'],[id,id],Array.from({length:12},()=>crypto.randomUUID())].map(members=>({action:'group-set-members',id,version:1,members})),
+      {action:'group-set-members',id,version:'1',members:[]}, {action:'group-set-members',id:'bad',version:1,members:[]},
+      {action:'targets-list',mealId:'bad'}, {action:'targets-set',mealId:id,targets:[id,id]},
+      {action:'targets-set',mealId:id,targets:Array.from({length:12},()=>crypto.randomUUID())}, {action:'targets-set',mealId:id},
+      {action:'report',reason:'made-up'}, {action:'report',reason:'spam',text:'x'.repeat(501)},
+      {action:'report',reason:'spam',text:5}, {action:'report',reason:'spam',id:'bad'}, {action:'report',reason:'spam',mealId:null},
+      ...[0,true,'1',null,2].map(connect=>({action:'join',invite:id,connect})),
+    ];
+    for(const input of invalid) {
+      const count=calls.length;
+      assert.equal((await call(input)).status,400,JSON.stringify(input));
+      assert.equal(calls.length,count,'Invalid payload reached RPC: '+JSON.stringify(input));
+    }
+    rpcResult={id};
+    await call({action:'join',invite:id,connect:1,account:'SPOOF'});
+    assert.deepEqual(calls.at(-1)!.body.payload,{invite:id,connect:1});
+    await call({action:'join',invite:id});assert.deepEqual(calls.at(-1)!.body.payload,{invite:id});
+    const details={title:'Dinner',location:'City',duration:90,times:['2099-12-25T19:00:00.000Z'],restaurants:[],guests:[],attending:[],status:'Unbooked',selectedTime:'',restaurant:''};
+    for (const input of [{targets:['bad']},{targets:[id,id]},{targets:null},{groups:'bad'},
+      {groups:Array.from({length:51},()=>crypto.randomUUID())}]) {
+      const count=calls.length;
+      assert.equal((await call({action:'create',details,...input})).status,400);
+      assert.equal(calls.length,count);
+    }
+    await call({action:'create',details,targets:[id],groups:[id2]});
+    assert.equal(calls.at(-1)!.rpc,'meal_planner_action');
+    assert.deepEqual(calls.at(-1)!.body.payload.targets,[id]);assert.deepEqual(calls.at(-1)!.body.payload.groups,[id2]);
+    assert(!('targets' in calls.at(-1)!.body.payload.details));assert(!('groups' in calls.at(-1)!.body.payload.details));
+    rememberedMicrosoft=true;
+    await call({action:'create',details,targets:[id]});
+    assert.equal(calls.at(-1)!.rpc,'meal_microsoft_action');assert.deepEqual(calls.at(-1)!.body.payload.targets,[id]);
+    rpcResult={error:'This invite is unavailable.'};
+    const blocked=await call({action:'join',invite:id,connect:1});
+    const blockedText=responseText;
+    const unknown=await call({action:'join',invite:id2,connect:1});
+    assert.deepEqual(blocked,unknown);assert.equal(blocked.status,409);
+    assert.equal(blockedText,responseText);assert.equal(responseText,'{"error":"This invite is unavailable."}');
+    rpcResult={error:'selection_unavailable'};
+    assert.deepEqual(await call({action:'targets-set',mealId:id,targets:[id2]}),{status:409,body:rpcResult});
+    failRPC=true;
+    assert.equal((await call({action:'connections-list'})).status,503);
+    assert.deepEqual(logs,[]);
+  } finally {
+    await Promise.allSettled(jobs);
+    globalThis.fetch=originalFetch;Deno.serve=originalServe;Deno.env.get=originalEnvGet;
+    Object.assign(console,originalConsole);(globalThis as any).EdgeRuntime=originalRuntime;
+  }
+});
+
