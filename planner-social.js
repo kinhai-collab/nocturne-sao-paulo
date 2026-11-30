@@ -108,6 +108,14 @@ function planTargetNames(form) {
   const ids=new Set(planTargets(form));
   return socialData.connections.filter(person=>ids.has(person.id)).map(person=>person.name);
 }
+function recentSocialConnections() {
+  const recent = recentConnectionUsage();
+  return socialData.connections.filter(person => Number.isFinite(recent[person.id]))
+    .sort((a,b) => recent[b.id] - recent[a.id] || a.name.localeCompare(b.name)).slice(0,6);
+}
+function socialChip(action, id, title, selected) {
+  return '<button type="button" class="chip" data-action="social-'+action+'" data-id="'+escape(id)+'" aria-pressed="'+selected+'">'+escape(title)+'</button>';
+}
 function paintSocialPicker(container) {
   const picker=socialPickers.get(container);
   if(!picker)return;
@@ -116,7 +124,8 @@ function paintSocialPicker(container) {
   const {selected,groups}=picker;
   const people=[...socialData.connections,...picker.previous.filter(person=>selected.has(person.id)&&!socialData.connections.some(active=>active.id===person.id))];
   container.innerHTML='<h3>'+(groups?'From friends and groups':'Choose connections')+'</h3><p>Up to 11 people · <strong>'+selected.size+' of 11</strong></p><p class="muted">'+(groups?'Selected people receive an invitation in Enkai. No messages are sent.':'Only active dinner connections can be added.')+'</p>'+
-    (groups?'<div class="row">'+socialData.groups.map(group=>socialButton('pick-group',group.id,group.title)).join('')+'</div>':'')+
+    (groups?'<div class="row filter-chips" aria-label="Your saved groups">'+socialData.groups.map(group=>socialChip('pick-group',group.id,group.title,group.members.length>0&&group.members.every(p=>selected.has(p.id)))).join('')+'</div>'+
+      '<div class="row filter-chips" aria-label="Recent connections on this device">'+recentSocialConnections().map(person=>socialChip('pick-person',person.id,person.name,selected.has(person.id))).join('')+'</div>':'')+
     '<div class="stack">'+people.map(person=>'<label class="option"><input type="checkbox" data-social-person="'+escape(person.id)+'" '+(selected.has(person.id)?'checked':selected.size>=11?'disabled':'')+'><span>'+escape(person.name)+'</span></label>').join('')+'</div>'+
     (!socialData.connections.length?'<p>'+socialConnectionCopy+'</p>':'')+
     (selected.size?socialButton('clear-picker','','Clear selection'):'')+
@@ -124,18 +133,20 @@ function paintSocialPicker(container) {
   if(focusId)container.querySelector('[data-social-person="'+focusId+'"]')?.focus();
   else if(focusGroup)container.querySelector('[data-id="'+focusGroup+'"]')?.focus();
 }
-async function mountSocialPicker(container, ids = [], groups = true, previous = []) {
+async function mountSocialPicker(container, ids = [], groups = true, previous = [], defaultGroup = '') {
   if(!container||!credential)return;
   const epoch=socialEpoch;
   const picker={selected:new Set(ids),groups,previous:socialPeople(previous),message:'',ready:false};
   socialPickers.set(container,picker);
-  if(!await loadSocialChoices()) {
+  if(!await loadSocialChoices(Boolean(defaultGroup))) {
     if(epoch===socialEpoch)container.innerHTML='<h3>Connections</h3><p>Connections could not be loaded. Please try again.</p>'+socialButton('retry-picker','','Try again');
     return;
   }
   // Restaurant browsing temporarily detaches the wizard's original DOM nodes.
   if(epoch!==socialEpoch)return;
   picker.ready=true;
+  const group = groups && defaultGroup && socialData.groups.find(g => g.id === defaultGroup);
+  if(group) { selectSocialPeople(container, group.members.map(p=>p.id)); return; }
   paintSocialPicker(container);
 }
 function selectSocialPeople(container, ids, checked = true) {
@@ -144,7 +155,12 @@ function selectSocialPeople(container, ids, checked = true) {
   const next=new Set(picker.selected);
   for(const id of ids) {if(checked)next.add(id);else next.delete(id);}
   if(next.size>11)picker.message='You can invite up to 11 people. Remove someone before adding this selection.';
-  else {picker.selected=next;picker.message='';}
+  else {
+    if (checked) {
+      recordRecentConnections(ids.filter(id=>!picker.selected.has(id)));
+    }
+    picker.selected=next;picker.message='';
+  }
   paintSocialPicker(container);
 }
 function socialPickerChange(input) {
@@ -283,8 +299,14 @@ async function socialAction(action, id, button) {
       const container=button.closest('[data-social-picker]'), picker=socialPickers.get(container);
       if(picker){picker.selected.clear();picker.message='';paintSocialPicker(container);}break;
     }
-    case 'social-pick-group':
-      if(group)selectSocialPeople(button.closest('[data-social-picker]'),group.members.map(member=>member.id));break;
+    case 'social-pick-person': {
+      const container=button.closest('[data-social-picker]');
+      if(socialData.connections.some(p=>p.id===id))selectSocialPeople(container,[id],!pickerIds(container).includes(id));break;
+    }
+    case 'social-pick-group': {
+      const container=button.closest('[data-social-picker]'), selected=pickerIds(container);
+      if(group)selectSocialPeople(container,group.members.map(member=>member.id),!group.members.every(p=>selected.includes(p.id)));break;
+    }
     case 'social-group-create': groupTitleForm();break;
     case 'social-group-rename': if(group)groupTitleForm(group);break;
     case 'social-group-members': groupMembersForm(group);break;

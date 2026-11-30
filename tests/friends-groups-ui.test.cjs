@@ -44,6 +44,7 @@ function harness(responses = {}) {
     hostChoices:new Map(),agentChecks:new Map(),calendarChecks:new Map(),
     finalPlan:meal=>Boolean(meal.selectedTime&&meal.restaurant),
   });
+  vm.runInContext(fs.readFileSync('planner-private.js','utf8'),context);
   vm.runInContext(social,context);
   vm.runInContext(section(mobile,'function invitationLanding(','\nfunction discoverView('),context);
   vm.runInContext(section(planner,'async function refresh(','\nasync function refreshOnReturn('),context);
@@ -457,7 +458,7 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261201/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/planner-social\.js\?v=20261202/);assert.doesNotMatch(html,/v=20261130/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

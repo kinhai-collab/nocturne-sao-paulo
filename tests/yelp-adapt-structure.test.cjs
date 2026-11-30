@@ -90,6 +90,7 @@ function homeHarness(meals = []) {
     calendarOnboardingMarkup: () => '', card: () => '<article>Dinner</article>', isPolling: () => false,
     syncGuideSaves() {}, maps: () => '#',
   });
+  vm.runInContext(fs.readFileSync('planner-private.js','utf8'), context);
   vm.runInContext(social, context);
   vm.runInContext(section(planner, 'function dashboard(', '\nfunction timeZoneSelector('), context);
   return context;

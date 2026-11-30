@@ -70,7 +70,8 @@ async function searchGroupPlaces(form) {
         '<div class="row"><button type="button" class="primary" data-action="group-pick" data-index="' +
           index + '">Choose this restaurant</button>' +
           '<a href="' + escape(maps(name, place.formattedAddress || city)) +
-          '" target="_blank" rel="noopener noreferrer">Details &amp; contact ↗</a></div></article>';
+          '" target="_blank" rel="noopener noreferrer">Details &amp; contact ↗</a>' +
+          privateSaveControl({name,location:place.formattedAddress||city,placeId:place.id}) + '</div></article>';
     }).join('') +
       '<button type="button" data-action="group-vote">Ask the group</button>' +
       '<small>Choosing a place does not book a table. A group vote does not hold a reservation.</small>';

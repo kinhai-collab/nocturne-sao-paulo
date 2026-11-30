@@ -305,3 +305,8 @@ body:has(.invite-response-action) .dock{display:none}
 .dinner-detail>section[id]{scroll-margin-block:1rem;padding-block:.5rem;border-top:1px solid var(--line)}
 .dinner-detail h4{margin:0;color:var(--muted);font-size:1rem;font-weight:400}
 .calendar-onboarding{margin-bottom:1.5rem}
+.filter-chips{flex-wrap:wrap;gap:.5rem}
+.filter-chips button{border-radius:999px;min-height:44px}
+.filter-chips button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.private-save{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+.private-save [data-save-followup]{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}

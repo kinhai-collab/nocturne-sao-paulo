@@ -9,12 +9,21 @@ function syncGuideSaves() {
   for(const key of ['mesa-favorites','nocturne-beyond-saved','nocturne-ontario-saved']) {
     try {favourites[key]=new Set(JSON.parse(localStorage.getItem(key)||'[]'));} catch {favourites[key]=new Set();}
   }
-  state.wishes=state.wishes.filter(w=>!w.guideKey||favourites[w.guideKey]?.has(w.guideId));
+  const data=placeLists();
+  data.guideSeen ||= {};
+  let changed=false;
   for(const v of window.ENKAI_VENUES||[]) {
-    if(!favourites[v.savedKey]?.has(v.id))continue;
-    if(state.wishes.some(w=>w.name===v.name&&EnkaiTime.guessZone(w.location)===EnkaiTime.guessZone(v.location)))continue;
-    state.wishes.push({id:'guide-'+v.id,name:v.name,location:v.location,interested:[],guideKey:v.savedKey,guideId:v.id});
+    const key=v.savedKey+':'+v.id, selected=favourites[v.savedKey]?.has(v.id);
+    // Import on a guide-save transition. Removing a guide heart never deletes a private note.
+    if(selected && !data.guideSeen[key] && !findSavedPlace({name:v.name,location:v.location})) {
+      data.lists[0].places.push({id:crypto.randomUUID(),name:v.name,location:v.location,interested:[]});
+      changed=true;
+    }
+    if(data.guideSeen[key]!==Boolean(selected))changed=true;
+    data.guideSeen[key]=Boolean(selected);
   }
+  if(changed)try {persistPlaceLists();} catch {message('This browser could not save your changes.');}
+  state.wishes=data.lists.flatMap(l=>l.places);
 }
 function updateSelectedRestaurants() {
   const input=panel.querySelector('[name=restaurants]'),target=panel.querySelector('[data-selected-restaurants]');
@@ -299,12 +308,15 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
   const draft = resume ? readPlanDraft() : null;
   if (draft) flow = draft.flow;
   wizardStep = draft ? draft.step : 0;
-  const destination = '<label>Where are you getting together?<input name="location" maxlength="120" required placeholder="City or neighbourhood" value="' + escape(wish?.location) + '"></label>' +
-    timeZoneSelector(EnkaiTime.guessZone(wish?.location) || (!wish?.location ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''));
-  const times = '<div class="stack">' + (flow === 'restaurant' ? '<label>Choose a time<select name="dateMode"><option value="fixed">I’ll set the time</option><option value="poll">Let guests choose</option></select></label>' : '') +
+  const preferences=planningPreferences();
+  const planLocation=wish?.location || preferences.areas[0] || '';
+  const destination = '<label>Where are you getting together?<input name="location" list="planning-areas" maxlength="120" required placeholder="City or neighbourhood" value="' + escape(planLocation) + '"></label>' +
+    '<datalist id="planning-areas">' + preferences.areas.map(area=>'<option value="'+escape(area)+'"></option>').join('') + '</datalist>' +
+    timeZoneSelector(EnkaiTime.guessZone(planLocation) || (!planLocation ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''));
+  const times = '<div class="stack">' + (flow === 'restaurant' ? '<label>Choose a time<select name="dateMode"><option value="fixed">I’ll set the time</option><option value="poll">Let guests choose</option></select></label>' : '<input type="hidden" name="dateMode" value="'+(flow==='undecided'?'poll':'fixed')+'">') + wizardFilterMarkup() +
     '<div class="stack" id="time-options">' + timeInput().repeat(draft?.times || (flow === 'undecided' ? 2 : 1)) + '</div>' +
     '<button type="button" data-action="add-time" ' + (flow === 'undecided' ? '' : 'hidden') + '>Add another time</button>' +
-    '<label>How long?<select name="duration">' + durations.map(m=>'<option value="' + m + '" ' + (m===90?'selected':'') + '>' + durationLabel(m) + '</option>').join('') + '</select></label></div>';
+    '<label>How long?<select name="duration">' + durations.map(m=>'<option value="' + m + '" ' + (m===preferences.duration?'selected':'') + '>' + durationLabel(m) + '</option>').join('') + '</select></label></div>';
   const steps = flow === 'restaurant'
     ? [{name:'Where',html:destination + restaurantPicker(wish?.name,true)}, {name:'When',html:times}, {name:'Who',html:wizardGuests(wish)}]
     : [{name:'Where & when',html:destination + times},
@@ -315,6 +327,8 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
     steps.map((step,i)=>'<section class="stack wizard-step" data-step="' + i + '" data-step-name="' + step.name + '"><h3>' + step.name + '</h3>' + step.html + '</section>').join('') +
     '<div class="sticky-actions"><button type="button" data-action="plan-back">Back</button><button type="button" class="primary" data-action="plan-next">Continue</button><button type="submit" class="primary" data-create-plan hidden>Create invitation</button></div></form>');
   const form = panel.querySelector('[data-form=new]');
+  const venueInput = form.querySelector('[name=venues]');
+  if (wish?.placeId && venueInput && !draft) venueInput.value = JSON.stringify([{name:wish.name,placeId:wish.placeId}]);
   if (draft) {
     const seen = {};
     for (const field of form.querySelectorAll('input,select,textarea')) {
@@ -326,8 +340,9 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
     if(draft.manualTimeZone)form.querySelector('[name=timeZone]').dataset.manual='true';
   }
   updateTimeInputs(form);
+  syncDurationChips(form);
   updateSelectedRestaurants();
-  mountSocialPicker(form.querySelector('[data-social-picker]'));
+  mountSocialPicker(form.querySelector('[data-social-picker]'), [], true, [], draft ? '' : preferences.group);
   renderWizard();
 }
 function renderWizard() {
@@ -360,7 +375,7 @@ function validatePlanStep() {
       if(!EnkaiTime.validZone(data.get('timeZone'))) throw Error('Choose the destination city and time zone first.');
       const times=Array.from(form.querySelectorAll('[name=time]')).filter(i=>i.value).map(i=>readDestinationTime(i,data.get('timeZone')));
       const poll=flow==='undecided'||data.get('dateMode')==='poll';
-      if(poll ? new Set(times).size<2 || times.length>5 : times.length!==1) throw Error(poll?'Choose two to five different times.':'Choose a date and time.');
+      if(poll ? new Set(times).size<2 || times.length>8 : times.length!==1) throw Error(poll?'Choose two to eight different times.':'Choose a date and time.');
       if(times.some(t=>Date.parse(t)<=Date.now())) throw Error('Choose a future date and time.');
     }
     if(section.querySelector('[name=restaurants]')) {

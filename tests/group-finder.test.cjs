@@ -40,6 +40,8 @@ function harness(overrides = {}) {
     ];},
     syncMeal:(action,payload,newContacts,trigger)=>calls.push({action,payload,newContacts,trigger}),
   });
+  vm.runInContext(fs.readFileSync('planner-private.js','utf8'),context);
+  context.localStorage={getItem:()=>null,setItem(){}};
   vm.runInContext(ranking,context,{filename:'group-shortlist.js'});
   vm.runInContext(source,context,{filename:'group-finder.js'});
   const form = {

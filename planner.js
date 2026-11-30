@@ -351,7 +351,8 @@ function message(text) {
   clearTimeout(noticeTimer);
   if (!panel.open) noticeTimer = setTimeout(() => { target.textContent = ''; }, 6500);
 }
-function show(title, body) {
+function show(title, body, preserveDeviceSheet = false) {
+  if (!preserveDeviceSheet) deviceSheet = null;
   panel.innerHTML = `<div class="panel-heading row spread"><h2 id="panel-title">${escape(title)}</h2><button type="button" data-action="close" aria-label="Close">×</button></div><p class="dialog-notice" role="status"></p>${body}`;
   if (!panel.open) panel.showModal();
   panel.scrollTop = 0;
@@ -412,9 +413,7 @@ function dashboard() {
 }
 function wishlist() {
   syncGuideSaves();
-  return `<div class="row spread"><h2>Places to try</h2><button class="primary" data-action="wish-new">Add a restaurant</button></div><p class="muted">Saved on this device. Companion names are your own notes; they aren’t invitations or RSVPs.</p><div class="stack">
-    ${state.wishes.map(w => `<article class="card stack"><h3>${escape(w.name)}</h3><small>${escape(w.location)} · ${w.interested.length} interested</small>
-      <div class="row"><a class="button" href="${maps(w.name,w.location)}" target="_blank" rel="noopener">Find on Google Maps</a><button data-action="wish-interest" data-id="${w.id}">Interest list</button><button data-action="wish-date" data-id="${w.id}">It’s a Date</button></div></article>`).join('') || '<p class="muted">Add a restaurant you’d like to visit. You can also save restaurants from the restaurant shortlist in Discover.</p><button type="button" data-view="discover">Explore restaurants</button>'}</div>`;
+  return privateListsMarkup();
 }
 function settings() {
   const link = provider === 'google'
@@ -424,7 +423,7 @@ function settings() {
     <section class="card stack"><h2>Account</h2><div class="row">${link}<button data-action="signout">Sign out</button></div></section>
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
-    <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
+    <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="private-preferences">Planning preferences</button><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
   </div>`;
 }
 function render() {
@@ -517,6 +516,7 @@ let restaurantReturn = null;
 function restaurantPicker(value = '', single = false) {
   return `<fieldset class="stack"><legend>Restaurant choices</legend>
     <button type="button" data-action="browse-restaurants">Search restaurants</button>
+    ${fromYourListsMarkup()}
     <div class="restaurant-selected" data-selected-restaurants></div>
     <details ${value?'open':''}><summary>Enter or edit names yourself</summary><label>Restaurant names, one per line <textarea name="restaurants" rows="3" maxlength="450">${escape(value)}</textarea></label></details>
     <input type="hidden" name="venues" value="${escape(JSON.stringify(activeMeal?.venues||[]))}">
@@ -613,7 +613,7 @@ function updateRestaurantResults(input) {
       <div><p>${escape(address)}</p>
       ${r.hours?.length?'<details><summary>Opening hours</summary><small>'+r.hours.map(escape).join('<br>')+'</small></details>':'<small>Check opening hours with the restaurant</small>'}
       <div><a href="${escape(venueMaps(name,{location:r.address||location,venues:r.placeId?[{name,placeId:r.placeId}]:[]}))}" target="_blank" rel="noopener">Reviews & location ↗</a></div>${r.attributions.map(item=>`<small>${escape(item.provider)}</small>`).join('')}</div>
-      <button type="button" data-action="pick-restaurant" data-name="${escape(name)}" data-place-index="${index}" data-city="${escape(cityInput)}" aria-label="${pickLabel}: ${escape(name)}" ${added || (guest && meal.suggested) ? 'disabled' : ''}>${pickLabel}</button></article>`;
+      <button type="button" data-action="pick-restaurant" data-name="${escape(name)}" data-place-index="${index}" data-city="${escape(cityInput)}" aria-label="${pickLabel}: ${escape(name)}" ${added || (guest && meal.suggested) ? 'disabled' : ''}>${pickLabel}</button>${privateSaveControl({name,location:r.address||location,placeId:r.placeId})}</article>`;
   };
   panel.querySelector('[data-restaurant-results]').innerHTML = matches.map(r=>card(r.name,r)).join('');
   panel.querySelector('[data-google-search]').href = maps(input.value.trim() || 'restaurants', cityInput || location);
@@ -849,6 +849,7 @@ function mealDetails(meal) {
     </section>
     <section id="dinner-where" class="stack" tabindex="-1"><h3>Where</h3>
       <p>${escape(meal.restaurant || 'Restaurant to be decided')}</p><p>${escape(meal.location)}</p>
+      ${meal.selectedTime && meal.restaurant ? privateSaveControl({name:meal.restaurant,location:meal.location,placeId:(meal.venues||[]).find(v=>v.name===meal.restaurant)?.placeId}) : ''}
       ${meal.restaurant?`<a href="${venueMaps(meal.restaurant,meal)}" target="_blank" rel="noopener">Restaurant reviews & directions ↗</a>`:''}
     </section>
     ${meal.cancelled?`<section class="cancelled-banner stack" role="status"><strong>This dinner has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>`:dinnerNextMarkup(meal,dinner,formRendered,receiptRendered)}
@@ -893,7 +894,7 @@ function busyForm() {
     <label>Start <input type="datetime-local" name="start" required></label><label>End <input type="datetime-local" name="end" required></label><button class="primary">Add block</button></form>`);
 }
 
-panel.addEventListener('close',()=>{ stopRestaurantPhotos(); restaurantReturn=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
+panel.addEventListener('close',()=>{ stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
 panel.addEventListener('input',persistOpenDraft);
 panel.addEventListener('change',persistOpenDraft);
 panel.addEventListener('cancel',()=>persistOpenDraft());
@@ -907,7 +908,7 @@ window.addEventListener('popstate',()=>{
   if(credential&&id) mealDetails(state.meals.find(m=>m.id===id));
   else if(panel.open) panel.close();
 });
-panel.addEventListener('cancel',event=>{ if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
+panel.addEventListener('cancel',event=>{ if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
 panel.addEventListener('input',event=>{
   if (event.target.matches('[name=location]')) {
     autofillTimeZone(event.target.form);
@@ -939,13 +940,14 @@ panel.addEventListener('change',event=>{
     updateTimeInputs(event.target.form);
     persistOpenDraft();
   }
+  if (event.target.matches('[name=duration]')) syncDurationChips(event.target.form);
 
   if(event.target.matches('[data-restaurant-sort]')) updateRestaurantResults(panel.querySelector('[data-restaurant-search]'));
   if(!event.target.matches('[name=dateMode]')) return;
   const options = panel.querySelector('#time-options');
   const poll = event.target.value==='poll';
   panel.querySelector('[data-action=add-time]').hidden = !poll;
-  while(options.children.length>(poll?5:1)) options.lastElementChild.remove();
+  while(options.children.length>(poll?8:1)) options.lastElementChild.remove();
   while(poll && options.children.length<2) options.insertAdjacentHTML('beforeend',timeInput());
   updateTimeInputs(options.closest('form'));
 });
@@ -965,9 +967,10 @@ document.addEventListener('click', event=>{
   const { action, id, view: tab } = button.dataset;
   if (tab) { navigatePlanner(tab); return; }
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
+  if(action?.startsWith('private-')) {try {privateAction(action,id,button);} catch(error){message(error.message);} return;}
   switch(action) {
     case 'open-invite': openInviteForm(); break;
-    case 'close': if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
+    case 'close': if (deviceSheet) closeDeviceSheet(); else if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
     case 'retry-invite': loadInvitation(); break;
     case 'theme': applyPlannerTheme(id); render(); break;
     case 'show-restaurant-photo': showRestaurantPhoto(button.dataset.photoIndex); break;
@@ -1053,7 +1056,7 @@ document.addEventListener('click', event=>{
     case 'busy-remove': state.busy.splice(Number(id),1); save(); busyForm(); break;
     case 'add-time': {
       const options=document.querySelector('#time-options');
-      if(options.children.length>=5) { message('Add up to five times.'); break; }
+      if(options.children.length>=8) { message('Add up to eight times.'); break; }
       options.insertAdjacentHTML('beforeend',timeInput());
       updateTimeInputs(options.closest('form'));
       options.lastElementChild.querySelector('input').focus();
@@ -1065,17 +1068,14 @@ document.addEventListener('click', event=>{
       else { option.querySelector('input').value = ''; updateTimeInputs(option.closest('form')); }
       break;
     }
-    case 'wish-new': show('Add to your wish list', '<form class="stack" data-form="wish"><label>Restaurant <input name="name" maxlength="120" required></label><label>City or neighbourhood <input name="location" maxlength="120"></label><button class="primary">Save restaurant</button></form>'); break;
-    case 'wish-interest':
-      activeWish=state.wishes.find(w=>w.id===id);
-      show(activeWish.name,`<form class="stack" data-form="interest"><label>Interested guests, separated by commas <input name="people" maxlength="500" value="${escape(activeWish.interested.join(', '))}"></label><button class="primary">Save interest list</button></form>`);
-      break;
-    case 'wish-date': if (credential) mealForm(state.wishes.find(w=>w.id===id)); else chooseSignIn(); break;
+    case 'wish-new': openDeviceSheet('Add a restaurant', '<form class="stack" data-form="private-add"><p>Saved on this device</p><label>Restaurant<input name="name" maxlength="120" required></label><label>City or neighbourhood<input name="location" maxlength="120"></label>'+listSelect(lastPlaceList().id)+'<label>Note<textarea name="note" maxlength="500"></textarea></label><button class="primary">Save restaurant</button><button type="button" data-action="private-cancel">Cancel</button></form>'); break;
+    case 'wish-date': if (credential) {const place=placeLists().lists.flatMap(l=>l.places).find(w=>w.id===id); if(place) mealForm({name:place.name,location:place.location,placeId:place.placeId});} else chooseSignIn(); break;
   }
 });
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
+  if(event.target.dataset.form?.startsWith('private-')) {try {submitPrivateForm(event.target);} catch(error){message(error.message);} return;}
   if(event.target.dataset.form==='open-invite') {submitInviteForm(event.target);return;}
   if(event.target.dataset.form?.startsWith('social-')) {submitSocialForm(event.target,event.submitter);return;}
   const form=event.target, data=new FormData(form);
@@ -1090,8 +1090,8 @@ panel.addEventListener('submit',event=>{
       const times=[...new Set(Array.from(form.querySelectorAll('[name=time]')).filter(input=>input.value).map(input=>readDestinationTime(input,destinationTimeZone)))].sort();
       const restaurants=[...new Set(value('restaurants').split('\n').map(name=>name.trim()).filter(Boolean))];
       if(!value('title')) { message('Enter a meal name.'); return; }
-      if(pollTime ? times.length<2 || times.length>5 : times.length!==1) {
-        message(pollTime?'Add two to five different times.':'Choose one date and time.'); return;
+      if(pollTime ? times.length<2 || times.length>8 : times.length!==1) {
+        message(pollTime?'Add two to eight different times.':'Choose one date and time.'); return;
       }
       if(flow==='restaurant' && restaurants.length!==1) { message('Choose one restaurant.'); return; }
       if(flow==='date' && (restaurants.length>5)) { message('Choose up to five restaurants.'); return; }
@@ -1144,10 +1144,6 @@ panel.addEventListener('submit',event=>{
     case 'busy':
       if(!(new Date(value('end'))>new Date(value('start')))) { message('The end must come after the start.'); return; }
       state.busy.push({start:value('start'),end:value('end')}); save(); busyForm(); return;
-    case 'wish':
-      if(!value('name')) return;
-      state.wishes.push({id:crypto.randomUUID(),name:value('name'),location:value('location'),interested:[]}); break;
-    case 'interest': activeWish.interested=split(value('people')); break;
   }
   save(); panel.close(); render();
   } catch (error) { message(error.message); }

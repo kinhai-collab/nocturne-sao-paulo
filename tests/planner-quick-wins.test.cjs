@@ -71,7 +71,7 @@ test('wizard keeps each original step structure and marks the current named step
     ['date', ['Where & when', 'Place', 'Who', 'Review']], ['undecided', ['Where & when', 'Who', 'Review']]]) {
     let html, steps;
     const progress = {}, next = {}, create = {};
-    const form = { querySelectorAll: () => steps,
+    const form = { querySelectorAll: selector => selector === '[data-step]' ? steps : [],
       querySelector: selector => ({ '[data-step-progress]': progress, '[data-action=plan-next]': next, '[data-create-plan]': create })[selector] };
     const context = vm.createContext({ escape, wizardStep: 0, activeWish: null, activeMeal: null, state: { people: [] },
       panel: { querySelector: () => form }, durations: [90], durationLabel: () => '90 minutes',
@@ -81,6 +81,7 @@ test('wizard keeps each original step structure and marks the current named step
       socialPickerSlot: () => '', mountSocialPicker() {},
       show(_, body) { html = body; steps = [...body.matchAll(/data-step-name="([^"]+)"/g)].map(match => ({ dataset: { stepName: match[1] } })); },
     });
+    vm.runInContext(fs.readFileSync('planner-private.js','utf8'), context);
     vm.runInContext(section(mobile, 'function wizardGuests(', '\nfunction validatePlanStep('), context);
     context.openPlan(null, flow);
     assert.deepEqual(steps.map(step => step.dataset.stepName), expected);
