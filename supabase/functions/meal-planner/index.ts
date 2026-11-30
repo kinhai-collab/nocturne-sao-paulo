@@ -151,7 +151,8 @@ Deno.serve(async req => {
     }
     const socialActions = ['connections-list','connection-remove','block','unblock','blocks-list','stop-inclusion',
       'allow-inclusion','report','groups-list','group-create','group-rename','group-delete','group-set-members',
-      'invitations-list','targets-list','targets-set'];
+      'invitations-list','targets-list','targets-set','suggestions-list','suggestion-confirm','suggestion-dismiss',
+      'suggestions-status','suggestions-opt-out','suggestions-opt-in'];
     if (socialActions.includes(input.action)) {
       const validId = (v: unknown) => typeof v === 'string' && uuid.test(v);
       const validTitle = (v: unknown) => text(v,60) && (v as string).trim().length > 0;
@@ -159,6 +160,7 @@ Deno.serve(async req => {
       let socialPayload: Record<string,unknown> = {};
       let valid = true;
       switch (input.action) {
+        case 'suggestion-confirm': case 'suggestion-dismiss':
         case 'connection-remove': case 'block': case 'unblock': case 'stop-inclusion': case 'allow-inclusion': case 'group-delete':
           valid=validId(input.id); socialPayload={id:input.id}; break;
         case 'group-create':

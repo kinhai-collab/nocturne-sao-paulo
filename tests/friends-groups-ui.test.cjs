@@ -37,7 +37,7 @@ function harness(responses = {}) {
         const result=responses[action];
         return typeof result==='function'?await result(payload):result;
       }
-      return ({'connections-list':people,'groups-list':groups,'blocks-list':[],list:[],preview:baseMeal()})[action] || {ok:true};
+      return ({'connections-list':people,'groups-list':groups,'blocks-list':[],'suggestions-list':[],'suggestions-status':{optedOut:false},list:[],preview:baseMeal()})[action] || {ok:true};
     },
     sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
     planDraftKey:'draft',responseDraftKey:'response',responseReceipt:'',
@@ -336,7 +336,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
   vm.runInContext(section(planner,'async function signOut(','\nconst rememberSelected'),h.context);
   await h.context.signOut();
   assert.equal(h.context.credential,'');assert.equal(h.panel.innerHTML,'');
-  for(const key of ['connections','groups','invitations','blocks'])assert.equal(h.read('socialData.'+key+'.length'),0);
+  for(const key of ['connections','groups','invitations','blocks','suggestions'])assert.equal(h.read('socialData.'+key+'.length'),0);
+  assert.equal(h.read('socialData.optedOut'),false);
+  assert.equal(h.read('socialData.suggestionStatusLoaded'),false);
   assert.equal(h.context.pickerIds(h.picker).length,0);
   let complete;
   h.context.credential='session-B';h.context.api=()=>new Promise(resolve=>{complete=resolve;});
@@ -350,4 +352,63 @@ test('all planner assets use the new cache version and social runtime is loaded 
   const html=fs.readFileSync('planner.html','utf8');
   assert.match(html,/planner-social\.js\?v=20261130/);assert.doesNotMatch(html,/v=20261129/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
+});
+
+test('past-dinner suggestions project names only and hide the section when empty',async()=>{
+  const h=harness({'suggestions-list':[people[2],people[0]]});
+  await h.context.openFriendsGroups();
+  const html=h.screens.at(-1).html;
+  assert.match(html,/People from your past dinners/);
+  assert.match(html,/connected only if you both confirm/);
+  assert.match(html,/aren't notified, and suggestions expire after 90 days/);
+  assert.match(html,/>Confirm</);assert.match(html,/>Not now</);
+  assert.doesNotMatch(html,privateFields);
+  assert.doesNotMatch(JSON.stringify(h.read('socialData.suggestions')),privateFields);
+  assert.equal(h.read('socialData.suggestions[0].name'),'Friend 01');
+  const empty=harness();await empty.context.openFriendsGroups();
+  assert.doesNotMatch(empty.screens.at(-1).html,/People from your past dinners/);
+  assert.match(empty.screens.at(-1).html,/aria-checked="true"[^>]*>Suggest people from my past dinners/);
+});
+
+test('Confirm and Not now send only opaque handles and remove names with neutral receipt',async()=>{
+  for(const action of ['suggestion-confirm','suggestion-dismiss']) {
+    const h=harness({'connections-list':[],'suggestions-list':[people[0]],
+      [action]:{ok:true,active:true,peerConfirmed:true,account:'PRIVATE_ACCOUNT'}});
+    await h.context.openFriendsGroups();
+    await h.context.socialAction('social-'+action,people[0].id,{disabled:false});
+    assert.deepEqual(h.calls.find(call=>call.action===action),{action,payload:{id:people[0].id}});
+    assert.doesNotMatch(h.screens.at(-1).html,/Friend 01|People from your past dinners|peerConfirmed|PRIVATE_ACCOUNT/);
+    assert.deepEqual(h.messages,action==='suggestion-confirm'?["Confirmed. If they confirm too, they'll appear in My connections."]:[]);
+    assert.equal(h.read('socialData.suggestions.length'),0);
+  }
+});
+
+test('suggestion switch opts out and in and stays available with an empty list',async()=>{
+  let optedOut=false;
+  const h=harness({'suggestions-list':()=>optedOut?[]:[people[0]],'suggestions-status':()=>({optedOut}),
+    'suggestions-opt-out':()=>{optedOut=true;return {ok:true};},'suggestions-opt-in':()=>{optedOut=false;return {ok:true};}});
+  await h.context.openFriendsGroups();
+  await h.context.socialAction('social-suggestions-toggle','',{disabled:false});
+  assert.deepEqual(h.calls.find(call=>call.action==='suggestions-opt-out').payload,{});
+  assert.match(h.screens.at(-1).html,/aria-checked="false"/);
+  assert.doesNotMatch(h.screens.at(-1).html,/People from your past dinners|Friend 01<\/span>/);
+  await h.context.socialAction('social-suggestions-toggle','',{disabled:false});
+  assert.deepEqual(h.calls.find(call=>call.action==='suggestions-opt-in').payload,{});
+  assert.match(h.screens.at(-1).html,/aria-checked="true"/);
+  assert.match(h.screens.at(-1).html,/People from your past dinners/);
+});
+
+test('suggestion outages fail soft and session changes discard late suggestions',async()=>{
+  const h=harness({'suggestions-list':()=>{throw Error('offline');},'suggestions-status':()=>{throw Error('offline');}});
+  await h.context.openFriendsGroups();
+  assert.match(h.screens.at(-1).html,/My connections/);
+  assert.doesNotMatch(h.screens.at(-1).html,/People from your past dinners/);
+  assert.match(h.screens.at(-1).html,/data-action="social-suggestions-toggle" disabled/);
+  let complete;
+  h.context.api=action=>action==='suggestions-list'?new Promise(resolve=>{complete=resolve;}):Promise.resolve({optedOut:false});
+  const pending=h.context.loadSocialSuggestions();
+  h.context.clearSocialData();h.context.credential='session-B';complete([people[0]]);
+  await pending;
+  assert.equal(h.read('socialData.suggestions.length'),0);
+  assert.equal(h.read('socialData.suggestionStatusLoaded'),false);
 });

@@ -73,8 +73,8 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id:null}});
     assert.equal(calls.length,0,'Membership lookup never calls a mutating RPC');
     const cases:[string,any,any][]=[
-      ...['connections-list','groups-list','blocks-list','invitations-list'].map(action=>[action,{},{}] as [string,any,any]),
-      ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete'].map(action=>[action,{id},{id}] as [string,any,any]),
+      ...['connections-list','groups-list','blocks-list','invitations-list','suggestions-list','suggestions-status','suggestions-opt-out','suggestions-opt-in'].map(action=>[action,{},{}] as [string,any,any]),
+      ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete','suggestion-confirm','suggestion-dismiss'].map(action=>[action,{id},{id}] as [string,any,any]),
       ['group-create',{title:'Family'},{title:'Family'}],
       ['group-rename',{id,version:1,title:'Friends'},{id,version:1,title:'Friends'}],
       ['group-set-members',{id,version:2,members:[id2]},{id,version:2,members:[id2]}],
@@ -96,7 +96,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     await call({action:'connections-list'},microsoft,'microsoft');
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');assert.equal(calls.at(-1)!.body.actor_name,'Microsoft Name');
     const invalid:any[]=[
-      ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete'].flatMap(action=>[{action},{action,id:'account-string'},{action,id:null}]),
+      ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete','suggestion-confirm','suggestion-dismiss'].flatMap(action=>[{action},{action,id:'account-string'},{action,id:null}]),
       ...['',' ','x'.repeat(61),null,45].map(title=>({action:'group-create',title})),
       {action:'group-rename',id,version:0,title:'Valid'}, {action:'group-rename',id,version:1.5,title:'Valid'},
       {action:'group-rename',id,version:1,title:'x'.repeat(61)}, {action:'group-rename',id:'bad',version:1,title:'Valid'},

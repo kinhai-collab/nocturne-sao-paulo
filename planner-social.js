@@ -2,7 +2,7 @@
 
 // Social records and selections live only in memory, never in meal details or drafts.
 let socialEpoch = 0;
-let socialData = { connections: [], groups: [], blocks: [], invitations: [], loaded: false };
+let socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
 let socialPickers = new WeakMap();
 let socialConfirmation = null;
 let connectionReceipt = null;
@@ -15,7 +15,7 @@ const socialPeople = rows => (Array.isArray(rows)?rows:[]).filter(row=>socialId(
 
 function clearSocialData() {
   socialEpoch++;
-  socialData = { connections: [], groups: [], blocks: [], invitations: [], loaded: false };
+  socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
   socialPickers = new WeakMap();
   socialConfirmation = null;
   connectionReceipt = null;
@@ -60,7 +60,7 @@ function socialButton(action, id, label) {
   return '<button type="button" data-action="social-'+action+'" data-id="'+escape(id)+'">'+escape(label)+'</button>';
 }
 function friendsGroupsMarkup() {
-  return '<div class="stack social-screen"><section class="stack"><h3>My connections</h3><p>'+socialConnectionCopy+'</p>'+socialData.connections.map(person=>
+  return '<div class="stack social-screen">'+suggestionsMarkup()+'<section class="stack"><h3>My connections</h3><p>'+socialConnectionCopy+'</p>'+socialData.connections.map(person=>
     '<details class="social-person"><summary>'+escape(person.name)+'</summary><div class="row">'+
     socialButton('connection-remove',person.id,'Remove')+socialButton('block',person.id,'Block')+socialButton('report',person.id,'Report')+
     socialButton('stop-inclusion',person.id,"Stop inclusion in "+person.name+"'s saved groups")+socialButton('allow-inclusion',person.id,'Allow again')+'</div><small>They won’t be notified.</small></details>').join('')+
@@ -70,16 +70,32 @@ function friendsGroupsMarkup() {
     socialData.blocks.map(person=>'<div class="row spread"><span>'+escape(person.name)+'</span>'+socialButton('unblock',person.id,'Unblock')+'</div>').join('')+
     (!socialData.blocks.length?'<p class="muted">No blocked connections.</p>':'')+'</section><section class="stack"><button type="button" data-action="people">Names on this device</button><small>These names stay on this device and are not accounts.</small></section></div>';
 }
+function suggestionsMarkup() {
+  const setting='<section class="stack"><button type="button" role="switch" aria-checked="'+(!socialData.optedOut)+'" data-action="social-suggestions-toggle" '+(!socialData.suggestionStatusLoaded?'disabled':'')+'>Suggest people from my past dinners <span aria-hidden="true">· '+(socialData.suggestionStatusLoaded?(socialData.optedOut?'Off':'On'):'Unavailable')+'</span></button></section>';
+  if(!socialData.suggestions.length||socialData.optedOut)return setting;
+  return setting+'<section class="stack"><h3>People from your past dinners</h3><p>People you\'ve had dinner with on Enkai. You\'ll be connected only if you both confirm. They aren\'t notified, and suggestions expire after 90 days.</p>'+socialData.suggestions.map(person=>
+    '<div class="row spread"><span>'+escape(person.name)+'</span><div class="row">'+socialButton('suggestion-confirm',person.id,'Confirm')+socialButton('suggestion-dismiss',person.id,'Not now')+'</div></div>').join('')+'</section>';
+}
+async function loadSocialSuggestions() {
+  const epoch=socialEpoch;
+  const [status,rows]=await Promise.allSettled([socialRequest('suggestions-status'),socialRequest('suggestions-list')]);
+  if(epoch!==socialEpoch||!credential)return false;
+  socialData.suggestionStatusLoaded=status.status==='fulfilled'&&typeof status.value?.optedOut==='boolean';
+  if(socialData.suggestionStatusLoaded)socialData.optedOut=status.value.optedOut;
+  socialData.suggestions=rows.status==='fulfilled'&&!socialData.optedOut?socialPeople(rows.value):[];
+  return socialData.suggestionStatusLoaded&&rows.status==='fulfilled';
+}
 async function openFriendsGroups() {
   if(!credential)return;
   show('Friends & groups','<p role="status">Opening friends & groups…</p>');
   const opening=panel.innerHTML;
   const epoch=socialEpoch;
   const choices=await loadSocialChoices(true);
+  const suggestions=await loadSocialSuggestions();
   let blocks=false;
   try {socialData.blocks=socialPeople(await socialRequest('blocks-list'));blocks=true;} catch {}
   if(epoch!==socialEpoch||!panel.open||panel.innerHTML!==opening||!credential)return;
-  show('Friends & groups',friendsGroupsMarkup()+(!choices||!blocks?'<p role="status">Some lists could not be loaded. Please try again.</p>'+socialButton('home','','Try again'):''));
+  show('Friends & groups',friendsGroupsMarkup()+(!choices||!blocks||!suggestions?'<p role="status">Some lists could not be loaded. Please try again.</p>'+socialButton('home','','Try again'):''));
 }
 function socialPickerSlot() {
   return credential?'<section class="stack social-picker" data-social-picker><h3>From friends and groups</h3><p role="status">Opening connections…</p></section>':'';
@@ -205,6 +221,30 @@ async function socialAction(action, id, button) {
   const person=[...socialData.connections,...socialData.blocks].find(item=>item.id===id);
   switch(action) {
     case 'social-home': return openFriendsGroups();
+    case 'social-suggestion-confirm': case 'social-suggestion-dismiss': case 'social-suggestions-toggle': {
+      if(button.disabled)return;
+      const toggle=action==='social-suggestions-toggle';
+      if(toggle&&!socialData.suggestionStatusLoaded)return;
+      if(!toggle&&!socialData.suggestions.some(person=>person.id===id))return;
+      const epoch=socialEpoch;
+      button.disabled=true;
+      try {
+        const optedOut=!socialData.optedOut;
+        await socialRequest(toggle?(optedOut?'suggestions-opt-out':'suggestions-opt-in'):action.slice(7),toggle?{}:{id});
+        if(toggle) {
+          socialData.optedOut=optedOut;
+          socialData.suggestions=[];
+          if(!optedOut)await loadSocialSuggestions();
+        } else socialData.suggestions=socialData.suggestions.filter(person=>person.id!==id);
+        socialData.loaded=false;
+        if(epoch!==socialEpoch||!credential)return;
+        show('Friends & groups',friendsGroupsMarkup());
+        if(action==='social-suggestion-confirm')message("Confirmed. If they confirm too, they'll appear in My connections.");
+      } catch(error) {
+        if(error.message!=='session_changed')message('This request could not be completed. Please try again.');
+      } finally {button.disabled=false;}
+      break;
+    }
     case 'social-retry-picker': {
       const container=button.closest('[data-social-picker]'), picker=socialPickers.get(container);
       return mountSocialPicker(container,pickerIds(container),picker?.groups ?? true,picker?.previous || []);
