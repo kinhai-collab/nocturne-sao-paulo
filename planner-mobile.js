@@ -78,6 +78,7 @@ function navigatePlanner(next) {
   persistOpenDraft();
   if (panel.open) panel.close();
   activeMeal = null;
+  invite=null;invitationPreview=null;inviteError='';
   setMealAddress('', true);
   view = next;
   render();
@@ -137,15 +138,64 @@ function invitationLanding() {
   return '<section class="invite-summary card stack"><p class="eyebrow">An invitation from ' + escape(info.hostName) +
     '</p><h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
     '</p><p>' + escape(info.location) + '</p><p>' +
-    'Sign in to see the date and details.' +
-    '</p><div class="invite-response-action"><button class="primary" data-action="choose-signin">Sign in to respond</button></div><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Only Going is shown to other guests.</small></section>';
+    (credential?'Join to see the date and details.':'Sign in to see the date and details.') +
+    '</p><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><p>Joining shares your display name with the host. Choosing Going shares it with dinner participants.</p><div class="invite-response-action"><button class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to respond')+'</button></div><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Only Going is shown to other guests.</small></section>';
 }
 async function loadInvitation() {
+  const opening=invite;
   inviteError = '';
   render();
-  try { invitationPreview = await api('preview', {invite}); }
-  catch (error) { inviteError = error.message; }
-  if (!credential) {render();if(!inviteError)loadDinnerPhoto(root,{invite});}
+  try {
+    const result=await api('preview', {invite:opening});
+    if(invite!==opening)return;
+    invitationPreview=result;
+  }
+  catch {if(invite!==opening)return;inviteError='This invite is unavailable.';}
+  render();if(!inviteError)loadDinnerPhoto(root,{invite:opening});
+}
+async function openInvitation(code) {
+  if(!socialId(code))return;
+  persistOpenDraft();
+  if(panel.open)panel.close();
+  invite=code;invitationPreview=null;inviteError='';pendingMealId=null;activeMeal=null;
+  const url=new URL(location.href);url.hash='invite='+encodeURIComponent(code);
+  if(url.href!==location.href)history.pushState(null,'',url);
+  render();
+  if(credential) {
+    try {
+      // Read existing membership only. Navigation must never enroll a visitor.
+      const member=await socialRequest('invitation-member',{invite:code});
+      if(invite!==code)return;
+      if(member.id) {
+        if(!state.meals.some(meal=>meal.id===member.id))await refresh();
+        if(invite!==code)return;
+        const meal=state.meals.find(meal=>meal.id===member.id);
+        if(meal){invite=null;mealDetails(meal);render();return;}
+      }
+    } catch {if(invite!==code)return;}
+  }
+  if(invite===code)await loadInvitation();
+}
+async function joinInvitation(button) {
+  if(!credential||!invite||!invitationPreview||requestInFlight)return;
+  requestInFlight=true;button.disabled=true;
+  const code=invite, host=invitationPreview.hostName;
+  let savedId;
+  try {
+    const result=await socialRequest('join',{invite:code,connect:1});
+    savedId=result.id;
+    connectionReceipt=result.connected===true?{id:result.id,host}:null;
+    socialData.loaded=false;
+    invite=null;invitationPreview=null;
+    setMealAddress(result.id,true);
+    await refresh();
+    mealDetails(state.meals.find(meal=>meal.id===result.id));
+    loadSocialInvitations();
+  } catch(error) {
+    if(error.message==='session_changed')return;
+    if(savedId)show('Joined — reconnect to continue','<p>You joined this dinner. Please reopen it to continue.</p><button data-action="reload-dinner" data-id="'+escape(savedId)+'">Open dinner</button>');
+    else if(invite===code){inviteError='This invite is unavailable.';render();}
+  } finally {requestInFlight=false;button.disabled=false;}
 }
 function discoverView() {
   return '<div class="discover-intro"><p>Find somewhere worth getting together.</p></div><div class="discovery-grid">' +
@@ -204,7 +254,7 @@ function receiptView(meal, showEdit = true) {
 
 function wizardGuests(wish) {
   return '<label>Name your plan<input name="title" maxlength="100" required value="' + escape(wish ? ('Dinner at ' + wish.name).slice(0,100) : 'Dinner with friends') + '"></label>' +
-    '<fieldset class="stack"><legend>Who are you planning to invite?</legend><small>Optional planning list only. No messages are sent and names are not linked to accounts. Share the invitation link after creating the plan.</small>' +
+    socialPickerSlot()+'<fieldset class="stack"><legend>Names on this device and manual guests</legend><small>Optional planning list only. No messages are sent and names are not linked to accounts. Share the invitation link after creating the plan.</small>' +
     (state.people.length ? choices(state.people,'contacts',wish?.interested || [],escape) : '') +
     '<label>More guests<input name="guests" maxlength="500" placeholder="Names separated by commas" value="'+escape(wish?.interested?.filter(p=>!state.people.includes(p)).join(', '))+'"></label><label class="option"><input type="checkbox" name="saveContacts"><span>Save these names on this device</span></label></fieldset>';
 }
@@ -242,6 +292,7 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
   }
   updateTimeInputs(form);
   updateSelectedRestaurants();
+  mountSocialPicker(form.querySelector('[data-social-picker]'));
   renderWizard();
 }
 function renderWizard() {
@@ -258,7 +309,7 @@ function renderWizard() {
     const data=new FormData(form), zone=data.get('timeZone');
     const dates=Array.from(form.querySelectorAll('[name=time]')).filter(i=>i.value).map(i=>EnkaiTime.format(readDestinationTime(i,zone),zone));
     form.querySelector('[data-plan-summary]').innerHTML='<h3>'+escape(data.get('title'))+'</h3><p>'+escape(data.get('location'))+'</p><p>'+escape(data.get('restaurants') || 'Choose the restaurant together later')+
-      '</p><p>'+escape(dates.join(' · '))+'</p><small>'+escape(zoneName(zone))+' time · '+durationLabel(Number(data.get('duration')))+'</small><p>Planned guests: '+escape([...data.getAll('contacts'),data.get('guests')].filter(Boolean).join(', ') || 'Share your link with anyone you’d like to invite')+'</p>';
+      '</p><p>'+escape(dates.join(' · '))+'</p><small>'+escape(zoneName(zone))+' time · '+durationLabel(Number(data.get('duration')))+'</small><p>Invited in Enkai: '+escape(planTargetNames(form).join(', ')||'No connections selected')+'</p><p>Planned guests: '+escape([...data.getAll('contacts'),data.get('guests')].filter(Boolean).join(', ') || 'Share your link with anyone you’d like to invite')+'</p>';
   }
   panel.scrollTop=0;
   persistOpenDraft();

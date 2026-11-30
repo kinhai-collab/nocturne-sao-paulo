@@ -136,6 +136,19 @@ Deno.serve(async req => {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    // Existing guests' meal lists deliberately omit invite codes. A read-only
+    // membership check lets them reopen links without silently joining visitors.
+    if (input.action === 'invitation-member') {
+      if (typeof input.invite !== 'string' || !uuid.test(input.invite)) return reply({error:'invalid_request'},400);
+      const {data:plan,error}=await db.from('meal_plans').select('id,owner').eq('invite',input.invite).maybeSingle();
+      if(error)return reply({error:'The request is unavailable. Please retry.'},503);
+      if(!plan)return reply({id:null});
+      if(plan.owner===canonical)return reply({id:plan.id});
+      const {data:member,error:memberError}=await db.from('meal_plan_members').select('meal_id')
+        .eq('meal_id',plan.id).eq('account',canonical).maybeSingle();
+      if(memberError)return reply({error:'The request is unavailable. Please retry.'},503);
+      return reply({id:member?plan.id:null});
+    }
     const socialActions = ['connections-list','connection-remove','block','unblock','blocks-list','stop-inclusion',
       'allow-inclusion','report','groups-list','group-create','group-rename','group-delete','group-set-members',
       'invitations-list','targets-list','targets-set'];

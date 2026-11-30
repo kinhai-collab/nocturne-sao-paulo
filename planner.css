@@ -235,6 +235,15 @@ summary{cursor:pointer;min-height:44px;align-content:center;color:var(--accent)}
 .calendar-conflict p { margin:.4rem 0; }
 .calendar-warning { color:#99551f; }
 .calendar-clear { color:#3f6950; }
+.social-screen section+section,.social-picker,.invited-enkai,.connection-receipt{border-top:1px solid var(--line);padding-top:1rem}
+.social-screen .row,.social-picker .row{flex-wrap:wrap}
+.social-person,.social-group{border:1px solid var(--line);border-radius:12px;padding:.75rem;overflow-wrap:anywhere}
+.social-person summary{min-height:44px;cursor:pointer}
+.social-person .row{padding-block:.5rem}
+.social-picker .option{min-height:44px}
+.social-picker input:disabled+span{opacity:.6}
+.social-picker [role=status]:empty{display:none}
+.invitations .row,.connection-receipt{flex-wrap:wrap}
 [data-planner-theme="after-hours"] .calendar-warning { color:#edb878; }
 [data-planner-theme="after-hours"] .calendar-clear { color:#acd6b7; }
 .calendar-dinner,.calendar-provider { border:1px solid var(--line, #9e8c7955); border-radius:16px; padding:1rem; }

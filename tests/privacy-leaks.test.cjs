@@ -83,7 +83,7 @@ test('only organizers retain manual attendees after de-duplicated Going names', 
 });
 
 test('invitation landing and save notices explain who can see answers', async () => {
-  const context = vm.createContext({ escape, inviteError: '', invitationPreview: baseMeal(), dinnerPhotoMarkup: () => '' });
+  const context = vm.createContext({ escape, credential: '', inviteError: '', invitationPreview: baseMeal(), dinnerPhotoMarkup: () => '' });
   vm.runInContext(section(mobile, 'function invitationLanding(', '\nasync function loadInvitation('), context);
   const html = context.invitationLanding();
   assert.match(html, /Sign in to see the date and details\./);

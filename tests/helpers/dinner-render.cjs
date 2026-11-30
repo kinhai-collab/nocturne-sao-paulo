@@ -24,6 +24,7 @@ const baseMeal = overrides => ({ id: 'dinner', title: 'Dinner', location: 'Toron
 function renderDinner(meal, receipt = false, options = {}) {
   let html;
   const context = vm.createContext({ escape, finalPlan, EnkaiDinnerState: dinnerState,
+    credential: '', receiptData: options.connectionReceipt || null,
     dinnerState: meal => dinnerState.derive(meal, { now: '2026-11-26T12:00:00Z' }),
     agentChecks: options.agentChecks || new Map(), hostChoices: options.hostChoices || new Map(),
     activeMeal: null, responseReceipt: receipt ? meal.id : '',
@@ -36,6 +37,7 @@ function renderDinner(meal, receipt = false, options = {}) {
     attendanceLabels: { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' }, statuses: ['Unbooked'],
     connectedCalendars: () => [], hasConflict: () => false,
   });
+  vm.runInContext(fs.readFileSync('planner-social.js', 'utf8')+'\nconnectionReceipt=receiptData;', context);
   vm.runInContext(section(mobile, 'function noneChoice(', '\nfunction wizardGuests('), context);
   vm.runInContext(section(calendar, 'function calendarPollChoices(', '\nfunction paintCalendarChecks('), context);
   vm.runInContext(section(planner, 'function mealPlanDetails(', '\nfunction peopleForm('), context);

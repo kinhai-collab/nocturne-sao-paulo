@@ -8,6 +8,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
   Deno.env.get=key=>env[key];
   let handler:any, rememberedMicrosoft=false, rpcResult:any={ok:true}, failRPC=false, responseText='';
   const calls:{rpc:string;body:any}[]=[],logs:unknown[][]=[],jobs:Promise<unknown>[]=[];
+  let lookupPlan:any={id:'11111111-1111-4111-8111-111111111111',owner:'someone-else'},lookupMember=false;
   const originalConsole={log:console.log,warn:console.warn,error:console.error};
   for (const key of ['log','warn','error'] as const) console[key]=(...args:unknown[])=>logs.push(args);
   Deno.serve=((h:any)=>{handler=h;return {};}) as typeof Deno.serve;
@@ -29,6 +30,17 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.equal(url.origin,'https://synthetic.invalid','No real network requests');
     if(url.pathname.endsWith('/meal_remembered_sessions'))return Response.json({account:rememberedMicrosoft?'raw-microsoft-sub':'remembered-google',display_name:'Remembered Name',microsoft:rememberedMicrosoft});
     if(url.pathname.endsWith('/meal_microsoft_links'))return Response.json({google_sub:'canonical-google'});
+    if(url.pathname.endsWith('/meal_plans')) {
+      assert.equal(url.searchParams.get('select'),'id,owner');
+      assert.equal(url.searchParams.get('invite'),'eq.22222222-2222-4222-8222-222222222222');
+      return Response.json(lookupPlan);
+    }
+    if(url.pathname.endsWith('/meal_plan_members')) {
+      assert.equal(url.searchParams.get('select'),'meal_id');
+      assert.equal(url.searchParams.get('account'),'eq.remembered-google');
+      assert.equal(url.searchParams.get('meal_id'),'eq.11111111-1111-4111-8111-111111111111');
+      return Response.json(lookupMember?{meal_id:lookupPlan.id}:null);
+    }
     if(url.pathname.includes('/rpc/')) {
       const rpc=url.pathname.split('/').at(-1)!;
       if(rpc==='meal_calendar_claim')return Response.json([]);
@@ -50,6 +62,16 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert(handler);
     assert.equal((await call({action:'connections-list'},'')).status,401);
     assert.equal(calls.length,0);
+    assert.equal((await call({action:'invitation-member',invite:id2},'')).status,401);
+    assert.equal((await call({action:'invitation-member',invite:'bad'})).status,400);
+    assert.deepEqual(await call({action:'invitation-member',invite:id2,account:'SPOOF'}),{status:200,body:{id:null}});
+    lookupMember=true;
+    assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id}});
+    lookupMember=false;lookupPlan.owner='remembered-google';
+    assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id}});
+    lookupPlan=null;
+    assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id:null}});
+    assert.equal(calls.length,0,'Membership lookup never calls a mutating RPC');
     const cases:[string,any,any][]=[
       ...['connections-list','groups-list','blocks-list','invitations-list'].map(action=>[action,{},{}] as [string,any,any]),
       ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete'].map(action=>[action,{id},{id}] as [string,any,any]),

@@ -78,6 +78,7 @@ test('wizard keeps each original step structure and marks the current named step
       EnkaiTime: { guessZone: () => '' }, timeZoneSelector: () => '<select name="timeZone"></select>',
       timeInput: () => '<input name="time">', restaurantPicker: () => '<textarea name="restaurants"></textarea>',
       readPlanDraft: () => null, updateTimeInputs() {}, updateSelectedRestaurants() {}, persistOpenDraft() {},
+      socialPickerSlot: () => '', mountSocialPicker() {},
       show(_, body) { html = body; steps = [...body.matchAll(/data-step-name="([^"]+)"/g)].map(match => ({ dataset: { stepName: match[1] } })); },
     });
     vm.runInContext(section(mobile, 'function wizardGuests(', '\nfunction validatePlanStep('), context);

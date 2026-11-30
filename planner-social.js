@@ -1,0 +1,245 @@
+'use strict';
+
+// Social records and selections live only in memory, never in meal details or drafts.
+let socialEpoch = 0;
+let socialData = { connections: [], groups: [], blocks: [], invitations: [], loaded: false };
+let socialPickers = new WeakMap();
+let socialConfirmation = null;
+let connectionReceipt = null;
+const socialSelectionError = "Some people can't be added right now.";
+const socialConnectionCopy = 'When someone joins a dinner from your link, you two become dinner connections. Either of you can remove this any time.';
+const socialGroupCopy = "Only you can see your groups. People are never told which groups they're in.";
+const socialId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
+const socialName = value => typeof value === 'string' ? value.slice(0,100) : '';
+const socialPeople = rows => (Array.isArray(rows)?rows:[]).filter(row=>socialId(row.id)).map(row=>({id:row.id,name:socialName(row.name)})).sort((a,b)=>a.name.localeCompare(b.name));
+
+function clearSocialData() {
+  socialEpoch++;
+  socialData = { connections: [], groups: [], blocks: [], invitations: [], loaded: false };
+  socialPickers = new WeakMap();
+  socialConfirmation = null;
+  connectionReceipt = null;
+}
+async function socialRequest(action, payload = {}) {
+  if(!credential)throw Error('session_changed');
+  const epoch=socialEpoch, session=credential;
+  let result;
+  try {result=await api(action,payload);}
+  catch(error) {
+    if(epoch!==socialEpoch || session!==credential || !credential)throw Error('session_changed');
+    throw error;
+  }
+  if(epoch!==socialEpoch || session!==credential || !credential) throw Error('session_changed');
+  return result;
+}
+async function loadSocialChoices(force = false) {
+  if(!credential)return false;
+  if(socialData.loaded&&!force)return true;
+  try {
+    const [connections,groups]=await Promise.all([socialRequest('connections-list'),socialRequest('groups-list')]);
+    socialData.connections=socialPeople(connections);
+    socialData.groups=(Array.isArray(groups)?groups:[]).filter(g=>socialId(g.id)).map(g=>({id:g.id,title:socialName(g.title).slice(0,60),version:Number.isSafeInteger(g.version)&&g.version>=1?g.version:1,members:socialPeople(g.members)}));
+    socialData.loaded=true;
+    return true;
+  } catch { return false; }
+}
+function invitationsMarkup() {
+  if(!credential||!socialData.invitations.length)return '';
+  return '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item=>
+    '<article class="card row spread"><p>'+escape(item.hostName)+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
+}
+async function loadSocialInvitations() {
+  if(!credential)return;
+  try {
+    const rows=await socialRequest('invitations-list');
+    socialData.invitations=(Array.isArray(rows)?rows:[]).filter(row=>socialId(row.invite)).map(row=>({invite:row.invite,hostName:socialName(row.hostName),title:socialName(row.title)}));
+    render();
+  } catch { /* The dinner dashboard still works without invitations. */ }
+}
+function socialButton(action, id, label) {
+  return '<button type="button" data-action="social-'+action+'" data-id="'+escape(id)+'">'+escape(label)+'</button>';
+}
+function friendsGroupsMarkup() {
+  return '<div class="stack social-screen"><section class="stack"><h3>My connections</h3><p>'+socialConnectionCopy+'</p>'+socialData.connections.map(person=>
+    '<details class="social-person"><summary>'+escape(person.name)+'</summary><div class="row">'+
+    socialButton('connection-remove',person.id,'Remove')+socialButton('block',person.id,'Block')+socialButton('report',person.id,'Report')+
+    socialButton('stop-inclusion',person.id,"Stop inclusion in "+person.name+"'s saved groups")+socialButton('allow-inclusion',person.id,'Allow again')+'</div><small>They won’t be notified.</small></details>').join('')+
+    (!socialData.connections.length?'<p class="muted">No dinner connections yet.</p>':'')+'</section><section class="stack"><h3>Saved groups</h3><p>'+socialGroupCopy+'</p>'+
+    socialData.groups.map(group=>'<div class="social-group stack"><h4>'+escape(group.title)+'</h4><div class="row">'+socialButton('group-members',group.id,'Edit people')+socialButton('group-rename',group.id,'Rename')+socialButton('group-delete',group.id,'Delete')+'</div></div>').join('')+
+    (!socialData.groups.length?'<p class="muted">Save a group to invite the same people again.</p>':'')+socialButton('group-create','','Create group')+'</section><section class="stack"><h3>Blocked</h3><p>Unblocking does not restore the connection.</p>'+
+    socialData.blocks.map(person=>'<div class="row spread"><span>'+escape(person.name)+'</span>'+socialButton('unblock',person.id,'Unblock')+'</div>').join('')+
+    (!socialData.blocks.length?'<p class="muted">No blocked connections.</p>':'')+'</section><section class="stack"><button type="button" data-action="people">Names on this device</button><small>These names stay on this device and are not accounts.</small></section></div>';
+}
+async function openFriendsGroups() {
+  if(!credential)return;
+  show('Friends & groups','<p role="status">Opening friends & groups…</p>');
+  const opening=panel.innerHTML;
+  const epoch=socialEpoch;
+  const choices=await loadSocialChoices(true);
+  let blocks=false;
+  try {socialData.blocks=socialPeople(await socialRequest('blocks-list'));blocks=true;} catch {}
+  if(epoch!==socialEpoch||!panel.open||panel.innerHTML!==opening||!credential)return;
+  show('Friends & groups',friendsGroupsMarkup()+(!choices||!blocks?'<p role="status">Some lists could not be loaded. Please try again.</p>'+socialButton('home','','Try again'):''));
+}
+function socialPickerSlot() {
+  return credential?'<section class="stack social-picker" data-social-picker><h3>From friends and groups</h3><p role="status">Opening connections…</p></section>':'';
+}
+function pickerIds(container) { return [...(socialPickers.get(container)?.selected || [])]; }
+function planTargets(form) { return pickerIds(form?.querySelector('[data-social-picker]')); }
+function planTargetNames(form) {
+  const ids=new Set(planTargets(form));
+  return socialData.connections.filter(person=>ids.has(person.id)).map(person=>person.name);
+}
+function paintSocialPicker(container) {
+  const picker=socialPickers.get(container);
+  if(!picker)return;
+  const focused=container.querySelector(':focus');
+  const focusId=focused?.dataset.socialPerson, focusGroup=focused?.dataset.id;
+  const {selected,groups}=picker;
+  const people=[...socialData.connections,...picker.previous.filter(person=>selected.has(person.id)&&!socialData.connections.some(active=>active.id===person.id))];
+  container.innerHTML='<h3>'+(groups?'From friends and groups':'Choose connections')+'</h3><p>Up to 11 people · <strong>'+selected.size+' of 11</strong></p><p class="muted">'+(groups?'Selected people receive an invitation in Enkai. No messages are sent.':'Only active dinner connections can be added.')+'</p>'+
+    (groups?'<div class="row">'+socialData.groups.map(group=>socialButton('pick-group',group.id,group.title)).join('')+'</div>':'')+
+    '<div class="stack">'+people.map(person=>'<label class="option"><input type="checkbox" data-social-person="'+escape(person.id)+'" '+(selected.has(person.id)?'checked':selected.size>=11?'disabled':'')+'><span>'+escape(person.name)+'</span></label>').join('')+'</div>'+
+    (!socialData.connections.length?'<p>'+socialConnectionCopy+'</p>':'')+
+    (selected.size?socialButton('clear-picker','','Clear selection'):'')+
+    '<p data-social-picker-message role="status">'+escape(picker.message || (selected.size>=11?'11 people selected. Remove someone before adding another person.':''))+'</p>';
+  if(focusId)container.querySelector('[data-social-person="'+focusId+'"]')?.focus();
+  else if(focusGroup)container.querySelector('[data-id="'+focusGroup+'"]')?.focus();
+}
+async function mountSocialPicker(container, ids = [], groups = true, previous = []) {
+  if(!container||!credential)return;
+  const epoch=socialEpoch;
+  const picker={selected:new Set(ids),groups,previous:socialPeople(previous),message:'',ready:false};
+  socialPickers.set(container,picker);
+  if(!await loadSocialChoices()) {
+    if(epoch===socialEpoch)container.innerHTML='<h3>Connections</h3><p>Connections could not be loaded. Please try again.</p>'+socialButton('retry-picker','','Try again');
+    return;
+  }
+  // Restaurant browsing temporarily detaches the wizard's original DOM nodes.
+  if(epoch!==socialEpoch)return;
+  picker.ready=true;
+  paintSocialPicker(container);
+}
+function selectSocialPeople(container, ids, checked = true) {
+  const picker=socialPickers.get(container);
+  if(!picker?.ready)return;
+  const next=new Set(picker.selected);
+  for(const id of ids) {if(checked)next.add(id);else next.delete(id);}
+  if(next.size>11)picker.message='You can invite up to 11 people. Remove someone before adding this selection.';
+  else {picker.selected=next;picker.message='';}
+  paintSocialPicker(container);
+}
+function socialPickerChange(input) {
+  selectSocialPeople(input.closest('[data-social-picker]'),[input.dataset.socialPerson],input.checked);
+}
+function groupTitleForm(group) {
+  show(group?'Rename group':'Create group','<form class="stack" data-form="social-title" data-id="'+escape(group?.id||'')+'" data-version="'+(group?.version||'')+'"><p>'+socialGroupCopy+'</p><label>Group name<input name="title" maxlength="60" required value="'+escape(group?.title||'')+'"></label><button type="submit">Save group</button></form>');
+}
+function groupMembersForm(group) {
+  if(!group)return;
+  show('People in '+group.title,'<form class="stack" data-form="social-members" data-id="'+escape(group.id)+'" data-version="'+group.version+'"><p>'+socialGroupCopy+'</p><section class="stack social-picker" data-social-picker></section><button type="submit">Save people</button></form>');
+  mountSocialPicker(panel.querySelector('[data-social-picker]'),group.members.map(person=>person.id),false,group.members);
+}
+function socialReceiptMarkup(meal) {
+  return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+escape(connectionReceipt.host)+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
+}
+function targetsMarkup(meal) {
+  return meal.organizer?'<section class="stack invited-enkai" data-social-targets><h3>Invited in Enkai</h3><p role="status">Opening invitations…</p></section>':'';
+}
+async function loadDinnerTargets(meal) {
+  if(!meal.organizer||!credential)return;
+  const slot=panel.querySelector('[data-social-targets]');
+  if(!slot)return;
+  try {
+    const rows=await socialRequest('targets-list',{mealId:meal.id});
+    if(!slot.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
+    const targets=socialPeople(rows);
+    slot.innerHTML='<h3>Invited in Enkai</h3>'+targets.map(person=>'<p>'+escape(person.name)+' · '+((rows.find(row=>row.id===person.id)?.state==='joined')?'Joined':'Invited')+'</p>').join('')+(!targets.length?'<p>No invitations in Enkai yet.</p>':'')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
+    slot.socialTargets=targets;
+  } catch {
+    if(slot.isConnected)slot.innerHTML='<h3>Invited in Enkai</h3><p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
+  }
+}
+function editDinnerTargets() {
+  if(!activeMeal?.organizer)return;
+  const targets=panel.querySelector('[data-social-targets]')?.socialTargets;
+  if(!targets)return;
+  show('Invited in Enkai','<form class="stack" data-form="social-targets" data-id="'+escape(activeMeal.id)+'"><section class="stack social-picker" data-social-picker></section><button type="submit">Save invitations</button></form>');
+  return mountSocialPicker(panel.querySelector('[data-social-picker]'),targets.map(person=>person.id),true,targets);
+}
+async function submitSocialForm(form, trigger) {
+  if(trigger?.disabled)return;
+  const data=new FormData(form), id=form.dataset.id, version=Number(form.dataset.version);
+  if(trigger)trigger.disabled=true;
+  try {
+    switch(form.dataset.form) {
+      case 'social-title': {
+        const title=String(data.get('title')||'').trim();
+        if(!title||title.length>60)return;
+        await socialRequest(id?'group-rename':'group-create',id?{id,version,title}:{title});
+        await openFriendsGroups();break;
+      }
+      case 'social-members':
+        if(!socialPickers.get(form.querySelector('[data-social-picker]'))?.ready)return;
+        await socialRequest('group-set-members',{id,version,members:planTargets(form)});
+        await openFriendsGroups();break;
+      case 'social-targets':
+        if(!activeMeal?.organizer||activeMeal.id!==id||!socialPickers.get(form.querySelector('[data-social-picker]'))?.ready)return;
+        await socialRequest('targets-set',{mealId:id,targets:planTargets(form)});
+        mealDetails(activeMeal);break;
+      case 'social-report': {
+        const text=String(data.get('text')||'');
+        if(text.length>500)return;
+        await socialRequest('report',{id,reason:String(data.get('reason')),text});
+        show('Report received','<p>Your report was received. They won’t be notified.</p>'+socialButton('home','','Back to friends & groups'));break;
+      }
+    }
+  } catch(error) {
+    if(error.message==='session_changed')return;
+    if(error.message==='stale') {await openFriendsGroups();message('Your group changed. We reloaded it; please review it again.');}
+    else message(error.message==='selection_unavailable'?socialSelectionError:'This request could not be completed. Please try again.');
+  } finally {if(trigger)trigger.disabled=false;}
+}
+async function socialAction(action, id, button) {
+  const group=socialData.groups.find(item=>item.id===id);
+  const person=[...socialData.connections,...socialData.blocks].find(item=>item.id===id);
+  switch(action) {
+    case 'social-home': return openFriendsGroups();
+    case 'social-retry-picker': {
+      const container=button.closest('[data-social-picker]'), picker=socialPickers.get(container);
+      return mountSocialPicker(container,pickerIds(container),picker?.groups ?? true,picker?.previous || []);
+    }
+    case 'social-clear-picker': {
+      const container=button.closest('[data-social-picker]'), picker=socialPickers.get(container);
+      if(picker){picker.selected.clear();picker.message='';paintSocialPicker(container);}break;
+    }
+    case 'social-pick-group':
+      if(group)selectSocialPeople(button.closest('[data-social-picker]'),group.members.map(member=>member.id));break;
+    case 'social-group-create': groupTitleForm();break;
+    case 'social-group-rename': if(group)groupTitleForm(group);break;
+    case 'social-group-members': groupMembersForm(group);break;
+    case 'social-report':
+      if(person)show('Report '+person.name,'<form class="stack" data-form="social-report" data-id="'+escape(id)+'"><p>Do not include calendar details. They won’t be notified.</p><label>Reason<select name="reason"><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select></label><label>Additional information (optional, up to 500 characters)<textarea name="text" maxlength="500" rows="4"></textarea></label><button type="submit">Send report</button></form>');break;
+    case 'social-connection-remove': case 'social-block': case 'social-stop-inclusion': case 'social-group-delete':
+    case 'social-unblock': case 'social-allow-inclusion': {
+      if(!person&&!group)return;
+      const operation=action.slice(7), label=button.textContent;
+      socialConfirmation={action:operation,payload:{id}};
+      show(label,'<p>'+escape(group?.title||person?.name)+'</p><p>'+(group?'Deleting a group never deletes connections or dinners.':operation==='unblock'?'Unblocking does not restore the connection. They won’t be notified.':'They won’t be notified. No reason is shared.')+'</p>'+socialButton('confirm','',label)+socialButton('home','','Cancel'));break;
+    }
+    case 'social-confirm': {
+      const pending=socialConfirmation;
+      if(!pending||button.disabled)return;
+      button.disabled=true;
+      try {await socialRequest(pending.action,pending.payload);socialConfirmation=null;await openFriendsGroups();loadSocialInvitations();}
+      catch {message('This request could not be completed. Please try again.');}
+      finally {button.disabled=false;}
+      break;
+    }
+    case 'social-open-invite': return openInvitation(id);
+    case 'social-join': return joinInvitation(button);
+    case 'social-dismiss-receipt': connectionReceipt=null;mealDetails(activeMeal);break;
+    case 'social-edit-targets': editDinnerTargets();break;
+    case 'social-retry-targets': if(activeMeal?.organizer)loadDinnerTargets(activeMeal);break;
+  }
+}

@@ -1,0 +1,353 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { section, escape, planner, mobile, baseMeal, renderDinner } = require('./helpers/dinner-render.cjs');
+const social = fs.readFileSync('planner-social.js','utf8');
+const id = n => String(n).padStart(8,'0')+'-1111-4111-8111-111111111111';
+const people = Array.from({length:13},(_,i)=>({id:id(i+1),name:'Friend '+String(i+1).padStart(2,'0'),
+  account:'PRIVATE_ACCOUNT',times:['PRIVATE_TIME'],ballot:{answers:[true]},calendar:'PRIVATE_CALENDAR',joinedCount:987}));
+const groups = [{id:id(80),title:'Private book club',version:3,members:people.slice(0,3),account:'PRIVATE_ACCOUNT'}];
+const privateFields = /PRIVATE_ACCOUNT|PRIVATE_TIME|PRIVATE_CALENDAR|987|answers|ballot|joinedCount/;
+const plain = value => JSON.parse(JSON.stringify(value));
+class FormValues {
+  constructor(form) { this.values=form.values || []; }
+  get(name) { return this.values.find(([key])=>key===name)?.[1] ?? null; }
+  getAll(name) { return this.values.filter(([key])=>key===name).map(([,value])=>value); }
+  has(name) { return this.values.some(([key])=>key===name); }
+  entries() { return this.values[Symbol.iterator](); }
+}
+function harness(responses = {}) {
+  const calls=[], screens=[], messages=[], handlers={}, storage=new Map();
+  const picker={innerHTML:'',isConnected:true,querySelector:()=>null};
+  const panel={open:true,innerHTML:'',querySelector:selector=>selector==='[data-social-picker]'?picker:null,
+    querySelectorAll:()=>[],addEventListener:(name,fn)=>{handlers[name]=fn;},close(){this.open=false;}};
+  const context=vm.createContext({ escape, URL, URLSearchParams, Date, Intl, FormData:FormValues,
+    credential:'session-A',provider:'google',state:{meals:[],people:['Local only'],wishes:[],busy:[]},
+    panel,root:{innerHTML:''},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
+    pendingMealId:null,activeMeal:null,guideBooking:null,view:'dashboard',lastMealRefresh:0,
+    location:{href:'https://synthetic.invalid/planner.html',hash:''},history:{pushState(){},replaceState(){}},
+    show(title,html){screens.push({title,html});panel.innerHTML=html;panel.open=true;},
+    message:text=>messages.push(text),render(){},persistOpenDraft(){},loadDinnerPhoto(){},
+    dinnerPhotoMarkup:()=>'',setMealAddress(value){context.pendingMealId=value;},
+    mealDetails(meal){screens.push({meal});context.activeMeal=meal;},
+    api:async(action,payload={})=>{
+      calls.push({action,payload:plain(payload)});
+      if(action in responses) {
+        const result=responses[action];
+        return typeof result==='function'?await result(payload):result;
+      }
+      return ({'connections-list':people,'groups-list':groups,'blocks-list':[],list:[],preview:baseMeal()})[action] || {ok:true};
+    },
+    sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
+    planDraftKey:'draft',responseDraftKey:'response',responseReceipt:'',
+    hostChoices:new Map(),agentChecks:new Map(),calendarChecks:new Map(),
+    finalPlan:meal=>Boolean(meal.selectedTime&&meal.restaurant),
+  });
+  vm.runInContext(social,context);
+  vm.runInContext(section(mobile,'function invitationLanding(','\nfunction discoverView('),context);
+  vm.runInContext(section(planner,'async function refresh(','\nasync function refreshOnReturn('),context);
+  vm.runInContext(section(planner,'async function syncMeal(','\nfunction inviteUrl('),context);
+  return {context,calls,screens,messages,handlers,storage,picker,panel,
+    read:expression=>vm.runInContext(expression,context)};
+}
+function createForm(h) {
+  const form={dataset:{form:'new',flow:'date'},classList:{contains:()=>false},
+    values:[['title','My plan'],['location','Toronto'],['timeZone','America/Toronto'],['duration','90'],
+      ['restaurants','Cedar'],['contacts','Local only'],['guests','Manual guest']],
+    querySelector:selector=>selector==='[data-social-picker]'?h.picker:null,
+    querySelectorAll:selector=>selector==='[name=time]'?[{value:'2099-12-01'}]:[]};
+  Object.assign(h.context,{wizardStep:0,statuses:['Unbooked'],readDestinationTime:()=> '2099-12-01T23:00:00.000Z',
+    split:value=>value.split(',').map(v=>v.trim()).filter(Boolean),save(){}});
+  vm.runInContext(section(planner,"panel.addEventListener('submit',event=>{",'\nasync function syncMeal('),h.context);
+  return form;
+}
+
+test('Settings offers Friends & groups, with accurate separate device names', () => {
+  const h=harness();
+  h.context.calendarSettingsMarkup=()=>'';
+  vm.runInContext(section(planner,'function settings(','\nfunction render('),h.context);
+  const html=h.context.settings();
+  assert.match(html,/Friends & groups/);assert.doesNotMatch(html,/Saved guests/);
+  assert.match(h.context.friendsGroupsMarkup(),/Names on this device[\s\S]*These names stay on this device and are not accounts/);
+  vm.runInContext(section(planner,'function peopleForm(','\nfunction busyForm('),h.context);
+  h.context.peopleForm();assert.match(h.screens.at(-1).html,/not accounts/);
+});
+
+test('social lists project names only, sort A–Z, and never import local names',async()=>{
+  const h=harness({'connections-list':[people[2],people[0]],'blocks-list':[people[5]]});
+  await h.context.openFriendsGroups();
+  const html=h.screens.at(-1).html;
+  assert(html.indexOf('Friend 01')<html.indexOf('Friend 03'));
+  assert.doesNotMatch(html,privateFields);assert.doesNotMatch(html,/Local only/);
+  assert.match(html,/Only you can see your groups. People are never told which groups they&#39;re in.|Only you can see your groups. People are never told which groups they're in./);
+  assert.match(html,/When someone joins a dinner from your link/);
+  assert.match(html,/Stop inclusion in Friend 01's saved groups/);
+  assert.match(html,/They won’t be notified/);assert.match(html,/Unblocking does not restore the connection/);
+  assert.doesNotMatch(JSON.stringify(h.read('socialData')),privateFields);
+});
+
+test('remove, block, inclusion controls and deletion require explicit confirmation',async()=>{
+  for(const action of ['connection-remove','block','stop-inclusion','allow-inclusion','unblock','group-delete']) {
+    const h=harness();await h.context.loadSocialChoices();
+    await h.context.socialAction('social-'+action,action==='group-delete'?groups[0].id:people[0].id,{textContent:action});
+    assert(!h.calls.some(call=>call.action===action));
+    assert.match(h.screens.at(-1).html,action==='group-delete'?/never deletes connections or dinners/:/They won’t be notified/);
+    await h.context.socialAction('social-confirm','',{disabled:false});
+    assert.equal(h.calls.filter(call=>call.action===action).length,1);
+  }
+});
+
+test('member editor visibly caps at 11, disables further picks, and never drops an over-cap selection',async()=>{
+  const h=harness();await h.context.mountSocialPicker(h.picker,[],false);
+  h.context.selectSocialPeople(h.picker,people.slice(0,11).map(p=>p.id));
+  assert.match(h.picker.innerHTML,/Up to 11 people[\s\S]*11 of 11/);
+  assert.equal((h.picker.innerHTML.match(/ disabled/g)||[]).length,2);
+  h.context.selectSocialPeople(h.picker,[people[11].id]);
+  assert.equal(h.context.pickerIds(h.picker).length,11);
+  assert.match(h.picker.innerHTML,/Remove someone before adding this selection/);
+  h.context.selectSocialPeople(h.picker,[people[0].id],false);
+  assert.equal((h.picker.innerHTML.match(/ disabled/g)||[]).length,0);
+  const form={dataset:{form:'social-members',id:groups[0].id,version:'3'},querySelector:()=>h.picker};
+  await h.context.submitSocialForm(form,{disabled:false});
+  assert.equal(h.calls.find(call=>call.action==='group-set-members').payload.version,3);
+  assert.equal(h.calls.find(call=>call.action==='group-set-members').payload.members.length,10);
+});
+
+test('group titles and edits use separate actions; stale reloads and selection errors name nobody',async()=>{
+  const h=harness();
+  await h.context.submitSocialForm({dataset:{form:'social-title',id:groups[0].id,version:'3'},values:[['title','Renamed']]},{});
+  assert.deepEqual(h.calls.find(call=>call.action==='group-rename').payload,{id:groups[0].id,version:3,title:'Renamed'});
+  await h.context.submitSocialForm({dataset:{form:'social-title'},values:[['title','New']]},{});
+  assert.deepEqual(h.calls.find(call=>call.action==='group-create').payload,{title:'New'});
+  for(const error of ['stale','selection_unavailable']) {
+    const failing=harness({'group-set-members':()=>{throw Error(error);}});
+    await failing.context.mountSocialPicker(failing.picker,[people[0].id],false);
+    const before=failing.calls.length;
+    await failing.context.submitSocialForm({dataset:{form:'social-members',id:groups[0].id,version:'3'},querySelector:()=>failing.picker},{});
+    if(error==='stale')assert(failing.calls.slice(before).some(call=>call.action==='groups-list'));
+    else {assert.equal(failing.messages.at(-1),"Some people can't be added right now.");assert.equal(failing.screens.length,0);}
+    assert.doesNotMatch(failing.messages.join(' '),/Friend|Private book club/);
+  }
+});
+
+test('Who picker deduplicates group and individual picks; create sends expanded IDs outside details',async()=>{
+  const h=harness({create:{id:id(90)}});
+  await h.context.mountSocialPicker(h.picker);
+  h.context.selectSocialPeople(h.picker,[people[0].id]);
+  await h.context.socialAction('social-pick-group',groups[0].id,{closest:()=>h.picker});
+  assert.equal(h.context.pickerIds(h.picker).length,3);assert.match(h.picker.innerHTML,/3 of 11/);
+  assert.deepEqual(plain(h.context.planTargetNames({querySelector:()=>h.picker})),people.slice(0,3).map(p=>p.name));
+  const form=createForm(h);h.handlers.submit({target:form,preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  const payload=h.calls.find(call=>call.action==='create').payload;
+  assert.deepEqual(payload.targets,people.slice(0,3).map(p=>p.id));assert(!('groups' in payload));
+  assert.deepEqual(payload.details.guests,['Local only','Manual guest']);
+  assert.doesNotMatch(JSON.stringify(payload.details),/Friend|Private book club|targets|groups|connections/);
+  const summary={}, steps=[{dataset:{stepName:'Who'}},{dataset:{stepName:'Review'}}];
+  const nodes={'[data-social-picker]':h.picker,'[data-plan-summary]':summary,'[data-step-progress]':{},'[data-action=plan-next]':{},'[data-create-plan]':{}};
+  form.querySelector=selector=>nodes[selector];
+  const fields=form.querySelectorAll;
+  form.querySelectorAll=selector=>selector==='[data-step]'?steps:fields(selector);
+  h.panel.querySelector=selector=>selector==='.wizard'?form:null;
+  Object.assign(h.context,{wizardStep:1,zoneName:()=> 'Toronto',durationLabel:()=> '90 minutes',EnkaiTime:{format:()=> 'Dinner date'}});
+  vm.runInContext(section(mobile,'function renderWizard(','\nfunction validatePlanStep('),h.context);
+  h.context.renderWizard();
+  assert.match(summary.innerHTML,/Invited in Enkai: Friend 01, Friend 02, Friend 03/);
+  vm.runInContext(section(mobile,'function wizardGuests(','\nfunction openPlan('),h.context);
+  h.context.choices=()=>'';
+  assert(h.context.wizardGuests().indexOf('From friends and groups')<h.context.wizardGuests().indexOf('Names on this device and manual guests'));
+  h.context.credential='';assert.doesNotMatch(h.context.wizardGuests(),/data-social-picker/);
+});
+
+test('selection_unavailable on create preserves the entire form, selection and draft and creates no dinner',async()=>{
+  const h=harness({create:()=>{throw Error('selection_unavailable');}});
+  await h.context.mountSocialPicker(h.picker,[people[0].id]);
+  const form=createForm(h), original=plain(form.values);h.storage.set('draft','original draft');
+  h.panel.innerHTML='original form';
+  h.handlers.submit({target:form,preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(form.values,original);assert.equal(h.panel.innerHTML,'original form');
+  assert.equal(h.storage.get('draft'),'original draft');assert.equal(h.context.pendingMealId,null);
+  assert.equal(h.context.state.meals.length,0);assert.equal(h.screens.length,0);
+  assert.equal(h.context.pickerIds(h.picker).length,1);
+  assert.equal(h.messages.at(-1),"Some people can't be added right now.");
+  assert.equal(h.calls.filter(call=>call.action==='create').length,1);
+});
+
+test('manual names still create a plan with no social payload when connections cannot load',async()=>{
+  const h=harness({'connections-list':()=>{throw Error('offline');},create:{id:id(90)}});
+  await h.context.mountSocialPicker(h.picker);
+  const form=createForm(h);
+  h.handlers.submit({target:form,preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  const payload=h.calls.find(call=>call.action==='create').payload;
+  assert(!('targets' in payload));assert(!('groups' in payload));
+  assert.deepEqual(payload.details.guests,['Local only','Manual guest']);
+});
+
+test('failed member picker retries preserve its selection and editor mode; detached wizard nodes still hydrate',async()=>{
+  let offline=true;
+  const h=harness({'connections-list':()=>{if(offline)throw Error('offline');return people;}});
+  await h.context.mountSocialPicker(h.picker,[people[0].id],false,[people[0]]);
+  const form={dataset:{form:'social-members',id:groups[0].id,version:'3'},querySelector:()=>h.picker};
+  await h.context.submitSocialForm(form,{});
+  assert(!h.calls.some(call=>call.action==='group-set-members'),'Cannot save an unloaded picker');
+  offline=false;h.picker.isConnected=false;
+  await h.context.socialAction('social-retry-picker','',{closest:()=>h.picker});
+  assert.deepEqual(plain(h.context.pickerIds(h.picker)),[people[0].id]);
+  assert.match(h.picker.innerHTML,/Choose connections/);assert.match(h.picker.innerHTML,/1 of 11/);
+  assert.doesNotMatch(h.picker.innerHTML,/social-pick-group/);
+});
+
+test('invitations use host and title only in a separate section and Open goes to the normal landing',async()=>{
+  const h=harness({'invitations-list':[{invite:id(70),hostName:'Ana',title:'Supper',groupTitle:'PRIVATE_GROUP',otherInvitees:['PRIVATE_PEER'],...people[0]}]});
+  await h.context.loadSocialInvitations();
+  Object.assign(h.context,{card:()=>'<article>Joined dinner</article>',isPolling:()=>true});
+  h.context.state.meals=[baseMeal()];
+  vm.runInContext(section(planner,'function dashboard(','\nfunction wishlist('),h.context);
+  const html=h.context.dashboard();
+  assert.match(html,/<section class="meal-group invitations"><h2>Invitations[\s\S]*Ana invited you · Supper[\s\S]*>Open<\/button>[\s\S]*<\/section><section class="meal-group next-dinner"/);
+  assert.match(html,/Joined dinner/);assert.doesNotMatch(html,/PRIVATE_|Friend|2026|23:00|987/);
+  await h.context.socialAction('social-open-invite',id(70),{});
+  assert.equal(h.context.invite,id(70));assert.equal(h.calls.at(-1).action,'preview');
+  assert(!h.calls.some(call=>call.action==='join'));
+  h.context.clearSocialData();assert.equal(h.context.invitationsMarkup(),'');
+});
+
+test('invite hash after sign-in performs membership lookup and preview, with no join until explicit Join',async()=>{
+  const h=harness({'invitation-member':{id:null},join:{id:id(90),connected:true},list:[baseMeal({id:id(90)})]});
+  h.context.invite=id(70);
+  Object.assign(h.context,{loadCalendarStatus:async()=>{},calendarQueueAt:Date.now(),calendarNotice:'',});
+  vm.runInContext(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),h.context);
+  await h.context.finishSignIn();
+  assert(h.calls.some(call=>call.action==='invitation-member'));
+  assert(!h.calls.some(call=>call.action==='join'));
+  const html=h.context.invitationLanding();
+  assert.match(html,/By joining, you and Chloe become dinner connections. Either of you can remove this any time\./);
+  assert.match(html,/data-action="social-join">Join<\/button>/);
+  await h.context.joinInvitation({disabled:false});
+  assert.deepEqual(h.calls.find(call=>call.action==='join').payload,{invite:id(70),connect:1});
+  assert.match(h.context.socialReceiptMarkup({id:id(90)}),/You and Chloe are now dinner connections/);
+});
+
+test('returning members open their dinner directly and blocked join uses the generic unavailable screen',async()=>{
+  const h=harness({'invitation-member':{id:id(90)}});
+  h.context.state.meals=[baseMeal({id:id(90)})];
+  await h.context.openInvitation(id(70));
+  assert.equal(h.screens.at(-1).meal.id,id(90));assert.equal(h.context.invite,null);
+  assert(!h.calls.some(call=>call.action==='join'||call.action==='preview'));
+  const blocked=harness({join:()=>{throw Error('This invite is unavailable.');}});
+  blocked.context.invite=id(70);blocked.context.invitationPreview=baseMeal();
+  await blocked.context.joinInvitation({disabled:false});
+  assert.match(blocked.context.invitationLanding(),/This invite is unavailable\./);
+  assert.equal(blocked.read('connectionReceipt'),null);
+});
+
+test('signed-in fragment navigation and the document click handler require an explicit Join tap',async()=>{
+  const h=harness({'invitation-member':{id:null},join:{id:id(90),connected:false},list:[baseMeal({id:id(90)})]});
+  let navigate, click;
+  h.context.window={addEventListener:(_,callback)=>{navigate=callback;}};
+  h.context.document={addEventListener:(_,callback)=>{click=callback;}};
+  vm.runInContext(section(planner,"window.addEventListener('popstate',()=>{","\npanel.addEventListener('cancel',event=>{"),h.context);
+  vm.runInContext(section(planner,"document.addEventListener('click', event=>{","\npanel.addEventListener('submit',event=>{"),h.context);
+  h.context.location.hash='#invite='+id(70);
+  navigate();await new Promise(resolve=>setImmediate(resolve));
+  assert.match(h.context.invitationLanding(),/data-action="social-join">Join<\/button>/);
+  assert(!h.calls.some(call=>call.action==='join'));
+  const button={dataset:{action:'social-join'},disabled:false};
+  click({target:{closest:()=>button}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(h.calls.filter(call=>call.action==='join'),[{action:'join',payload:{invite:id(70),connect:1}}]);
+});
+
+test('connected:true alone yields a quiet dismissible receipt; false and absent never do',async()=>{
+  for(const connected of [true,false,undefined]) {
+    const h=harness({join:{id:id(90),connected},list:[baseMeal({id:id(90)})]});
+    h.context.invite=id(70);h.context.invitationPreview=baseMeal();
+    await h.context.joinInvitation({disabled:false});
+    const html=h.context.socialReceiptMarkup({id:id(90)});
+    assert.equal(html.includes('are now dinner connections'),connected===true);
+    if(connected===true){assert.match(html,/role="status"/);assert.match(html,/>Dismiss</);}
+    await h.context.socialAction('social-dismiss-receipt','',{});
+    assert.equal(h.context.socialReceiptMarkup({id:id(90)}),'');
+  }
+});
+
+test('targets are host-only, show names and invited/joined state, and save through targets-set',async()=>{
+  const h=harness({'targets-list':[{...people[0],state:'joined'},{...people[1],state:'invited'}]});
+  const slot={isConnected:true,innerHTML:''};
+  h.panel.querySelector=selector=>selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
+  const host=baseMeal({organizer:true});h.context.activeMeal=host;
+  await h.context.loadDinnerTargets(host);
+  assert.match(slot.innerHTML,/Friend 01 · Joined/);assert.match(slot.innerHTML,/Friend 02 · Invited/);
+  assert.doesNotMatch(slot.innerHTML,privateFields);
+  await h.context.editDinnerTargets();await new Promise(resolve=>setImmediate(resolve));
+  await h.context.submitSocialForm({dataset:{form:'social-targets',id:host.id},querySelector:()=>h.picker},{});
+  assert.deepEqual(h.calls.find(call=>call.action==='targets-set').payload,{mealId:host.id,targets:people.slice(0,2).map(p=>p.id)});
+  const before=h.calls.length;
+  await h.context.loadDinnerTargets({...host,organizer:false});assert.equal(h.calls.length,before);
+  assert.equal(h.context.targetsMarkup({...host,organizer:false}),'');
+  assert.doesNotMatch(renderDinner(baseMeal()),/Invited in Enkai|social-targets/);
+  assert.match(renderDinner(host),/Invited in Enkai/);
+});
+
+test('report is bounded, warns against calendar details and confirms receipt only',async()=>{
+  const h=harness({report:{receipt:id(99),status:'PRIVATE_STATUS',account:'PRIVATE_ACCOUNT'}});
+  await h.context.loadSocialChoices();await h.context.socialAction('social-report',people[0].id,{});
+  assert.match(h.screens.at(-1).html,/Do not include calendar details/);
+  assert.match(h.screens.at(-1).html,/maxlength="500"/);
+  for(const reason of ['spam','harassment','impersonation','other'])assert(h.screens.at(-1).html.includes('value="'+reason+'"'));
+  const form={dataset:{form:'social-report',id:people[0].id},values:[['reason','spam'],['text','x'.repeat(501)]]};
+  await h.context.submitSocialForm(form,{});assert(!h.calls.some(call=>call.action==='report'));
+  form.values[1][1]='Short report';await h.context.submitSocialForm(form,{});
+  assert.equal(h.screens.at(-1).title,'Report received');
+  assert.doesNotMatch(h.screens.at(-1).html,/PRIVATE_|Friend 01|Short report|open|reviewing/i);
+});
+
+test('social data never enters meal details, sharing, previews or session draft values',async()=>{
+  const h=harness();
+  vm.runInContext(section(planner,'function mealPlanDetails(','\nfunction agentCard('),h.context);
+  const meal=baseMeal({targets:people,groups,connections:people,invitations:people});
+  const details=h.context.mealPlanDetails(meal);
+  for(const key of ['targets','groups','connections','invitations'])assert(!(key in details));
+  const window={};vm.runInNewContext(fs.readFileSync('invitation-sharing.js','utf8'),{window,URL,btoa});
+  assert.doesNotMatch(window.EnkaiInvites.message(meal,'https://synthetic.invalid/i'),/Friend|Private book club|PRIVATE_/);
+  h.context.invitationPreview=meal;
+  assert.doesNotMatch(h.context.invitationLanding(),/Friend|Private book club|PRIVATE_/);
+  assert.doesNotMatch(social,/sessionStorage|localStorage|analytics|console\./);
+  assert.doesNotMatch(social,/name="(?:targets|groups|connections)"/);
+  await h.context.mountSocialPicker(h.picker,[people[0].id]);
+  const form=createForm(h);
+  h.panel.querySelector=selector=>selector==='[data-form=new]'?form:null;
+  vm.runInContext(section(mobile,'function persistOpenDraft(','\nfunction restoreResponseDraft('),h.context);
+  h.context.persistOpenDraft();
+  assert.doesNotMatch(h.storage.get('draft'),/Friend|Private book club|PRIVATE_|targets|connections|00000001/);
+});
+
+test('social outages fail soft; sign-out and account switch erase caches and reject late responses',async()=>{
+  const soft=harness({'connections-list':()=>{throw Error('offline');},'invitations-list':()=>{throw Error('offline');}});
+  assert.equal(await soft.context.loadSocialChoices(),false);
+  await soft.context.loadSocialInvitations();assert.equal(soft.context.invitationsMarkup(),'');
+  await soft.context.mountSocialPicker(soft.picker);assert.match(soft.picker.innerHTML,/could not be loaded/);
+  const h=harness({'invitations-list':[{invite:id(70),hostName:'Ana',title:'Supper'}]});
+  await h.context.loadSocialChoices();await h.context.loadSocialInvitations();await h.context.mountSocialPicker(h.picker,[people[0].id]);
+  Object.assign(h.context,{savedSession:()=>null,forgetSession(){},window:{},microsoftClient:null,render(){},calendarAccount:{},calendarStatusAt:0});
+  vm.runInContext(section(planner,'async function signOut(','\nconst rememberSelected'),h.context);
+  await h.context.signOut();
+  assert.equal(h.context.credential,'');assert.equal(h.panel.innerHTML,'');
+  for(const key of ['connections','groups','invitations','blocks'])assert.equal(h.read('socialData.'+key+'.length'),0);
+  assert.equal(h.context.pickerIds(h.picker).length,0);
+  let complete;
+  h.context.credential='session-B';h.context.api=()=>new Promise(resolve=>{complete=resolve;});
+  const pending=h.context.loadSocialInvitations();
+  h.context.clearSocialData();h.context.credential='session-C';complete([{invite:id(70),hostName:'Old account',title:'Old dinner'}]);
+  await pending;assert.equal(h.context.invitationsMarkup(),'');
+  assert.match(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),/clearSocialData\(\)/);
+});
+
+test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
+  const html=fs.readFileSync('planner.html','utf8');
+  assert.match(html,/planner-social\.js\?v=20261130/);assert.doesNotMatch(html,/v=20261129/);
+  assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
+});

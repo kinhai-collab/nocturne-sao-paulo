@@ -59,6 +59,11 @@ async function restoreSession() {
   catch (error) { credential = ''; render(); message(error.message); }
 }
 async function signOut() {
+  clearSocialData();
+  activeMeal=null;
+  if(panel.open)panel.close();
+  panel.innerHTML='';
+  render();
   const saved = savedSession();
   const token = saved?.token || credential;
   let revokeError = '';
@@ -128,6 +133,7 @@ async function api(action, payload = {}) {
     credential = '';
     state.meals = [];
     agentChecks.clear();hostChoices.clear();
+    clearSocialData();
     persistOpenDraft();
     if (activeMeal) pendingMealId = activeMeal.id;
     if (panel.open) panel.close();
@@ -153,18 +159,15 @@ async function refreshOnReturn() {
   if (!credential || document.hidden || panel.open || requestInFlight || autoRefreshing ||
       !['dashboard', 'polls'].includes(view) || Date.now() - lastMealRefresh < 60_000) return;
   autoRefreshing = true;
-  try { await refresh(true); }
+  try { await refresh(true); loadSocialInvitations(); }
   catch { /* Keep the current plans visible when a background refresh fails. */ }
   finally { autoRefreshing = false; }
 }
 async function finishSignIn() {
-  let joined;
-  if (invite) {
-    joined = await api('join', { invite });
-    invite = null;
-    pendingMealId = joined.id;
-    setMealAddress(joined.id);
-  }
+  clearSocialData();
+  if(panel.open)panel.close();
+  panel.innerHTML='';
+  render();
   await loadCalendarStatus(true);
   await refresh();
   if(Date.now()-calendarQueueAt>60000){calendarQueueAt=Date.now();api('calendar-refresh').catch(()=>{});}
@@ -172,7 +175,9 @@ async function finishSignIn() {
     const clean=new URL(location.href);clean.searchParams.delete('calendar');history.replaceState(history.state,'',clean);
     message(calendarNotice==='connected'?'Calendar connected.':calendarNotice==='cancelled'?'Calendar connection cancelled. You can still respond.':calendarNotice==='unavailable'?'Your calendar provider could not be reached. Try connecting again later in Settings. You can still vote and RSVP.':'Calendar connection was not completed. Try again in Settings.');
   }
-  if (pendingMealId) mealDetails(state.meals.find(meal => meal.id === pendingMealId));
+  loadSocialInvitations();
+  if (invite) await openInvitation(invite);
+  else if (pendingMealId) mealDetails(state.meals.find(meal => meal.id === pendingMealId));
   else if (guideBooking) {
     const restaurant = guideBooking;
     guideBooking = null;
@@ -234,8 +239,10 @@ async function resumeMicrosoft() {
       if (guideBooking && !credential) chooseSignIn();
       return;
     }
+    clearSocialData();
     credential = result.idToken;
     provider = 'microsoft';
+    render();
     if (linking) { await finishSignIn(); await startSignIn(true, remember); }
     else { await rememberSession(Boolean(remember)); await finishSignIn(); }
   } catch (error) { message(error.message); }
@@ -283,14 +290,19 @@ async function startSignIn(linking = false, remember = rememberSelected(), inlin
         try {
           if (linking) {
             await api('link', { googleCredential: result.credential });
+            clearSocialData();
+            render();
             await rememberSession(remember);
             await refresh();
+            loadSocialInvitations();
             if (panel.open) panel.close();
             message('Accounts linked. Both sign-in methods now open the same planner.');
           } else {
             const keepSignedIn = panel.querySelector('[data-google-remember], [data-remember-me]')?.checked === true;
+            clearSocialData();
             provider = 'google';
             credential = result.credential;
+            render();
             await rememberSession(keepSignedIn);
             await finishSignIn();
           }
@@ -386,7 +398,7 @@ function dashboard() {
     ? `<section class="meal-group"><h2>${title}</h2><div class="stack">${meals.map(card).join('')}</div></section>`
     : '';
 
-  return `<section class="meal-group next-dinner"><h2>Next Dinner Date</h2>
+  return `${invitationsMarkup()}<section class="meal-group next-dinner"><h2>Next Dinner Date</h2>
       ${next ? card(next) : '<p class="muted">Your next dinner will appear here once a date and restaurant are chosen.</p>'}</section>
     ${group('Reserved', confirmed)}
     ${group('Pending', pending)}
@@ -408,7 +420,7 @@ function settings() {
     <section class="card stack"><h2>Account</h2><div class="row">${link}<button data-action="signout">Sign out</button></div></section>
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
-    <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="people">Saved guests</button><button data-action="busy">Manual calendar blocks</button></div><small>Saved names and manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
+    <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
   </div>`;
 }
 function render() {
@@ -418,11 +430,11 @@ function render() {
   }
   if (!credential && view==='settings') view='dashboard';
   const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'Your saved places',settings:'Settings',discover:'Find your next table'};
-  root.innerHTML=`<section class="hero"><h1>${!credential&&invite?'You’re invited':names[view]}</h1>
+  root.innerHTML=`<section class="hero"><h1>${invite?'You’re invited':names[view]}</h1>
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
-    ${view==='dashboard'&&!(invite&&!credential)?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?'Plan an evening':'Get started'}</button>`:''}
+    ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?'Plan an evening':'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}</section>
-    ${!credential&&invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
+    ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
       '<div class="stack">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
   document.querySelectorAll('[data-view]').forEach(button=>{
@@ -671,7 +683,7 @@ function choices(values, name, selected, label) {
 }
 function mealPlanDetails(meal) {
   const details={...meal};
-  for (const key of ['id','version','invite','myVote','responses','organizer','joinedCount','hasOtherResponses','restaurantTallies','attendanceResponses','calendarSync','myCalendar','suggested','agentResult']) delete details[key];
+  for (const key of ['id','version','invite','myVote','responses','organizer','joinedCount','hasOtherResponses','restaurantTallies','attendanceResponses','calendarSync','myCalendar','suggested','agentResult','targets','groups','connections','invitations']) delete details[key];
   return details;
 }
 function agentCard(meal, dinner) {
@@ -804,6 +816,7 @@ function mealDetails(meal) {
   const restaurants = meal.restaurants.map(r=>`<option value="${escape(r)}" ${r===meal.restaurant?'selected':''}>${escape(r)} · ${tally('restaurants',r)} votes</option>`).join('');
   const responses = (meal.attendanceResponses || []).filter(response=>response.attendance==='going');
   show(meal.title, `<div class="stack dinner-detail">
+    ${socialReceiptMarkup(meal)}
     <div class="dinner-facts"><p class="eyebrow">${meal.organizer?'Your plan':'You’re invited'}</p>
       ${dinnerPhotoMarkup(meal)}
       ${meal.restaurant?'<h3>'+escape(meal.restaurant)+'</h3>':''}
@@ -819,6 +832,7 @@ function mealDetails(meal) {
     ${agentCard(meal,dinner)}
     ${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}
     ${meal.organizer&&!meal.cancelled?`<section class="share-card stack"><h3>Share your invitation</h3><p>Share this link to invite your guests. Adding names doesn’t send messages.</p><div class="row">${dinner.nextAction?.id==='share-invitation'?'':'<button data-action="share">Share invitation</button>'}<button data-action="copy-invite">Copy invitation</button><a class="button" href="https://wa.me/?text=${encodeURIComponent(invitationMessage(meal))}" target="_blank" rel="noopener">WhatsApp</a></div><details><summary>Preview message</summary><p class="share-message">${escape(invitationMessage(meal))}</p></details><p><strong>Planned guests:</strong> ${escape(meal.guests.join(', ')||'No names added')}<br><small>Names are a planning list, not delivery confirmations.</small></p><small>Enkai cannot tell who received a shared link. Responses are private.</small></section>`:''}
+    ${targetsMarkup(meal)}
     ${responseMarkup}
     ${calendarDinnerMarkup(meal)}
     ${meal.selectedTime && meal.restaurant && meal.timeZone&&!meal.calendarEnabled&&!meal.cancelled?'<button type="button" data-action="calendar">Download calendar file</button><small>Manual fallback. This file does not sync updates.</small>':''}
@@ -845,10 +859,11 @@ function mealDetails(meal) {
   if(manageForm) updateTimeInputs(manageForm);
   checkDinnerCalendar(meal);
   loadDinnerPhoto(panel,{id:meal.id});
+  loadDinnerTargets(meal);
 }
 
 function peopleForm() {
-  show('Saved guests', `<form class="stack" data-form="people"><p class="muted">Keep a local list of people you plan meals with.</p><label>Names, separated by commas <input name="people" maxlength="800" value="${escape(state.people.join(', '))}"></label><button class="primary">Save guests</button></form>`);
+  show('Names on this device', `<form class="stack" data-form="people"><p class="muted">These names stay on this device and are not accounts. Adding them to a plan sends nothing.</p><label>Names, separated by commas <input name="people" maxlength="800" value="${escape(state.people.join(', '))}"></label><button class="primary">Save names</button></form>`);
 }
 function busyForm() {
   show('Calendar blocks', `<form class="stack" data-form="busy"><p class="muted">Add a block to see how conflicts appear in the time poll.</p>
@@ -862,6 +877,9 @@ panel.addEventListener('change',persistOpenDraft);
 panel.addEventListener('cancel',()=>persistOpenDraft());
 window.addEventListener('popstate',()=>{
   persistOpenDraft();
+  const invitation=new URLSearchParams(location.hash.slice(1)).get('invite');
+  if(invitation){openInvitation(invitation);return;}
+  invite=null;invitationPreview=null;inviteError='';
   const id=new URLSearchParams(location.hash.slice(1)).get('meal');
   pendingMealId=id;
   if(credential&&id) mealDetails(state.meals.find(m=>m.id===id));
@@ -885,6 +903,7 @@ panel.addEventListener('input',event=>{
   persistOpenDraft();
 });
 panel.addEventListener('change',event=>{
+  if(event.target.matches('[data-social-person]'))socialPickerChange(event.target);
   if(event.target.matches('[data-poll-dimension]')) {
     const input=event.target, form=input.form, dimension=input.dataset.pollDimension;
     if(input.checked)for(const other of form.querySelectorAll('[data-poll-dimension="'+dimension+'"]')) {
@@ -913,6 +932,7 @@ document.addEventListener('click', event=>{
   if (!button) return;
   const { action, id, view: tab } = button.dataset;
   if (tab) { navigatePlanner(tab); return; }
+  if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   switch(action) {
     case 'close': if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
     case 'retry-invite': loadInvitation(); break;
@@ -1023,6 +1043,7 @@ document.addEventListener('click', event=>{
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
+  if(event.target.dataset.form?.startsWith('social-')) {submitSocialForm(event.target,event.submitter);return;}
   const form=event.target, data=new FormData(form);
   const value=name=>String(data.get(name)||'').trim();
   const destinationTimeZone = value('timeZone');
@@ -1045,7 +1066,9 @@ panel.addEventListener('submit',event=>{
         times,restaurants,guests:[...new Set([...data.getAll('contacts'),...split(value('guests'))])],
         status:statuses[0],selectedTime:pollTime?'':times[0],restaurant:restaurants.length===1?restaurants[0]:'',attending:[],calendarEnabled:data.has('calendarEnabled')};
       const newContacts = data.has('saveContacts') ? split(value('guests')) : [];
-      syncMeal('create', { details }, newContacts, event.submitter); return;
+      const targets=planTargets(form);
+      if(targets.length>11){message('You can invite up to 11 people.');return;}
+      syncMeal('create', { details, ...(targets.length?{targets}:{}) }, newContacts, event.submitter); return;
     }
     case 'group-search': searchGroupPlaces(form); return;
     case 'restaurant-search': searchGooglePlaces(form); return;
@@ -1133,7 +1156,7 @@ async function syncMeal(action, payload, newContacts = [], trigger = null, agent
     message(action === 'respond' ? (finalPlan(activeMeal||{})?'Your RSVP is saved.':'Your availability is saved. RSVP opens once the date and restaurant are set.') : action === 'rsvp' ? 'Your RSVP is saved. Only Going is shown to other guests.' : action === 'vote' ? 'Your response is saved. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner.' : 'Meal saved.');
   } catch (error) {
     if(savedId && credential) show('Saved — reconnect to continue','<p>Your changes were saved, but the updated dinner could not be loaded.</p><button class="primary" data-action="reload-dinner" data-id="'+escape(savedId)+'">Open the saved dinner</button>');
-    message(error.message);
+    message(error.message==='selection_unavailable'?socialSelectionError:error.message);
   }
   finally { requestInFlight = false; restoreButtons.forEach(({button,text,disabled,busy})=>{button.disabled=disabled;if(button===trigger){button.textContent=text;if(busy===null)button.removeAttribute('aria-busy');else button.setAttribute('aria-busy',busy);}}); }
 }
