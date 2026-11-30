@@ -175,10 +175,13 @@ Deno.serve(async req => {
           valid=validId(input.mealId)&&(input.action==='targets-list'||list(input.targets,11,v=>uuid.test(v)));
           socialPayload={mealId:input.mealId,...(input.action==='targets-set'?{targets:input.targets}:{})}; break;
         case 'report':
-          valid=(input.id===undefined||validId(input.id))&&(input.mealId===undefined||validId(input.mealId))&&
-            ['spam','harassment','impersonation','other'].includes(input.reason)&&(input.text===undefined||text(input.text,500));
+          valid=[input.id,input.mealId,input.invite].filter(value=>value!==undefined).length<=1&&
+            (input.id===undefined||validId(input.id))&&(input.mealId===undefined||validId(input.mealId))&&
+            (input.invite===undefined||validId(input.invite))&&
+            ['spam','harassment','impersonation','private_info','other'].includes(input.reason)&&(input.text===undefined||text(input.text,500));
           socialPayload={reason:input.reason,...(input.id===undefined?{}:{id:input.id}),
-            ...(input.mealId===undefined?{}:{mealId:input.mealId}),...(input.text===undefined?{}:{text:input.text})}; break;
+            ...(input.mealId===undefined?{}:{mealId:input.mealId}),...(input.invite===undefined?{}:{invite:input.invite}),
+            ...(input.text===undefined?{}:{text:input.text})}; break;
       }
       if (!valid) return reply({error:'invalid_request'},400);
       const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload:socialPayload});

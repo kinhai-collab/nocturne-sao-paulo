@@ -24,7 +24,7 @@ const baseMeal = overrides => ({ id: 'dinner', title: 'Dinner', location: 'Toron
 function renderDinner(meal, receipt = false, options = {}) {
   let html;
   const context = vm.createContext({ escape, finalPlan, EnkaiDinnerState: dinnerState,
-    credential: '', receiptData: options.connectionReceipt || null,
+    credential: options.credential || '', receiptData: options.connectionReceipt || null,
     dinnerState: meal => dinnerState.derive(meal, { now: '2026-11-26T12:00:00Z' }),
     agentChecks: options.agentChecks || new Map(), hostChoices: options.hostChoices || new Map(),
     activeMeal: null, responseReceipt: receipt ? meal.id : '',

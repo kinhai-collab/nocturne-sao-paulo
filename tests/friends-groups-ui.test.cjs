@@ -292,17 +292,97 @@ test('targets are host-only, show names and invited/joined state, and save throu
   assert.match(renderDinner(host),/Invited in Enkai/);
 });
 
-test('report is bounded, warns against calendar details and confirms receipt only',async()=>{
+test('report explains every reason, protects identity, and offers blocking only after success',async()=>{
   const h=harness({report:{receipt:id(99),status:'PRIVATE_STATUS',account:'PRIVATE_ACCOUNT'}});
   await h.context.loadSocialChoices();await h.context.socialAction('social-report',people[0].id,{});
-  assert.match(h.screens.at(-1).html,/Do not include calendar details/);
+  assert.match(h.screens.at(-1).html,/Don't include calendar details\./);
+  assert.match(h.screens.at(-1).html,/Friend 01 won't be told that you reported them or who reported them\./);
   assert.match(h.screens.at(-1).html,/maxlength="500"/);
-  for(const reason of ['spam','harassment','impersonation','other'])assert(h.screens.at(-1).html.includes('value="'+reason+'"'));
+  for(const [reason,label,description] of [
+    ['spam','Spam','Unwanted invitations or junk'],
+    ['harassment','Harassment','Abusive, threatening or hateful behaviour'],
+    ['impersonation','Impersonation','Pretending to be someone else'],
+    ['private_info','Private information',"Shared someone's private details, like an address or phone number"],
+    ['other','Other','']]) {
+    assert(h.screens.at(-1).html.includes('value="'+reason+'"'));
+    assert(h.screens.at(-1).html.includes(label+(description?' — '+description:'')));
+  }
+  assert.doesNotMatch(h.screens.at(-1).html,/Also block/);
   const form={dataset:{form:'social-report',id:people[0].id},values:[['reason','spam'],['text','x'.repeat(501)]]};
   await h.context.submitSocialForm(form,{});assert(!h.calls.some(call=>call.action==='report'));
   form.values[1][1]='Short report';await h.context.submitSocialForm(form,{});
-  assert.equal(h.screens.at(-1).title,'Report received');
-  assert.doesNotMatch(h.screens.at(-1).html,/PRIVATE_|Friend 01|Short report|open|reviewing/i);
+  assert.equal(h.screens.at(-1).title,'Report sent');
+  assert.match(h.screens.at(-1).html,/Report sent\. Thanks — we review every report\. Friend 01 isn't notified\./);
+  assert.match(h.screens.at(-1).html,/>Also block Friend 01<\/button>/);
+  assert.doesNotMatch(h.screens.at(-1).html,/PRIVATE_|Short report|open|reviewing/i);
+  assert(!h.calls.some(call=>call.action==='block'));
+  await h.context.socialAction('social-block',people[0].id,{textContent:'Also block Friend 01'});
+  assert.match(h.screens.at(-1).html,/They won’t be notified\. No reason is shared\./);
+  assert(!h.calls.some(call=>call.action==='block'));
+  await h.context.socialAction('social-confirm','',{disabled:false});
+  assert.deepEqual(h.calls.find(call=>call.action==='block').payload,{id:people[0].id});
+});
+
+test('invitation reports send invite; joined-dinner reports send mealId; hosts cannot report',async()=>{
+  for(const invitation of [true,false]) {
+    const h=harness();await h.context.loadSocialChoices();
+    const meal=baseMeal({id:id(90),hostName:'Chloe Smith',organizer:false});
+    h.context.invite=id(70);h.context.invitationPreview=meal;h.context.activeMeal=meal;
+    assert.match(h.context.invitationLanding(),/Report this invitation/);
+    assert.match(h.context.dinnerReportButton(meal),/Report this dinner/);
+    assert.match(renderDinner(meal,false,{credential:'session-A'}),/Report this dinner/);
+    assert.doesNotMatch(renderDinner({...meal,organizer:true},false,{credential:'session-A'}),/Report this dinner/);
+    await h.context.socialAction(invitation?'social-report-invitation':'social-report-dinner',invitation?id(70):id(90),{});
+    assert.equal(h.screens.at(-1).title,"Report Chloe's invitation");
+    assert.match(h.screens.at(-1).html,/Chloe won't be told/);
+    await h.context.submitSocialForm({dataset:{form:'social-report'},values:[['reason','private_info']]},{});
+    assert.deepEqual(h.calls.find(call=>call.action==='report').payload,{reason:'private_info',...(invitation?{invite:id(70)}:{mealId:id(90)})});
+    assert.match(h.screens.at(-1).html,/Report sent\. Thanks — we review every report\. Chloe isn't notified\./);
+    assert.doesNotMatch(h.screens.at(-1).html,/Also block/);
+    assert(!h.calls.some(call=>call.action==='block'||call.action==='join'));
+    meal.organizer=true;
+    assert.doesNotMatch(h.context.invitationLanding(),/Report this invitation/);
+    assert.equal(h.context.dinnerReportButton(meal),'');
+    const count=h.screens.length;
+    await h.context.socialAction(invitation?'social-report-invitation':'social-report-dinner',invitation?id(70):id(90),{});
+    assert.equal(h.screens.length,count);
+    meal.organizer=false;h.context.credential='';
+    assert.doesNotMatch(h.context.invitationLanding(),/Report this invitation/);
+    assert.equal(h.context.dinnerReportButton(meal),'');
+  }
+});
+
+test('signed-in invitation landing makes no social call and reports by link without joining',async()=>{
+  for(const cancelled of [false,true]) {
+    // Shipped previews have no meal ID or organizer field.
+    const preview={title:'Invitation',hostName:'Chloe',location:'Toronto',cancelled};
+    const h=harness({preview});h.context.invite=id(70);
+    await h.context.loadInvitation();
+    assert.deepEqual(h.calls,[{action:'preview',payload:{invite:id(70)}}]);
+    assert.match(h.context.invitationLanding(),/Report this invitation/);
+    assert.deepEqual(h.calls,[{action:'preview',payload:{invite:id(70)}}],'Rendering makes no network call');
+    await h.context.socialAction('social-report-invitation',id(90),{});
+    assert.equal(h.screens.length,0,'A stale report button cannot target another invitation');
+    await h.context.socialAction('social-report-invitation',id(70),{});
+    assert.equal(h.calls.length,1,'Opening report form makes no network call');
+    await h.context.submitSocialForm({dataset:{form:'social-report'},values:[['reason','spam'],['text','Link report']]},{});
+    assert.deepEqual(h.calls,[{action:'preview',payload:{invite:id(70)}},
+      {action:'report',payload:{reason:'spam',invite:id(70),text:'Link report'}}]);
+    h.context.invitationPreview.organizer=true;
+    assert.doesNotMatch(h.context.invitationLanding(),/Report this invitation/);
+  }
+});
+
+test('all report failures use the same neutral copy and offer no block receipt',async()=>{
+  for(const error of ['rate_limit','unavailable','network','stale','selection_unavailable']) {
+    const h=harness({report:()=>{throw Error(error);}});await h.context.loadSocialChoices();
+    await h.context.socialAction('social-report',people[0].id,{});
+    const original=h.panel.innerHTML,button={disabled:false};
+    await h.context.submitSocialForm({dataset:{form:'social-report'},values:[['reason','spam']]},button);
+    assert.deepEqual(h.messages,["Couldn't send right now. Try again later."]);
+    assert.equal(h.panel.innerHTML,original);assert.equal(button.disabled,false);
+    assert.doesNotMatch(h.panel.innerHTML,/Also block|Report sent/);
+  }
 });
 
 test('social data never enters meal details, sharing, previews or session draft values',async()=>{

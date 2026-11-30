@@ -134,12 +134,12 @@ function invitationLanding() {
     '</p><button data-action="retry-invite">Try again</button></section>';
   if (!info) return '<section class="card" role="status">Opening your invitation…</section>';
   if (info.cancelled) return '<section class="invite-summary card stack"><h2>This dinner was cancelled</h2><p>' +
-    escape(info.title) + '</p><p>' + escape(info.hostName) + ' cancelled this dinner.</p></section>';
+    escape(info.title) + '</p><p>' + escape(info.hostName) + ' cancelled this dinner.</p>'+dinnerReportButton(info,true)+'</section>';
   return '<section class="invite-summary card stack"><p class="eyebrow">An invitation from ' + escape(info.hostName) +
     '</p><h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
     '</p><p>' + escape(info.location) + '</p><p>' +
     (credential?'Join to see the date and details.':'Sign in to see the date and details.') +
-    '</p><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><p>Joining shares your display name with the host. Choosing Going shares it with dinner participants.</p><div class="invite-response-action"><button class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to respond')+'</button></div><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Only Going is shown to other guests.</small></section>';
+    '</p><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><p>Joining shares your display name with the host. Choosing Going shares it with dinner participants.</p><div class="invite-response-action"><button class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to respond')+'</button></div><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Only Going is shown to other guests.</small>'+dinnerReportButton(info,true)+'</section>';
 }
 async function loadInvitation() {
   const opening=invite;

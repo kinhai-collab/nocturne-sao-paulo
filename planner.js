@@ -852,6 +852,7 @@ function mealDetails(meal) {
       <details><summary>Additional attendees</summary><label>Names without an app RSVP<input name="attending" maxlength="500" value="${escape(meal.attending.join(', '))}"></label></details>
       <button type="submit">Save plan</button></form></details><button data-action="cancel-dinner">Cancel dinner</button>`:''}
     <button data-action="calendar-refresh">Refresh responses & calendar</button>
+    ${dinnerReportButton(meal)}
     </div>`);
   guardDinnerPrimaryAction(dinner);
   restoreResponseDraft(meal);

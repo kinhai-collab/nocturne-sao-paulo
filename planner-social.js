@@ -6,6 +6,7 @@ let socialData = { connections: [], groups: [], blocks: [], invitations: [], sug
 let socialPickers = new WeakMap();
 let socialConfirmation = null;
 let connectionReceipt = null;
+let socialReport = null;
 const socialSelectionError = "Some people can't be added right now.";
 const socialConnectionCopy = 'When someone joins a dinner from your link, you two become dinner connections. Either of you can remove this any time.';
 const socialGroupCopy = "Only you can see your groups. People are never told which groups they're in.";
@@ -19,6 +20,7 @@ function clearSocialData() {
   socialPickers = new WeakMap();
   socialConfirmation = null;
   connectionReceipt = null;
+  socialReport = null;
 }
 async function socialRequest(action, payload = {}) {
   if(!credential)throw Error('session_changed');
@@ -183,6 +185,26 @@ function editDinnerTargets() {
   show('Invited in Enkai','<form class="stack" data-form="social-targets" data-id="'+escape(activeMeal.id)+'"><section class="stack social-picker" data-social-picker></section><button type="submit">Save invitations</button></form>');
   return mountSocialPicker(panel.querySelector('[data-social-picker]'),targets.map(person=>person.id),true,targets);
 }
+function dinnerReportButton(meal, invitation = false) {
+  if(!credential||!meal||meal.organizer===true||(!invitation&&meal.organizer!==false))return '';
+  const reference=invitation?invite:meal.id;
+  if(!socialId(reference))return '';
+  return socialButton(invitation?'report-invitation':'report-dinner',reference,invitation?'Report this invitation':'Report this dinner');
+}
+function openSocialReport(name, target, invitation = false) {
+  if(!credential)return;
+  socialReport={name:socialName(name)||'Your host',...target};
+  const reasons=[['spam','Spam','Unwanted invitations or junk'],
+    ['harassment','Harassment','Abusive, threatening or hateful behaviour'],
+    ['impersonation','Impersonation','Pretending to be someone else'],
+    ['private_info','Private information',"Shared someone's private details, like an address or phone number"],
+    ['other','Other','']];
+  show('Report '+socialReport.name+(invitation?"'s invitation":''),
+    '<form class="stack" data-form="social-report"><p>'+escape(socialReport.name)+" won't be told that you reported them or who reported them.</p><p>Don't include calendar details.</p>"+
+    '<fieldset class="stack"><legend>Reason</legend>'+reasons.map(([code,label,description])=>
+      '<label class="option"><input type="radio" name="reason" value="'+code+'" required><span>'+escape(label)+(description?' — '+escape(description):'')+'</span></label>').join('')+'</fieldset>'+
+    '<label>Additional information (optional, up to 500 characters)<textarea name="text" maxlength="500" rows="4"></textarea></label><button type="submit">Send report</button></form>');
+}
 async function submitSocialForm(form, trigger) {
   if(trigger?.disabled)return;
   const data=new FormData(form), id=form.dataset.id, version=Number(form.dataset.version);
@@ -204,15 +226,23 @@ async function submitSocialForm(form, trigger) {
         await socialRequest('targets-set',{mealId:id,targets:planTargets(form)});
         mealDetails(activeMeal);break;
       case 'social-report': {
+        const report=socialReport;
+        if(!report)return;
         const text=String(data.get('text')||'');
         if(text.length>500)return;
-        await socialRequest('report',{id,reason:String(data.get('reason')),text});
-        show('Report received','<p>Your report was received. They won’t be notified.</p>'+socialButton('home','','Back to friends & groups'));break;
+        const reason=String(data.get('reason'));
+        if(!['spam','harassment','impersonation','private_info','other'].includes(reason))return;
+        await socialRequest('report',{reason,...(report.invite?{invite:report.invite}:report.mealId?{mealId:report.mealId}:{id:report.id}),...(text?{text}:{})});
+        socialReport=null;
+        show('Report sent','<p role="status">Report sent. Thanks — we review every report. '+escape(report.name)+" isn't notified.</p>"+
+          (report.id&&socialData.connections.some(person=>person.id===report.id)?socialButton('block',report.id,'Also block '+report.name):'')+
+          socialButton('home','','Back to friends & groups'));break;
       }
     }
   } catch(error) {
     if(error.message==='session_changed')return;
-    if(error.message==='stale') {await openFriendsGroups();message('Your group changed. We reloaded it; please review it again.');}
+    if(form.dataset.form==='social-report')message("Couldn't send right now. Try again later.");
+    else if(error.message==='stale') {await openFriendsGroups();message('Your group changed. We reloaded it; please review it again.');}
     else message(error.message==='selection_unavailable'?socialSelectionError:'This request could not be completed. Please try again.');
   } finally {if(trigger)trigger.disabled=false;}
 }
@@ -259,7 +289,15 @@ async function socialAction(action, id, button) {
     case 'social-group-rename': if(group)groupTitleForm(group);break;
     case 'social-group-members': groupMembersForm(group);break;
     case 'social-report':
-      if(person)show('Report '+person.name,'<form class="stack" data-form="social-report" data-id="'+escape(id)+'"><p>Do not include calendar details. They won’t be notified.</p><label>Reason<select name="reason"><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select></label><label>Additional information (optional, up to 500 characters)<textarea name="text" maxlength="500" rows="4"></textarea></label><button type="submit">Send report</button></form>');break;
+      if(person)openSocialReport(person.name,{id});break;
+    case 'social-report-invitation': case 'social-report-dinner': {
+      const invitation=action==='social-report-invitation';
+      const meal=invitation?invitationPreview:activeMeal;
+      if(!dinnerReportButton(meal,invitation)||(invitation?invite:meal.id)!==id)return;
+      // Names alone cannot identify an active connection. Omit the block offer
+      // rather than guess which connection belongs to this host.
+      openSocialReport(socialName(meal.hostName).trim().split(/\s+/)[0],invitation?{invite:id}:{mealId:id},true);break;
+    }
     case 'social-connection-remove': case 'social-block': case 'social-stop-inclusion': case 'social-group-delete':
     case 'social-unblock': case 'social-allow-inclusion': {
       if(!person&&!group)return;

@@ -8,6 +8,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
   Deno.env.get=key=>env[key];
   let handler:any, rememberedMicrosoft=false, rpcResult:any={ok:true}, failRPC=false, responseText='';
   const calls:{rpc:string;body:any}[]=[],logs:unknown[][]=[],jobs:Promise<unknown>[]=[];
+  const methods:string[]=[];
   let lookupPlan:any={id:'11111111-1111-4111-8111-111111111111',owner:'someone-else'},lookupMember=false;
   const originalConsole={log:console.log,warn:console.warn,error:console.error};
   for (const key of ['log','warn','error'] as const) console[key]=(...args:unknown[])=>logs.push(args);
@@ -28,11 +29,14 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       return Response.json({keys:[jwk]});
     }
     assert.equal(url.origin,'https://synthetic.invalid','No real network requests');
+    methods.push(init.method||'GET');
     if(url.pathname.endsWith('/meal_remembered_sessions'))return Response.json({account:rememberedMicrosoft?'raw-microsoft-sub':'remembered-google',display_name:'Remembered Name',microsoft:rememberedMicrosoft});
     if(url.pathname.endsWith('/meal_microsoft_links'))return Response.json({google_sub:'canonical-google'});
     if(url.pathname.endsWith('/meal_plans')) {
-      assert.equal(url.searchParams.get('select'),'id,owner');
       assert.equal(url.searchParams.get('invite'),'eq.22222222-2222-4222-8222-222222222222');
+      if(url.searchParams.get('select')==='id,details')return Response.json({id:lookupPlan.id,
+        details:{title:'Invitation',hostName:'Host',location:'Toronto'}});
+      assert.equal(url.searchParams.get('select'),'id,owner');
       return Response.json(lookupPlan);
     }
     if(url.pathname.endsWith('/meal_plan_members')) {
@@ -60,6 +64,11 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
   try {
     await import('../supabase/functions/meal-planner/index.ts');
     assert(handler);
+    const beforePreview=methods.length;
+    assert.deepEqual(await call({action:'preview',invite:id2}),{status:200,
+      body:{title:'Invitation',location:'Toronto',cancelled:false,hasPhoto:false,hostName:'Host'}});
+    assert.deepEqual(methods.slice(beforePreview),['GET'],'Signed-in preview only reads; no view tracking write');
+    assert.equal(calls.length,0,'Preview never calls a social or other mutating RPC');
     assert.equal((await call({action:'connections-list'},'')).status,401);
     assert.equal(calls.length,0);
     assert.equal((await call({action:'invitation-member',invite:id2},'')).status,401);
@@ -80,8 +89,12 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       ['group-set-members',{id,version:2,members:[id2]},{id,version:2,members:[id2]}],
       ['targets-list',{mealId:id},{mealId:id}],
       ['targets-set',{mealId:id,targets:[id2]},{mealId:id,targets:[id2]}],
-      ['report',{id,mealId:id2,reason:'spam',text:'Synthetic evidence'},{id,mealId:id2,reason:'spam',text:'Synthetic evidence'}],
+      ['report',{id,reason:'spam',text:'Synthetic evidence'},{id,reason:'spam',text:'Synthetic evidence'}],
       ['report',{reason:'other'},{reason:'other'}],
+      ['report',{id,reason:'private_info'},{id,reason:'private_info'}],
+      ['report',{mealId:id,reason:'private_info'},{mealId:id,reason:'private_info'}],
+      ['report',{invite:id2,reason:'private_info',text:'Synthetic evidence'},{invite:id2,reason:'private_info',text:'Synthetic evidence'}],
+      ['report',{invite:id2,reason:'spam'},{invite:id2,reason:'spam'}],
     ];
     for(const [action,input,payload] of cases) {
       assert.equal((await call({action,...input,account:'SPOOF',owner:'SPOOF',unknown:'ignored'})).status,200);
@@ -105,11 +118,15 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       {action:'targets-list',mealId:'bad'}, {action:'targets-set',mealId:id,targets:[id,id]},
       {action:'targets-set',mealId:id,targets:Array.from({length:12},()=>crypto.randomUUID())}, {action:'targets-set',mealId:id},
       {action:'report',reason:'made-up'}, {action:'report',reason:'spam',text:'x'.repeat(501)},
+      {action:'report',mealId:id,reason:'unknown'},
+      ...['bad','',null,42,{},[id]].map(invite=>({action:'report',reason:'spam',invite})),
+      ...[{id,mealId:id2},{id,invite:id2},{mealId:id,invite:id2},{id,mealId:id2,invite:id}]
+        .map(reference=>({action:'report',reason:'spam',...reference})),
       {action:'report',reason:'spam',text:5}, {action:'report',reason:'spam',id:'bad'}, {action:'report',reason:'spam',mealId:null},
       ...[0,true,'1',null,2].map(connect=>({action:'join',invite:id,connect})),
     ];
     for(const input of invalid) {
-      const count=calls.length;
+      const count:number=calls.length;
       assert.equal((await call(input)).status,400,JSON.stringify(input));
       assert.equal(calls.length,count,'Invalid payload reached RPC: '+JSON.stringify(input));
     }
@@ -120,7 +137,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     const details={title:'Dinner',location:'City',duration:90,times:['2099-12-25T19:00:00.000Z'],restaurants:[],guests:[],attending:[],status:'Unbooked',selectedTime:'',restaurant:''};
     for (const input of [{targets:['bad']},{targets:[id,id]},{targets:null},{groups:'bad'},
       {groups:Array.from({length:51},()=>crypto.randomUUID())}]) {
-      const count=calls.length;
+      const count:number=calls.length;
       assert.equal((await call({action:'create',details,...input})).status,400);
       assert.equal(calls.length,count);
     }
