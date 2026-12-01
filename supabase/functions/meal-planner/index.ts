@@ -1,3 +1,4 @@
+import {timePreferences} from '../_shared/time-preferences.ts';
 import {agentCheck} from '../_shared/agent-check.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@6.2.12';
@@ -153,6 +154,25 @@ Deno.serve(async req => {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    if (['agent-preferences-get','agent-preferences-set','agent-preferences-clear','agent-tries','agent-try-select'].includes(input.action)) {
+      if(typeof input.id!=='string'||!uuid.test(input.id))return reply({error:'unavailable'},409);
+      let operation=input.action, payload:Record<string,unknown>={id:input.id}, unknown:string[]=[];
+      if(operation==='agent-preferences-set') {
+        if(!text(input.text,200))return reply({error:'unavailable'},409);
+        const parsed=timePreferences.parse(input.text);
+        unknown=parsed.unknown;
+        // An entirely unrecognized request never overwrites existing preferences.
+        if(!parsed.constraints.length) operation='agent-preferences-get';
+        else payload={...payload,text:input.text,constraints:parsed.constraints};
+      }
+      if(operation==='agent-try-select') {
+        if(typeof input.tryId!=='string'||!uuid.test(input.tryId))return reply({error:'unavailable'},409);
+        payload.tryId=input.tryId;
+      }
+      const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation,payload});
+      if(error||data?.error)return reply({error:'unavailable'},409);
+      return reply({...data,...(input.action==='agent-preferences-set'?{unknown}:{})});
+    }
     if (['diet-get','diet-save','diet-remove','dinner-diets'].includes(input.action)) {
       let payload:Record<string,unknown>={};
       if(input.action==='diet-save') {
@@ -261,9 +281,12 @@ Deno.serve(async req => {
     }
     if (input.action === 'agent-check') {
       if (typeof input.id !== 'string' || !uuid.test(input.id)) return reply({error:'invalid_request'},400);
-      const result=await agentCheck(db,canonical,input.id);
+      if(input.scope!==undefined&&!['next-week','weekends','weeknights','skip'].includes(input.scope))return reply({error:'unavailable'},409);
+      if(input.scope==='skip'&&(typeof input.skip!=='string'||!time(input.skip)))return reply({error:'unavailable'},409);
+      const result=await agentCheck(db,canonical,input.id,{scope:input.scope,skip:input.scope==='skip'?input.skip:undefined});
       return reply(result,'error' in result ? (result.error==='forbidden'?403:409) : 200);
     }
+    if(typeof input.action==='string'&&input.action.startsWith('agent-'))return reply({error:'unavailable'},409);
     if (input.action === 'dinner-photo') {
       if (typeof input.id !== 'string' || !uuid.test(input.id)) return reply({error:'Dinner unavailable.'},404);
       const {data:plan,error} = await db.from('meal_plans').select('id,owner,details').eq('id',input.id).maybeSingle();

@@ -36,7 +36,7 @@ begin
   assert public.meal_agent_begin(dinner,'agent-host')='{"status":"waiting"}'::jsonb, 'Canonical aliases cannot pass the gate';
   assert (select runs_count from public.meal_agent_results where meal_id=dinner)=0;
   perform public.meal_planner_action('agent-b','B','join',jsonb_build_object('invite',invitation));
-  assert public.meal_agent_begin(dinner,'agent-a')->>'error'='forbidden';
+  assert public.meal_agent_begin(dinner,'agent-a')->>'error'='unavailable';
   r:=public.meal_agent_begin(dinner,'agent-host'); rev:=(r->>'input_rev')::bigint;
   assert r->'times'=d->'times', 'Saved option order';
   assert jsonb_array_length(r->'participants')=3, 'Untouched joined members are included';

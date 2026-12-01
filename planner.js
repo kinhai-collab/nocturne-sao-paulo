@@ -81,7 +81,7 @@ async function signOut() {
   try { sessionStorage.removeItem(planDraftKey); sessionStorage.removeItem(responseDraftKey); } catch {}
   state.meals = [];
   calendarAccount=null;calendarStatusAt=0;calendarChecks.clear();
-  agentChecks.clear();hostChoices.clear();
+  agentChecks.clear();if(typeof agentConversations!=='undefined')agentConversations.clear();hostChoices.clear();
   view = 'dashboard';
   window.google?.accounts?.id?.disableAutoSelect();
   microsoftClient?.clearCache().catch(()=>{});
@@ -136,7 +136,7 @@ async function api(action, payload = {}) {
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
     state.meals = [];
-    agentChecks.clear();hostChoices.clear();
+    agentChecks.clear();if(typeof agentConversations!=='undefined')agentConversations.clear();hostChoices.clear();
     clearSocialData();
     clearAccountPlaceLists();
     persistOpenDraft();
@@ -707,35 +707,123 @@ function mealPlanDetails(meal) {
   for (const key of ['id','version','invite','myVote','responses','organizer','joinedCount','hasOtherResponses','restaurantTallies','attendanceResponses','calendarSync','myCalendar','suggested','agentResult','targets','groups','connections','invitations']) delete details[key];
   return details;
 }
+const agentConversations = new Map();
+const agentScopeLabels = { 'next-week':'next week', weekends:'on weekends', weeknights:'on weeknights', skip:'after skipping this time' };
+function agentPreferencePreview(text) {
+  if(typeof EnkaiTimePreferences==='undefined')return '';
+  const parsed=EnkaiTimePreferences.parse(text);
+  return (parsed.error?'<p>'+escape(parsed.error)+'</p>':'')+
+    parsed.constraints.map((c,i)=>'<button type="button" data-action="agent-remove-chip" data-id="'+i+'" aria-label="Remove '+escape(c.label)+'">'+escape(c.label)+' &times;</button>').join('')+
+    parsed.unknown.map(f=>'<p>Didn\'t understand: '+escape(f)+'</p>').join('');
+}
+function agentHistoryMarkup(meal, thread) {
+  return (thread.tries||[]).slice(0,20).map(t=>'<article class="stack"><p>'+escape(t.createdAt)+' | '+escape(agentScopeLabels[t.request?.scope] ? 'Try '+agentScopeLabels[t.request.scope] : t.request?.text || 'Find a time')+'</p>'+
+    (t.optionsChanged?'<p>Options changed since</p>':'')+
+    (t.status==='works'?'<p>'+escape(mealDateTime(t.proposedTime,meal))+'</p><p>Why this time</p><ul>'+(t.reasons||[]).map(r=>'<li>'+escape(r)+'</li>').join('')+'</ul>'+
+      '<button type="button" data-action="agent-history-approve" data-id="'+escape(t.id)+'" '+(!t.canApprove||t.optionsChanged||!meal.times.includes(t.proposedTime)||meal.selectedTime?'disabled':'')+'>Approve this time</button>':
+      '<p>'+(t.status==='checking'?'Checking...':'No time found yet')+'</p>')+'</article>').join('');
+}
 function agentCard(meal, dinner) {
-  if(!meal.organizer||dinner.stage!=='choosing-date')return '';
-  const result=agentChecks.get(meal.id)||dinner.agentResult;
-  const status=result?.status;
-  const works=status==='works'&&meal.times.includes(result.proposedTime);
+  if(!meal.organizer||meal.cancelled)return '';
+  const thread=agentConversations.get(meal.id)||{}, result=agentChecks.get(meal.id)||dinner.agentResult;
+  const status=result?.status, works=status==='works'&&meal.times.includes(result.proposedTime);
   const text=status==='checking'?'Checking...':status==='waiting'?'Waiting for more guests to join before Enkai can check.':
-    works?'A time works':status==='none'?'No time works yet.':
+    works?'A time works':status==='none'?'No time found yet':status==='no_match'?(result.scope?'You have no options '+agentScopeLabels[result.scope]:'None of your options match these preferences'):
     status==='agent_limit'?'Enkai has checked enough for today. Try again tomorrow.':
     status==='error'?"Couldn't check right now. Try again.":'Enkai can privately check which time works for the group.';
-  return '<section class="card stack" data-agent-card aria-label="Find a time"><h3>Find a time</h3><p role="status">'+escape(text)+'</p>'+
+  const editable=dinner.stage==='choosing-date', preferenceText=thread.preferenceDraft??thread.preferences?.text??'';
+  return '<section class="card stack" data-agent-card aria-label="Find a time"><h3>Find a time</h3>'+
+    (editable?'<form class="stack" data-form="agent-preferences"><label>Time preferences<textarea name="timePreferences" maxlength="200" placeholder="weeknights after 7, no Mondays">'+escape(preferenceText)+'</textarea></label><div data-preference-preview>'+agentPreferencePreview(preferenceText)+'</div><div class="row"><button type="submit">Save time preferences</button><button type="button" data-action="agent-clear-preferences">Clear preferences</button></div></form><p role="status">'+escape(thread.awaitingAnswers?'Guests need to answer the new times first.':text)+'</p>'+
+    (status==='no_match'&&result.scope?'<button type="button" data-action="agent-add-times" data-id="'+escape(result.scope)+'">'+(result.scope==='next-week'?'Add times for next week':result.scope==='weekends'?'Add times for weekends':result.scope==='weeknights'?'Add times for weeknights':'Add other times')+'</button>':'')+
     (works?'<p>'+escape(mealDateTime(result.proposedTime,meal))+'</p><button type="button" data-action="agent-approve">Approve this time</button>':'')+
-    (status==='none'?'<p>You can still choose a time yourself.</p>':'')+
-    '<button type="button" data-action="agent-check" '+(status==='checking'?'disabled':'')+'>'+
-    (status==='checking'?'Checking...':status?'Check again':'Find a time')+'</button></section>';
+    '<div class="row"><button type="button" data-action="agent-check" '+(status==='checking'?'disabled':'')+'>'+(status==='checking'?'Checking...':status?'Check again':'Find a time')+'</button>'+
+    ['next-week','weekends','weeknights'].map(scope=>'<button type="button" data-action="agent-quick" data-id="'+scope+'" '+(status==='checking'?'disabled':'')+'>Try '+scope.replace('-',' ')+'</button>').join('')+
+    (works?'<button type="button" data-action="agent-quick" data-id="skip">Skip this time</button>':'')+'<button type="button" data-action="agent-change-preferences">Change preferences</button></div>':'')+
+    (thread.error?'<p role="status">Couldn\'t load Find a time. <button type="button" data-action="agent-reload">Try again</button></p>':'')+
+    '<div data-agent-history>'+agentHistoryMarkup(meal,thread)+'</div></section>';
 }
-async function checkAgentTime() {
+async function loadAgentConversation(meal, force=false) {
+  if(!meal?.organizer||!credential||typeof api!=='function')return;
+  const previous=agentConversations.get(meal.id)||{};
+  if(previous.loading||(!force&&previous.version===meal.version&&previous.loaded))return;
+  const session=credential;
+  agentConversations.set(meal.id,{...previous,loading:true});
+  try {
+    const data=await api('agent-tries',{id:meal.id});
+    if(session!==credential)return;
+    agentConversations.set(meal.id,{...previous,...data,loading:false,error:false,version:meal.version,loaded:true});
+    if(panel.open&&activeMeal?.id===meal.id)mealDetails(activeMeal);
+  } catch {
+    if(session===credential) {
+      agentConversations.set(meal.id,{...previous,loading:false,error:true,loaded:true,version:meal.version});
+      if(panel.open&&activeMeal?.id===meal.id)mealDetails(activeMeal);
+    }
+  }
+}
+async function saveAgentPreferences(text, clear=false) {
+  const meal=activeMeal,session=credential;
+  if(!meal?.organizer||requestInFlight)return;
+  try {
+    const data=await api(clear?'agent-preferences-clear':'agent-preferences-set',{id:meal.id,...(clear?{}:{text})});
+    if(session!==credential)return;
+    agentConversations.set(meal.id,{...data,loaded:true,version:meal.version,
+      preferenceDraft:!clear&&text&&!EnkaiTimePreferences.parse(text).constraints.length?text:undefined});
+    agentChecks.delete(meal.id);
+    await refresh();
+    if(activeMeal?.id===meal.id)mealDetails(state.meals.find(m=>m.id===meal.id)||meal);
+  } catch {message('Couldn\'t save time preferences. Try again.');}
+}
+function openAgentOptions(scope) {
+  const form=panel.querySelector('[data-form=manage]');
+  if(!form||!activeMeal?.organizer)return;
+  const editor=form.querySelector('[name=newTime]').closest('details');
+  form.closest('details').open=true;editor.open=true;
+  let slot=form.querySelector('#time-options');
+  if(!slot) {
+    editor.insertAdjacentHTML('beforeend','<p>Review these candidate times, then Save plan to replace your options.</p><div id="time-options" class="stack"></div><button type="button" data-action="add-time">Add another time</button>');
+    slot=form.querySelector('#time-options');
+  }
+  const zone=form.querySelector('[name=timeZone]').value;
+  const week=EnkaiTimePreferences.week(zone,Date.now(),1), mode=scope==='weekends'?'weekends':'weeknights';
+  fillWizardTimes(form,mode,{start:'19:00',count:mode==='weekends'?3:4,weekStart:week.start,weekEnd:week.end});
+  form.dataset.agentOptions='true';slot.scrollIntoView({block:'center'});
+}
+async function approveAgentHistory(id, trigger) {
+  const meal=activeMeal,session=credential;
+  if(!meal?.organizer||requestInFlight)return;
+  trigger.disabled=true;
+  try {
+    const data=await api('agent-try-select',{id:meal.id,tryId:id});
+    if(session!==credential)return;
+    meal.agentResult=data.agentResult;
+    // Reuse the existing refresh/revision checked agent-approve path.
+    await approveAgentTime(trigger);
+  } catch {message('This time is unavailable.');}
+  finally {trigger.disabled=false;}
+}
+async function checkAgentTime(scope) {
   const meal=activeMeal,session=credential;
   if(!meal?.organizer||meal.selectedTime||meal.cancelled||requestInFlight||agentChecks.get(meal.id)?.status==='checking')return;
   persistOpenDraft();
   agentChecks.set(meal.id,{status:'checking'});
   mealDetails(meal);
   try {
-    const result=await api('agent-check',{id:meal.id});
+    const input=panel.querySelector?.('[name=timePreferences]'), threadBefore=agentConversations.get(meal.id);
+    if(input && (threadBefore?.loaded||input.value) && input.value!==(threadBefore?.preferences?.text||'')) {
+      const saved=await api(input.value?'agent-preferences-set':'agent-preferences-clear',{id:meal.id,...(input.value?{text:input.value}:{})});
+      if(session!==credential)return;
+      agentConversations.set(meal.id,{...threadBefore,...saved,loaded:true,version:meal.version,
+        preferenceDraft:input.value&&!EnkaiTimePreferences.parse(input.value).constraints.length?input.value:undefined});
+    }
+    const result=await api('agent-check',{id:meal.id,...(scope?{scope}:{}),...(scope==='skip'?{skip:meal.agentResult?.proposedTime}:{})});
     if(session!==credential)return;
     if(result.error)throw Error(result.error);
     // Read back the current projection; a concurrent edit may invalidate this run.
     await refresh();
     agentChecks.delete(meal.id);
-    if(result.agentResult?.status==='waiting')agentChecks.set(meal.id,{status:'waiting'});
+    if(['waiting','no_match'].includes(result.agentResult?.status))agentChecks.set(meal.id,result.agentResult);
+    const thread=agentConversations.get(meal.id);if(thread)delete thread.awaitingAnswers;
+    await loadAgentConversation(meal,true);
   } catch(error) {
     if(session!==credential)return;
     agentChecks.delete(meal.id);
@@ -893,6 +981,7 @@ function mealDetails(meal) {
     <button data-action="calendar-refresh">Refresh responses & calendar</button>
     ${dinnerReportButton(meal)}
     </div>`);
+  if(meal.organizer)loadAgentConversation(meal);
   guardDinnerPrimaryAction(dinner);
   restoreResponseDraft(meal);
   const manageForm=panel.querySelector('[data-form=manage]');
@@ -1068,6 +1157,20 @@ document.addEventListener('click', event=>{
       break;
     }
     case 'share': shareInvitation(); break;
+    case 'agent-quick': checkAgentTime(id); break;
+    case 'agent-reload': loadAgentConversation(activeMeal,true); break;
+    case 'agent-change-preferences': panel.querySelector('[name=timePreferences]')?.focus(); break;
+    case 'agent-clear-preferences': saveAgentPreferences('',true); break;
+    case 'agent-add-times': openAgentOptions(id); break;
+    case 'agent-history-approve': approveAgentHistory(id,button); break;
+    case 'agent-remove-chip': {
+      const input=panel.querySelector('[name=timePreferences]');
+      const chips=EnkaiTimePreferences.parse(input.value).constraints.filter((_,i)=>i!==Number(id));
+      input.value=chips.map(c=>c.label).join(', ');
+      panel.querySelector('[data-preference-preview]').innerHTML=agentPreferencePreview(input.value);
+      saveAgentPreferences(input.value,!chips.length);
+      break;
+    }
     case 'agent-check': checkAgentTime(); break;
     case 'agent-approve': approveAgentTime(button); break;
     case 'calendar': downloadCalendar(activeMeal); break;
@@ -1096,6 +1199,7 @@ document.addEventListener('click', event=>{
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
+  if(event.target.dataset.form==='agent-preferences') {saveAgentPreferences(event.target.querySelector('[name=timePreferences]').value);return;}
   if(event.target.dataset.form==='diet-save') {saveOwnDiet(event.target);return;}
   if(event.target.dataset.form?.startsWith('private-')) {try {Promise.resolve(submitPrivateForm(event.target)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   if(event.target.dataset.form==='open-invite') {submitInviteForm(event.target);return;}
@@ -1124,7 +1228,8 @@ panel.addEventListener('submit',event=>{
       const newContacts = data.has('saveContacts') ? split(value('guests')) : [];
       const targets=planTargets(form);
       if(targets.length>11){message('You can invite up to 11 people.');return;}
-      syncMeal('create', { details, ...(targets.length?{targets}:{}) }, newContacts, event.submitter); return;
+      const timePreferences=form.querySelector?.('[name=defaultTimePreferences]')?.value||'';
+      syncMeal('create', { details, ...(targets.length?{targets}:{}), ...(timePreferences?{timePreferences}:{}) }, newContacts, event.submitter); return;
     }
     case 'group-search': searchGroupPlaces(form); return;
     case 'restaurant-search': searchGooglePlaces(form); return;
@@ -1151,8 +1256,9 @@ panel.addEventListener('submit',event=>{
       const time=newTime?readDestinationTime(form.querySelector('[name=newTime]'),destinationTimeZone):'';
       if (!EnkaiTime.validZone(destinationTimeZone)) { message('Choose the destination time zone.'); return; }
       if (data.has('useNewTime') && !time) { message('Enter the new destination date and time.'); return; }
-      const times=[...new Set([...activeMeal.times,...(time?[time]:[])])].sort();
-      if(times.length>Math.max(5,activeMeal.times.length)) { message('Add up to five times.'); return; }
+      const edited=form.dataset.agentOptions==='true'?Array.from(form.querySelectorAll('[name=time]')).filter(i=>i.value).map(i=>readDestinationTime(i,destinationTimeZone)):activeMeal.times;
+      const times=[...new Set([...edited,...(time?[time]:[])])].sort();
+      if(!times.length||times.length>10) { message('Add one to ten times.'); return; }
       const additions=value('restaurants').split('\n').map(name=>name.trim()).filter(Boolean);
       const restaurants=[...new Set([...activeMeal.restaurants,...additions])];
       if(additions.length && !value('selectedTime')) { message('Choose the date before opening a restaurant poll.'); return; }
@@ -1173,6 +1279,8 @@ panel.addEventListener('submit',event=>{
 
 async function syncMeal(action, payload, newContacts = [], trigger = null, agentApproved = false) {
   if (requestInFlight) return;
+  const defaultTimePreferences=action==='create'?payload.timePreferences:'';
+  if(action==='create'){payload={...payload};delete payload.timePreferences;}
   if(action==='manage')payload={...payload,details:mealPlanDetails(payload.details)};
   requestInFlight = true;
   const buttons = [...new Set([...panel.querySelectorAll('[type=submit], form button:not([type]), [data-action=confirm-cancel-dinner], [data-action=group-pick], [data-action=group-vote]'), ...(trigger?[trigger]:[])])];
@@ -1185,13 +1293,20 @@ async function syncMeal(action, payload, newContacts = [], trigger = null, agent
     const { id } = await api(action, payload);
     savedId=id;
     if(action==='manage') {
+      if(typeof agentConversations!=='undefined' && !payload.details.selectedTime &&
+        payload.details.times.some(t=>!activeMeal?.times?.includes(t))) {
+        agentConversations.set(id,{...(agentConversations.get(id)||{}),awaitingAnswers:true});
+      }
       agentChecks.delete(id);
       if(agentApproved||!payload.details.selectedTime)hostChoices.delete(id);
       else if(payload.details.selectedTime!==activeMeal?.selectedTime)hostChoices.set(id,payload.details.selectedTime);
     }
     setMealAddress(id,true);
     if(action==='respond') {sessionStorage.removeItem(responseDraftKey);responseReceipt=id;}
-    if(action==='create') sessionStorage.removeItem(planDraftKey);
+    if(action==='create') {
+      sessionStorage.removeItem(planDraftKey);
+      if(defaultTimePreferences)await api('agent-preferences-set',{id,text:defaultTimePreferences});
+    }
     if (action === 'create') {
       if(payload.details.selectedTime)hostChoices.set(id,payload.details.selectedTime);
       if (newContacts.length) {
@@ -1229,6 +1344,10 @@ async function copyInvite(content, cancellation = false) {
   try { await navigator.clipboard.writeText(content); message(cancellation?'Cancellation message copied.':'Invitation message and link copied.'); }
   catch { show(cancellation?'Copy cancellation message':'Copy invitation', `<label>${cancellation?'Copy this cancellation message':'Copy this invitation'}<textarea readonly rows="7">${escape(content)}</textarea></label>`); }
 }
+
+panel.addEventListener('input',event=>{
+  if(event.target.name==='timePreferences')panel.querySelector('[data-preference-preview]').innerHTML=agentPreferencePreview(event.target.value);
+});
 
 restoringSignIn=Boolean(savedSession()?.token || sessionStorage.getItem(microsoftFlowKey));
 render();

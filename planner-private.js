@@ -315,14 +315,15 @@ function planningPreferences() {
   const p = readDevice(planningPreferencesKey, {});
   return { duration: durations.includes(p.duration) ? p.duration : 90,
     areas: Array.isArray(p.areas) ? p.areas.filter(a => typeof a === 'string').slice(0, 5) : [],
+    ...(typeof p.timePreferences==='string'&&p.timePreferences?{timePreferences:p.timePreferences.slice(0,200)}:{}),
     group: typeof p.group === 'string' ? p.group : '' };
 }
-function setPlanningPreferences(duration, areas, group) {
+function setPlanningPreferences(duration, areas, group, timePreferences = '') {
   if (!durations.includes(Number(duration))) throw Error('Choose a duration.');
   areas = String(areas).split('\n').map(a => a.trim()).filter(Boolean);
   if (areas.length > 5 || areas.some(a => a.length > 120)) throw Error('Enter up to five areas, each up to 120 characters.');
   const validGroup = socialData.groups.some(g => g.id === group) || (!socialData.loaded && group === planningPreferences().group);
-  writeDevice(planningPreferencesKey, { duration: Number(duration), areas, group: validGroup ? group : '' });
+  writeDevice(planningPreferencesKey, { duration: Number(duration), areas, group: validGroup ? group : '', ...(timePreferences?{timePreferences:String(timePreferences).slice(0,200)}:{}) });
 }
 function clearPlanningPreferences() { localStorage.removeItem(planningPreferencesKey); }
 function recentConnectionUsage() { return readDevice('enkai-recent-connections-v1', {}); }
@@ -338,6 +339,7 @@ async function openPlanningPreferences() {
   const p = planningPreferences();
   openDeviceSheet('Planning preferences', '<form class="stack" data-form="private-preferences" data-groups-ready="' + groupsReady + '"><p>Saved on this device. Used only to prefill your own plans.</p>' +
     '<label>Usual duration<select name="duration">' + durations.map(m => '<option value="' + m + '" ' + (p.duration === m ? 'selected' : '') + '>' + durationLabel(m) + '</option>').join('') + '</select></label>' +
+    '<label>Default time preferences<input name="timePreferences" maxlength="200" value="' + escape(p.timePreferences) + '"></label>' +
     '<label>Preferred areas, one per line (up to 5)<textarea name="areas" maxlength="604" rows="5">' + escape(p.areas.join('\n')) + '</textarea></label>' +
     '<label>Default group<select name="group" ' + (groupsReady ? '' : 'disabled') + '><option value="">No default group</option>' + socialData.groups.map(g => '<option value="' + escape(g.id) + '" ' + (p.group === g.id ? 'selected' : '') + '>' + escape(g.title) + '</option>').join('') + '</select></label>' +
     (groupsReady ? '' : '<small>Groups could not be loaded. Your existing default group will be kept. Reopen preferences to try again.</small>') +
@@ -347,14 +349,14 @@ function privateAction(action, id, button) {
   if (credential && ['private-save','private-remove','private-list-delete','private-import','private-import-later','private-retry'].includes(action)) return accountPrivateAction(action, id, button);
   switch (action) {
     case 'private-time-chip': {
-      const form = panel.querySelector('.wizard');
+      const form = panel.querySelector('.wizard') || panel.querySelector('[data-form=manage]');
       const settings = wizardTimeSettings.get(form) || { start: '19:00', count: 4, skip: '' };
       const start = form.querySelector('[name=time]')?.value.slice(11, 16) || settings.start;
       fillWizardTimes(form, id, { ...settings, start }); break;
     }
     case 'private-adjust': openTimeAdjust(panel.querySelector('.wizard')); break;
     case 'private-duration': {
-      const form = panel.querySelector('.wizard'); form.querySelector('[name=duration]').value = id;
+      const form = panel.querySelector('.wizard') || panel.querySelector('[data-form=manage]'); form.querySelector('[name=duration]').value = id;
       syncDurationChips(form);
       persistOpenDraft(); break;
     }
@@ -407,7 +409,7 @@ function submitPrivateForm(form) {
       break;
     }
     case 'private-add': savePrivatePlace({ name: value('name'), location: value('location') }, value('list'), value('note')); break;
-    case 'private-preferences': setPlanningPreferences(value('duration'), value('areas'), form.dataset.groupsReady === 'false' ? planningPreferences().group : value('group')); break;
+    case 'private-preferences': setPlanningPreferences(value('duration'), value('areas'), form.dataset.groupsReady === 'false' ? planningPreferences().group : value('group'), value('timePreferences')); break;
     case 'private-adjust': return applyTimeAdjust(form);
   }
   closeDeviceSheet();
@@ -482,7 +484,9 @@ function nextEvenings(mode, zone, settings = {}, now = Date.now()) {
   const today = Date.parse(part('year') + '-' + part('month') + '-' + part('day') + 'T12:00:00Z');
   const days = mode === 'weekends' ? [5, 6, 0] : [1, 2, 3, 4], options = [];
   for (let offset = 0; offset < 60 && options.length < count; offset++) {
-    const date = new Date(today + offset * 86400000), day = date.getUTCDay();
+    const base=settings.weekStart?Date.parse(settings.weekStart+'T12:00:00Z'):today;
+    const date = new Date(base + offset * 86400000), day = date.getUTCDay();
+    if(settings.weekEnd && date.toISOString().slice(0,10)>settings.weekEnd)break;
     if (!days.includes(day) || String(day) === skip) continue;
     const value = date.toISOString().slice(0, 10) + 'T' + start;
     const instants = EnkaiTime.candidates(value, zone);

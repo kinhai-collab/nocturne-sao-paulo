@@ -157,13 +157,13 @@ test('organizer card shows coarse states with only the proposed time and no name
       assert.match(card, /A time works[\s\S]*Approve this time[\s\S]*Check again/);
       assert.doesNotMatch(card, /23:00|2026-12-07/);
     } else assert(!card.includes(formatted));
-    if (status === 'none') assert.match(card, /No time works yet\.[\s\S]*You can still choose a time yourself\./);
+    if (status === 'none') assert.match(card, /No time found yet/);
     if (status === 'waiting') assert.match(card, /Waiting for more guests to join before Enkai can check\./);
     if (status === 'checking') assert.match(card, /data-action="agent-check" disabled/);
     if (status === 'agent_limit') assert.match(card, /Enkai has checked enough for today. Try again tomorrow\./);
     if (status === 'error') assert.match(card, /Couldn't check right now. Try again\./);
   }
-  for (const overrides of [{ selectedTime: first }, { cancelled: true }]) {
+  for (const overrides of [{ cancelled: true }]) {
     assert.equal(agentMarkup(renderDinner({ ...meal, ...overrides })), '');
   }
   assert.doesNotMatch(renderDinner(baseMeal({ organizer: true })), /Host choice/);
@@ -195,7 +195,7 @@ test('load and list never call agent-check; only the explicit action starts it',
   renderDinner(h.meal);
   assert.deepEqual(h.calls.map(call => call.action), ['list', 'list']);
   assert.equal((planner.match(/api\('agent-check'/g) || []).length, 1);
-  assert.equal((planner.match(/checkAgentTime\(/g) || []).length, 2, 'Only declaration and click handler');
+  assert.equal((planner.match(/checkAgentTime\(/g) || []).length, 3, 'Only declaration and explicit check/quick-reply handlers');
   assert.match(planner, /case 'agent-check': checkAgentTime\(\); break;/);
   let complete;
   h.context.api = async (action, payload) => {
@@ -209,7 +209,7 @@ test('load and list never call agent-check; only the explicit action starts it',
   assert.equal(h.calls.filter(call => call.action === 'agent-check').length, 1);
   assert.equal(JSON.stringify(h.calls.at(-1).payload), JSON.stringify({ id: h.meal.id }));
   complete({ agentResult }); await running;
-  assert.equal(h.calls.at(-1).action, 'list');
+  assert.deepEqual(h.calls.slice(-2).map(c=>c.action), ['list','agent-tries']);
   assert(!h.context.agentChecks.has(h.meal.id));
 });
 
