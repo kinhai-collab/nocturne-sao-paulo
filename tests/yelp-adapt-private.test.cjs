@@ -134,7 +134,7 @@ test('PL3/PL5: rendered group shortlist uses the same private save and note flow
   vm.runInContext(fs.readFileSync('group-shortlist.js','utf8'),h.context);
   vm.runInContext(fs.readFileSync('group-finder.js','utf8'),h.context);
   h.context.openGroupFinder();
-  await h.context.searchGroupPlaces({elements:{city:{value:'Toronto'},food:{value:''},budget:{value:''}},querySelector:()=>({disabled:false})});
+  await h.context.searchGroupPlaces({elements:{city:{value:'Toronto'},food:{value:''},budget:{value:''}},querySelector:selector=>selector==='[data-diet-search]'?null:{disabled:false}});
   saveRenderedControl(h,output.innerHTML,'Group patio note');
   assert.deepEqual(h.requests,[{action:'places',city:'Toronto',food:''}]);
 });

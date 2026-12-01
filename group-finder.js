@@ -18,12 +18,14 @@ function openGroupFinder() {
         '<option value="4">$$$$ · Very high</option></select></label>' +
       '<details><summary>Have a cuisine in mind?</summary>' +
         '<label>Food type <input name="food" maxlength="100" placeholder="Optional, e.g. Italian"></label></details>' +
+      '<div data-diet-search></div>' +
       '<button class="primary" type="submit">Find three places</button>' +
     '</form>' +
     '<p class="muted" data-group-status role="status">No restaurant search has been run yet.</p>' +
     '<div class="stack" data-group-results></div>' +
     '<a data-group-google-maps href="' + escape(maps('restaurants',meal.location)) + '" target="_blank" rel="noopener noreferrer">Browse Google Maps instead ↗</a>' +
     '<small>Restaurant suggestions are not checked for group seating or booking availability. Price bands are broad estimates, not quotes.</small></div>');
+  mountDietSearch(panel.querySelector('[data-diet-search]'),meal);
 }
 
 async function searchGroupPlaces(form) {
@@ -42,7 +44,9 @@ async function searchGroupPlaces(form) {
   status.textContent = 'Looking for restaurants…';
   panel.querySelector('[data-group-google-maps]').href = maps(food || 'restaurants', city);
   try {
-    const places = await api('places', { city, food });
+    const dietPayload=await dietSearchPayload(form);
+    if(search!==groupFinderState||!panel.open)return;
+    const places = await api('places', { city, food, ...dietPayload });
     if (search !== groupFinderState || !panel.open) return;
     search.places = window.EnkaiGroupPicks.shortlist(places, budget);
     if (!search.places.length) {

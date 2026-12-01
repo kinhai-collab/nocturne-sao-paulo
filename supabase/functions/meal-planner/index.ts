@@ -4,6 +4,7 @@ import { createRemoteJWKSet, jwtVerify } from 'npm:jose@6.2.12';
 import {calendarAction,canonicalAccount,saveCalendarEmail,runCalendarJobs} from '../_shared/calendar.ts';
 import {selectedPlaceId,freshPlacePhoto} from '../_shared/place-photo.ts';
 import {searchPlacePhoto} from '../_shared/search-photo.ts';
+import {DIET_TAGS,validDietTerms,placesTextQuery} from '../_shared/diet-terms.ts';
 declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void };
 
 const origin = 'https://kinhai-collab.github.io';
@@ -152,6 +153,21 @@ Deno.serve(async req => {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    if (['diet-get','diet-save','diet-remove','dinner-diets'].includes(input.action)) {
+      let payload:Record<string,unknown>={};
+      if(input.action==='diet-save') {
+        if(!list(input.tags,9,v=>DIET_TAGS.includes(v)) || !text(input.note,200) || input.consentVersion!==1)
+          return reply({error:'unavailable'},409);
+        payload={tags:input.tags,note:input.note,consentVersion:1};
+      } else if(input.action==='dinner-diets') {
+        if(typeof input.mealId!=='string'||!uuid.test(input.mealId))return reply([]);
+        payload={mealId:input.mealId};
+      }
+      const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload});
+      if(error)return reply({error:'The request is unavailable. Please retry.'},503);
+      return reply(data,data?.error?409:200);
+    }
+    if(typeof input.action==='string' && /^(diet-|dinner-diet)/.test(input.action))return reply({error:'unavailable'},409);
     if (['lists-get','list-create','list-rename','list-delete','list-save','list-remove','lists-import'].includes(input.action)) {
       const validId = (v: unknown) => typeof v === 'string' && uuid.test(v);
       const validName = (v: unknown) => text(v,60) && (v as string).trim().length>0;
@@ -290,6 +306,7 @@ Deno.serve(async req => {
       } catch {return reply({error:'Photo unavailable.'},502);}
     }
     if (action === 'places') {
+      if(input.dietTerms!==undefined && !validDietTerms(input.dietTerms))return reply({error:'unavailable'},409);
       if (typeof city !== 'string' || !city.trim() || city.length > 120 ||
           typeof food !== 'string' || food.length > 100) {
         return reply({ error: 'Enter a city and a food type of up to 100 characters.' }, 400);
@@ -308,7 +325,7 @@ Deno.serve(async req => {
             'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.priceLevel,places.primaryTypeDisplayName,places.attributions,places.photos,places.regularOpeningHours,places.googleMapsUri',
           },
           body: JSON.stringify({
-            textQuery: `${food.trim() || 'Restaurants'} in ${city.trim()}`,
+            textQuery: placesTextQuery(city,food,input.dietTerms),
             includedType: 'restaurant',
             pageSize: 20,
           }),

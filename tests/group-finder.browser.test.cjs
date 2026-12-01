@@ -16,6 +16,7 @@ async function setup(page) {
     window.activeMeal=structuredClone(base);
     window.state={meals:[window.activeMeal]};
     window.requestInFlight=false;
+    window.credential='';
     window.saved=[];
     window.placesQueries=[];
     window.escape=s=>String(s ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -33,6 +34,8 @@ async function setup(page) {
     window.syncMeal=(action,payload)=>{window.saved.push({action,payload});};
   },meal);
   await page.addScriptTag({path:'group-shortlist.js'});
+  await page.addScriptTag({path:'planner-private.js'});
+  await page.addScriptTag({path:'planner-social.js'});
   await page.addScriptTag({path:'group-finder.js'});
   await page.evaluate(()=>{
     document.addEventListener('submit',e=>{if(e.target.dataset.form==='group-search'){e.preventDefault();searchGroupPlaces(e.target);}});

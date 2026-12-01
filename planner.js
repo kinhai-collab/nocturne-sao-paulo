@@ -1,6 +1,9 @@
 'use strict';
 
 const root = document.querySelector('#planner');
+root.addEventListener('submit',event=>{
+  if(event.target.dataset.form==='diet-save') {event.preventDefault();saveOwnDiet(event.target);}
+});
 const panel = document.querySelector('#panel');
 const notice = document.querySelector('#notice');
 const storageKey = 'nocturne-planner-preview-v1';
@@ -430,6 +433,7 @@ function settings() {
     <section class="card stack"><h2>Account</h2><div class="row">${link}<button data-action="signout">Sign out</button></div></section>
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
+    ${dietCardMarkup()}
     <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="private-preferences">Planning preferences</button><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
   </div>`;
 }
@@ -452,6 +456,7 @@ function render() {
     else button.removeAttribute('aria-current');
   });
   syncPinnedActionLayout();
+  if(view==='settings'&&!invite)loadOwnDiet(root.querySelector('[data-own-diet]'));
 }
 
 function timeZoneSelector(selected = '') {
@@ -540,6 +545,7 @@ function browseRestaurants(guest = false) {
     <form class="stack" data-form="restaurant-search">
       <label>City <input type="search" required maxlength="120" data-restaurant-city placeholder="e.g. Toronto" autocomplete="off"></label>
       <label>Food type <input type="search" maxlength="100" data-restaurant-search placeholder="e.g. Sushi or Italian" autocomplete="off"></label>
+      <div data-diet-search></div>
       <div class="row" data-cuisine-suggestions aria-label="Cuisine suggestions"></div>
       <div class="row spread"><button type="submit" class="primary">Search</button>
         <label>Sort by <select data-restaurant-sort><option value="match">Best match</option><option value="popular">Popularity</option><option value="rating">Highest rating</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option></select></label>
@@ -554,6 +560,7 @@ function browseRestaurants(guest = false) {
     <div class="search-footer"><button type="button" class="primary" data-action="return-restaurants" data-search-done>Done</button></div>
   </div>`);
   const search = panel.querySelector('[data-restaurant-search]');
+  if(!guest)mountDietSearch(panel.querySelector('[data-diet-search]'),activeMeal);
   const city = panel.querySelector('[data-restaurant-city]');
   city.value = location;
   updateRestaurantResults(search);
@@ -646,7 +653,9 @@ async function searchGooglePlaces(form) {
   updateRestaurantResults(food);
   summary.textContent = 'Searching Google Maps…';
   try {
-    const places = await api('places', { city, food: food.value.trim() });
+    const dietPayload=await dietSearchPayload(form);
+    if(search!==restaurantReturn||!panel.open)return;
+    const places = await api('places', { city, food: food.value.trim(), ...dietPayload });
     if (search !== restaurantReturn) return;
     search.places = places.filter(place=>place.displayName?.text).map(place=>({
       name: place.displayName.text, cuisine: place.primaryTypeDisplayName?.text,
@@ -864,6 +873,7 @@ function mealDetails(meal) {
     ${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}
     ${meal.organizer&&!meal.cancelled?`<section class="share-card stack"><h3>Share your invitation</h3><p>Share this link to invite your guests. Adding names doesn’t send messages.</p><div class="row">${dinner.nextAction?.id==='share-invitation'?'':'<button data-action="share">Share invitation</button>'}<button data-action="copy-invite">Copy invitation</button><a class="button" href="https://wa.me/?text=${encodeURIComponent(invitationMessage(meal))}" target="_blank" rel="noopener">WhatsApp</a></div><details><summary>Preview message</summary><p class="share-message">${escape(invitationMessage(meal))}</p></details><small>Enkai cannot tell who received a shared link. Responses are private.</small></section>`:''}
     ${targetsMarkup(meal)}
+    ${meal.organizer?'<section class="card stack" data-dinner-diets hidden></section>':dietCardMarkup()}
     ${responseMarkup}
     ${calendarOnboardingMarkup()}
     ${calendarDinnerMarkup(meal)}
@@ -890,6 +900,8 @@ function mealDetails(meal) {
   checkDinnerCalendar(meal);
   loadDinnerPhoto(panel,{id:meal.id});
   loadDinnerTargets(meal);
+  if(meal.organizer)loadDinnerDiets(meal,panel.querySelector('[data-dinner-diets]'));
+  else loadOwnDiet(panel.querySelector('[data-own-diet]'));
 }
 
 function peopleForm() {
@@ -972,6 +984,8 @@ document.addEventListener('click', event=>{
   const button = event.target.closest('button');
   if (!button) return;
   const { action, id, view: tab } = button.dataset;
+  if(action==='diet-remove') {saveOwnDiet(button.closest('form'),true);return;}
+  if(action==='diet-retry') {loadOwnDiet(button.closest('[data-own-diet]'));return;}
   if (tab) { navigatePlanner(tab); return; }
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   if(action?.startsWith('private-')) {try {Promise.resolve(privateAction(action,id,button)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
@@ -1082,6 +1096,7 @@ document.addEventListener('click', event=>{
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
+  if(event.target.dataset.form==='diet-save') {saveOwnDiet(event.target);return;}
   if(event.target.dataset.form?.startsWith('private-')) {try {Promise.resolve(submitPrivateForm(event.target)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   if(event.target.dataset.form==='open-invite') {submitInviteForm(event.target);return;}
   if(event.target.dataset.form?.startsWith('social-')) {submitSocialForm(event.target,event.submitter);return;}

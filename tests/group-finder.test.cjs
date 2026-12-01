@@ -41,12 +41,13 @@ function harness(overrides = {}) {
     syncMeal:(action,payload,newContacts,trigger)=>calls.push({action,payload,newContacts,trigger}),
   });
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'),context);
+  vm.runInContext(fs.readFileSync('planner-social.js','utf8'),context);
   context.localStorage={getItem:()=>null,setItem(){}};
   vm.runInContext(ranking,context,{filename:'group-shortlist.js'});
   vm.runInContext(source,context,{filename:'group-finder.js'});
   const form = {
     elements:{city:{value:'San Jose, CA'},food:{value:'Italian'},budget:{value:'2'}},
-    querySelector:()=>({disabled:false}),
+    querySelector:selector=>selector==='[data-diet-search]'?null:{disabled:false},
   };
   return {context,calls,meal,nodes,form};
 }
@@ -80,6 +81,27 @@ test('live search uses current authenticated Places action and shows no availabi
   assert.equal((h.nodes['[data-group-results]'].innerHTML.match(/data-action="group-pick"/g)||[]).length,3);
   assert.match(h.nodes['[data-group-results]'].innerHTML,/not verified/i);
   assert.doesNotMatch(h.nodes['[data-group-results]'].innerHTML,/confirmed reservation/i);
+});
+
+test('host group finder sends allowed diet types only and supports turning them off',async()=>{
+  const h=harness();
+  const toggle={checked:true,addEventListener(){}};
+  const slot={isConnected:true,innerHTML:'',querySelector:selector=>selector==='[data-consider-diets]'?toggle:{hidden:false}};
+  h.nodes['[data-diet-search]']=slot;
+  h.form.querySelector=selector=>selector==='[data-diet-search]'?slot:{disabled:false};
+  h.context.api=async(action,payload)=>{
+    h.calls.push({action,payload});
+    return action==='dinner-diets'?[{name:'PRIVATE_NAME',tags:['vegetarian','nut-allergy','dairy-free'],note:'PRIVATE_NOTE'}]:[place('Cedar',1)];
+  };
+  h.context.form=h.form;
+  vm.runInContext('openGroupFinder()',h.context);
+  await vm.runInContext('searchGroupPlaces(form)',h.context);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.find(c=>c.action==='places').payload)),
+    {city:'San Jose, CA',food:'Italian',dietTerms:['vegetarian','dairy-free']});
+  assert.doesNotMatch(JSON.stringify(h.calls.find(c=>c.action==='places')),/PRIVATE|allergy/);
+  toggle.checked=false;
+  await vm.runInContext('searchGroupPlaces(form)',h.context);
+  assert(!('dietTerms' in h.calls.at(-1).payload));
 });
 
 test('choose one persists Unbooked status and the selected Google Place ID without list-only agent data',async()=>{

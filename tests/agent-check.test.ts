@@ -24,15 +24,18 @@ Deno.test('Authenticated agent-check: guest forbidden, canonical Microsoft organ
       begins++;
       const body=JSON.parse(init.body);
       assert.equal(body.meal,meal);
+      assert.deepEqual(Object.keys(body).sort(),['actor','meal'],'Agent begin receives identity and dinner only');
       if(body.actor!=='host')return Response.json({error:'forbidden'});
       if(mode==='limit')return Response.json({error:'agent_limit'});
       if(mode==='sql-waiting')return Response.json({status:'waiting'});
       return Response.json({input_rev:3,owner:'host',timeZone:mode==='bad-zone'?'Invalid/Zone':mode==='offset-zone'?'+01:00':'America/Toronto',duration:90,times:[start],
+        diet:{tags:['nut-allergy','vegan'],note:'DIET_PRIVATE_NOTE'},
         participants:(mode==='waiting'?['host','a']:['host','a','b']).map(memberRef=>({memberRef,times:mode==='none'?[]:[start]}))});
     }
     if(url.pathname.endsWith('/rpc/meal_agent_save')) {
       saves++;
       const body=JSON.parse(init.body);
+      assert.doesNotMatch(JSON.stringify(body),/diet|allergy|vegan|DIET_PRIVATE/i,'Scheduling saves never forward diet data');
       assert.equal(body.actor,'host');assert.equal(body.rev,3);assert.equal(body.options_hash,hash);
       if(mode==='stale')return Response.json({error:'stale'});
       // Deliberately include accidental internals to verify the edge's allowlist.

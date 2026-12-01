@@ -2,6 +2,14 @@ import {strict as assert} from 'node:assert';
 import {conflicts,normalizeGoogle,normalizeMicrosoft,eventPayload,isConfirmed,wallInstant} from '../supabase/functions/_shared/calendar-core.ts';
 
 const dinner={title:'Dinner',selectedTime:'2026-12-24T17:00:00.000Z',timeZone:'America/Toronto',duration:90,status:'Unbooked',restaurant:'Test table',location:'Toronto'};
+Deno.test('Calendar descriptions and payloads never include diet data',()=>{
+  for(const provider of ['google','microsoft'] as const) {
+    const dirty={...dinner,diet:{tags:['nut-allergy','vegan'],note:'DIET_PRIVATE_NOTE'},
+      diets:[{name:'DIET_PRIVATE_NAME',tags:['shellfish-allergy'],note:'DIET_PRIVATE_NOTE'}]};
+    assert.deepEqual(eventPayload(provider,'meal',dirty,[]),eventPayload(provider,'meal',dinner,[]));
+    assert.doesNotMatch(JSON.stringify(eventPayload(provider,'meal',dirty,[])),/DIET_PRIVATE|vegan|allergy|diet/i);
+  }
+});
 Deno.test('A time vote never confirms attendance; acceptance is bound to the exact schedule',()=>{
   assert.equal(isConfirmed(dinner,{attendance:'going',times:[dinner.selectedTime]}),false);
   const vote={calendarAccept:true,confirmedSchedule:[dinner.selectedTime,90,dinner.timeZone]};

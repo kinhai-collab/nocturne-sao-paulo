@@ -4,11 +4,12 @@ import {generateKeyPair,exportJWK,SignJWT} from 'npm:jose@6.2.12';
 Deno.test('Social handler: verified identities, strict validation, allowlisted payloads and routing without real network', async () => {
   const originalFetch=globalThis.fetch, originalServe=Deno.serve, originalEnvGet=Deno.env.get;
   const originalRuntime=(globalThis as any).EdgeRuntime;
-  const env:Record<string,string>={SUPABASE_URL:'https://synthetic.invalid',SUPABASE_SERVICE_ROLE_KEY:'synthetic-service-key'};
+  const env:Record<string,string>={SUPABASE_URL:'https://synthetic.invalid',SUPABASE_SERVICE_ROLE_KEY:'synthetic-service-key',GOOGLE_PLACES_API_KEY:'synthetic-places-key'};
   Deno.env.get=key=>env[key];
   let handler:any, rememberedMicrosoft=false, rpcResult:any={ok:true}, failRPC=false, responseText='';
   const calls:{rpc:string;body:any}[]=[],logs:unknown[][]=[],jobs:Promise<unknown>[]=[];
   const methods:string[]=[];
+  const placesQueries:any[]=[];
   let lookupPlan:any={id:'11111111-1111-4111-8111-111111111111',owner:'someone-else'},lookupMember=false;
   let previewDetails:any={title:'Invitation',hostName:'Host',location:'Toronto'};
   const originalConsole={log:console.log,warn:console.warn,error:console.error};
@@ -25,6 +26,11 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     .setAudience('f3b49437-bb05-4ea3-a4cb-9925ea767320').setIssuedAt().setExpirationTime('1h').sign(privateKey);
   globalThis.fetch=(async(input:any,init:any={})=>{
     const url=new URL(String(input));
+    if(url.hostname==='places.googleapis.com') {
+      assert.equal(url.pathname,'/v1/places:searchText');
+      placesQueries.push(JSON.parse(init.body));
+      return Response.json({places:[]});
+    }
     if(url.hostname==='www.googleapis.com'||url.hostname==='login.microsoftonline.com') {
       assert(url.pathname.endsWith('/certs')||url.pathname.endsWith('/keys'));
       return Response.json({keys:[jwk]});
@@ -74,7 +80,8 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       guests:['PRIVATE_GUEST'],attending:['PRIVATE_ATTENDEE'],times:['PRIVATE_TIME'],selectedTime:'PRIVATE_SELECTED_TIME',
       responses:[{name:'PRIVATE_RESPONSE'}],members:['PRIVATE_MEMBER'],targets:['PRIVATE_TARGET'],
       venues:[{name:'PRIVATE_VENUE',placeId:'PRIVATE_PLACE'}],groups:['PRIVATE_GROUP'],joinedCount:987,
-      attendanceResponses:[{name:'PRIVATE_ATTENDANCE'}]};
+      attendanceResponses:[{name:'PRIVATE_ATTENDANCE'}],diet:{tags:['vegan','nut-allergy'],note:'PRIVATE_DIET_NOTE'},
+      diets:[{name:'PRIVATE_DIET_NAME',tags:['halal'],note:'PRIVATE_DIET_NOTE'}]};
     const publicPreview=await call({action:'preview',invite:id2},'');
     assert.deepEqual(publicPreview,{status:200,body:{title:'Dinner',location:'Toronto',restaurant:'Cedar',
       cancelled:false,hasPhoto:false,hostName:'Chloe'}});
@@ -94,6 +101,10 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id:null}});
     assert.equal(calls.length,0,'Membership lookup never calls a mutating RPC');
     const cases:[string,any,any][]=[
+      ['diet-get',{},{}],['diet-remove',{account:'someone-else'},{}],
+      ['diet-save',{tags:['vegan','nut-allergy'],note:'Private note',consentVersion:1,account:'SPOOF'},
+        {tags:['vegan','nut-allergy'],note:'Private note',consentVersion:1}],
+      ['dinner-diets',{mealId:id},{mealId:id}],
       ['lists-get',{},{}],
       ['list-create',{name:'Patios'},{name:'Patios'}],
       ['list-rename',{id,version:2,name:'Weekends'},{id,version:2,name:'Weekends'}],
@@ -128,6 +139,8 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     await call({action:'lists-get'});
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     rememberedMicrosoft=false;
+    await call({action:'diet-get'},microsoft,'microsoft');
+    assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     await call({action:'connections-list'},google);
     assert.equal(calls.at(-1)!.body.actor,'123456789');assert.equal(calls.at(-1)!.body.actor_name,'Google Name');
     await call({action:'connections-list'},microsoft,'microsoft');
@@ -217,6 +230,30 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.equal(blockedText,responseText);assert.equal(responseText,'{"error":"This invite is unavailable."}');
     rpcResult={error:'selection_unavailable'};
     assert.deepEqual(await call({action:'targets-set',mealId:id,targets:[id2]}),{status:409,body:rpcResult});
+    const invalidDiets=[{action:'diet-save',tags:['unknown'],note:'',consentVersion:1},
+      {action:'diet-save',tags:['vegan','vegan'],note:'',consentVersion:1},
+      {action:'diet-save',tags:['vegan'],note:'x'.repeat(201),consentVersion:1},
+      {action:'diet-save',tags:[],note:''},{action:'diet-save',tags:[],note:'',consentVersion:2},
+      {action:'diet-get-other',account:'SPOOF'}];
+    for(const input of invalidDiets) {
+      const before=calls.length;
+      assert.deepEqual(await call(input),{status:409,body:{error:'unavailable'}});
+      assert.equal(calls.length,before);
+    }
+    assert.deepEqual(await call({action:'dinner-diets',mealId:'bad'}),{status:200,body:[]});
+    rpcResult=true;
+    const allowed=['vegetarian','vegan','pescatarian','halal','kosher','gluten-free','dairy-free'];
+    assert.equal((await call({action:'places',city:'Toronto',food:'Italian',dietTerms:allowed,
+      name:'PRIVATE_DIET_NAME',note:'PRIVATE_DIET_NOTE',tags:['nut-allergy']})).status,200);
+    assert.deepEqual(placesQueries.at(-1),{textQuery:'Italian in Toronto '+allowed.join(' '),includedType:'restaurant',pageSize:20});
+    assert.equal((await call({action:'places',city:'Toronto',food:'x'.repeat(100),dietTerms:allowed})).status,200);
+    assert.equal((await call({action:'places',city:'Toronto',food:'x'.repeat(101),dietTerms:allowed})).status,400);
+    const beforeQueries=placesQueries.length, beforeRPC=calls.length;
+    for(const dietTerms of [['nut-allergy'],['shellfish-allergy'],['PRIVATE_DIET_NAME'],['PRIVATE_DIET_NOTE'],['Vegan'],['vegan','vegan'],[null],{},null,'vegan']) {
+      assert.deepEqual(await call({action:'places',city:'Toronto',food:'',dietTerms}),{status:409,body:{error:'unavailable'}});
+    }
+    assert.equal(calls.length,beforeRPC,'Invalid terms do not consume quota');
+    assert.equal(placesQueries.length,beforeQueries,'Invalid terms never reach Google');
     failRPC=true;
     assert.equal((await call({action:'connections-list'})).status,503);
     assert.deepEqual(logs,[]);

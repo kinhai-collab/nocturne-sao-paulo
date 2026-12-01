@@ -14,6 +14,88 @@ const socialId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}
 const socialName = value => typeof value === 'string' ? value.slice(0,100) : '';
 const socialPeople = rows => (Array.isArray(rows)?rows:[]).filter(row=>socialId(row.id)).map(row=>({id:row.id,name:socialName(row.name)})).sort((a,b)=>a.name.localeCompare(b.name));
 
+// Diet data is fetched for the current view only, never attached to meals,
+// drafts, social choices or persistent browser storage.
+const dietTypes = ['vegetarian','vegan','pescatarian','halal','kosher','gluten-free','dairy-free'];
+const dietLabels = {'vegetarian':'Vegetarian','vegan':'Vegan','pescatarian':'Pescatarian','halal':'Halal','kosher':'Kosher','gluten-free':'Gluten-free','dairy-free':'Dairy-free','nut-allergy':'Nut allergy','shellfish-allergy':'Shellfish allergy'};
+function dietCardMarkup() {
+  return '<section class="card stack" data-own-diet><h3>Diet &amp; allergies</h3><p role="status">Loading your diet settings…</p></section>';
+}
+function paintOwnDiet(container, diet) {
+  container.innerHTML='<h3>Diet &amp; allergies</h3><form class="stack" data-form="diet-save">'+
+    '<fieldset><legend>Optional preferences</legend><div class="row">'+Object.entries(dietLabels).map(([tag,label])=>
+      '<label class="option pill"><input type="checkbox" name="dietTag" value="'+tag+'" '+(diet?.tags?.includes(tag)?'checked':'')+'><span>'+label+'</span></label>').join('')+'</div></fieldset>'+
+    '<label>Note (optional, up to 200 characters)<textarea name="dietNote" maxlength="200">'+escape(diet?.note||'')+'</textarea></label>'+
+    '<p>Your host will see this, with your name, for dinners you\'re on. Other guests won\'t.</p>'+
+    '<button type="submit">Save and share with my hosts</button>'+
+    (diet?'<button type="button" data-action="diet-remove">Remove my diet</button>':'')+'<p data-diet-status role="status"></p></form>';
+}
+async function loadOwnDiet(container) {
+  if(!container||!credential)return;
+  try {
+    const result=await socialRequest('diet-get');
+    if(container.isConnected)paintOwnDiet(container,result.diet);
+  } catch(error) {
+    if(error.message!=='session_changed'&&container.isConnected)container.innerHTML='<h3>Diet &amp; allergies</h3><p>Couldn’t load your diet settings.</p><button type="button" data-action="diet-retry">Try again</button>';
+  }
+}
+async function saveOwnDiet(form, remove = false) {
+  const container=form.closest('[data-own-diet]');
+  if(!container||form.dataset.saving)return;
+  const values=new FormData(form);
+  const note=String(values.get('dietNote')||'');
+  if(!remove&&note.length>200)return;
+  form.dataset.saving='true';
+  form.querySelectorAll('button').forEach(button=>button.disabled=true);
+  try {
+    const result=await socialRequest(remove?'diet-remove':'diet-save',remove?{}:{tags:values.getAll('dietTag'),note,consentVersion:1});
+    if(!container.isConnected)return;
+    paintOwnDiet(container,remove?null:result.diet);
+    container.querySelector('[data-diet-status]').textContent=remove?'Your diet has been removed.':'Your diet is saved and shared with your hosts.';
+    // Other open copies are re-read from the account, never from a meal payload.
+    for(const other of document.querySelectorAll('[data-own-diet]'))if(other!==container)loadOwnDiet(other);
+  } catch(error) {
+    if(error.message!=='session_changed'&&container.isConnected)form.querySelector('[data-diet-status]').textContent='Couldn’t save your diet settings. Try again.';
+  } finally {
+    delete form.dataset.saving;
+    form.querySelectorAll('button').forEach(button=>button.disabled=false);
+  }
+}
+async function loadDinnerDiets(meal, container) {
+  if(!meal.organizer||!container||!credential)return;
+  try {
+    const rows=await socialRequest('dinner-diets',{mealId:meal.id});
+    if(!container.isConnected||!Array.isArray(rows)||!rows.length)return;
+    container.innerHTML='<h3>Diets</h3><p>Confirm allergies directly with the restaurant.</p>'+rows.map(row=>
+      '<article><h4>'+escape(row.name)+'</h4><p>'+escape((row.tags||[]).map(tag=>dietLabels[tag]||'').filter(Boolean).join(', '))+'</p>'+
+      (row.note?'<p>'+escape(row.note)+'</p>':'')+'</article>').join('');
+    container.hidden=false;
+  } catch { /* A denied or failed lookup never exposes roster information. */ }
+}
+function mountDietSearch(container, meal) {
+  if(!container||!meal?.organizer||!credential)return;
+  // Retain only allowed terms on this control, never the returned names/notes.
+  container.dietReady=(async()=>{
+    try {
+      const rows=await socialRequest('dinner-diets',{mealId:meal.id});
+      if(!container.isConnected||!Array.isArray(rows)||!rows.length)return;
+      const terms=dietTypes.filter(term=>rows.some(row=>row.tags?.includes(term)));
+      container.dietTerms=terms;
+      container.innerHTML='<label class="option pill"><input type="checkbox" data-consider-diets checked><span>Consider guests\' diets</span></label>'+
+        '<small data-diet-including>Including: '+escape(terms.join(', ')||'no diet-type terms')+'</small>';
+      const toggle=container.querySelector('[data-consider-diets]');
+      toggle.addEventListener('change',()=>{container.querySelector('[data-diet-including]').hidden=!toggle.checked;});
+    } catch { /* No control unless the host-only lookup succeeded. */ }
+  })();
+}
+async function dietSearchPayload(form) {
+  const container=form.querySelector('[data-diet-search]');
+  if(!container)return {};
+  await container.dietReady;
+  const terms=container.dietTerms;
+  return container.querySelector('[data-consider-diets]')?.checked&&terms?.length?{dietTerms:terms.filter(term=>dietTypes.includes(term))}:{};
+}
+
 function clearSocialData() {
   socialEpoch++;
   socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
