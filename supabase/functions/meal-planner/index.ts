@@ -76,10 +76,25 @@ Deno.serve(async req => {
   if (req.method !== 'POST') return reply({ error: 'Method not allowed.' }, 405);
   let input;
   try {
-    const raw = await req.text();
-    if (raw.length > 24000) return reply({ error: 'Request is too large.' }, 413);
+    // Bound bytes while reading, before parsing or verifying any identity.
+    const reader = req.body?.getReader(), decoder = new TextDecoder();
+    let raw = '', bytes = 0;
+    if (reader) {
+      while (true) {
+        const {done,value} = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 512000) {
+          await reader.cancel();
+          return reply({ error: 'Request is too large.' }, 413);
+        }
+        raw += decoder.decode(value,{stream:true});
+      }
+    }
+    raw += decoder.decode();
     input = JSON.parse(raw);
     if (!input || typeof input !== 'object' || Array.isArray(input)) return reply({error:'Invalid planner request.'},400);
+    if (bytes > 24000 && input.action !== 'lists-import') return reply({ error: 'Request is too large.' }, 413);
   } catch { return reply({ error: 'Could not read the planner request.' }, 400); }
   // An unguessable invitation link reveals only the dinner summary, never membership or responses.
   if (input.action === 'preview' || input.action === 'preview-photo') {
@@ -137,6 +152,45 @@ Deno.serve(async req => {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    if (['lists-get','list-create','list-rename','list-delete','list-save','list-remove','lists-import'].includes(input.action)) {
+      const validId = (v: unknown) => typeof v === 'string' && uuid.test(v);
+      const validName = (v: unknown) => text(v,60) && (v as string).trim().length>0;
+      const validVersion = (v: unknown) => Number.isSafeInteger(v) && Number(v)>=1 && Number(v)<=2147483647;
+      const validPlace = (p: any) => p && typeof p==='object' && !Array.isArray(p) && text(p.name,120) && p.name.trim() &&
+        (p.location===undefined||text(p.location,120)) && (p.note===undefined||text(p.note,200)) &&
+        (p.placeId===undefined||p.placeId===null||text(p.placeId,255));
+      const projectPlace = (p: any) => ({name:p.name,location:p.location||'',note:p.note||'',...(p.placeId?{placeId:p.placeId}:{})});
+      let valid=true, payload:Record<string,unknown>={};
+      switch(input.action) {
+        case 'lists-get': break;
+        case 'list-create': valid=validName(input.name); payload={name:input.name}; break;
+        case 'list-rename': case 'list-delete': case 'list-save': case 'list-remove':
+          valid=validId(input.id)&&validVersion(input.version); payload={id:input.id,version:input.version};
+          if(input.action==='list-rename') {valid=valid&&validName(input.name);payload.name=input.name;}
+          if(input.action==='list-remove') {valid=valid&&validId(input.itemId);payload.itemId=input.itemId;}
+          if(input.action==='list-save') {
+            valid=valid&&!!validPlace(input.place)&&(input.itemId===undefined||validId(input.itemId));
+            if(valid)payload={...payload,place:projectPlace(input.place),...(input.itemId===undefined?{}:{itemId:input.itemId})};
+            if(['sourceId','sourceVersion','sourceItemId'].some(key=>input[key]!==undefined)) {
+              valid=valid&&validId(input.sourceId)&&validVersion(input.sourceVersion)&&validId(input.sourceItemId);
+              payload={...payload,sourceId:input.sourceId,sourceVersion:input.sourceVersion,sourceItemId:input.sourceItemId};
+            }
+          }
+          break;
+        case 'lists-import':
+          valid=validId(input.importId)&&Array.isArray(input.lists)&&input.lists.length<=20&&input.lists.every((l:any)=>
+            l&&validName(l.name)&&Array.isArray(l.places)&&l.places.length<=200&&l.places.every(validPlace))&&
+            Array.isArray(input.versions)&&input.versions.length<=20&&input.versions.every((v:any)=>v&&validId(v.id)&&validVersion(v.version));
+          if(valid)payload={importId:input.importId,lists:input.lists.map((l:any)=>({name:l.name,places:l.places.map(projectPlace)})),
+            versions:input.versions.map((v:any)=>({id:v.id,version:v.version}))};
+          break;
+      }
+      if(!valid)return reply({error:'unavailable'},409);
+      const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload});
+      if(error)return reply({error:'The request is unavailable. Please retry.'},503);
+      return reply(data,data?.error?409:200);
+    }
+    if (typeof input.action==='string' && /^lists?-/.test(input.action)) return reply({error:'unavailable'},409);
     // Existing guests' meal lists deliberately omit invite codes. A read-only
     // membership check lets them reopen links without silently joining visitors.
     if (input.action === 'invitation-member') {

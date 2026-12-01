@@ -24,7 +24,7 @@ function harness(responses = {}) {
     querySelectorAll:()=>[],addEventListener:(name,fn)=>{handlers[name]=fn;},close(){this.open=false;}};
   const context=vm.createContext({ escape, URL, URLSearchParams, Date, Intl, FormData:FormValues,
     credential:'session-A',provider:'google',state:{meals:[],people:['Local only'],wishes:[],busy:[]},
-    panel,root:{innerHTML:''},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
+    panel,root:{innerHTML:'',querySelectorAll:()=>[]},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
     pendingMealId:null,activeMeal:null,guideBooking:null,view:'dashboard',lastMealRefresh:0,
     location:{href:'https://synthetic.invalid/planner.html',hash:''},history:{pushState(){},replaceState(){}},
     show(title,html){screens.push({title,html});panel.innerHTML=html;panel.open=true;},
@@ -37,7 +37,7 @@ function harness(responses = {}) {
         const result=responses[action];
         return typeof result==='function'?await result(payload):result;
       }
-      return ({'connections-list':people,'groups-list':groups,'blocks-list':[],'suggestions-list':[],'suggestions-status':{optedOut:false},list:[],preview:baseMeal()})[action] || {ok:true};
+      return ({'lists-get':{account:'test-account',lists:[]},'connections-list':people,'groups-list':groups,'blocks-list':[],'suggestions-list':[],'suggestions-status':{optedOut:false},list:[],preview:baseMeal()})[action] || {ok:true};
     },
     sessionStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)},
     planDraftKey:'draft',responseDraftKey:'response',responseReceipt:'',

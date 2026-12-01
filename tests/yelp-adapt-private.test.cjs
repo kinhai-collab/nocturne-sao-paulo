@@ -26,7 +26,7 @@ function harness(storage = new Map()) {
     localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,v)=>storage.set(key,v),removeItem:key=>storage.delete(key)},
     window:{ENKAI_VENUES:[]}, panel, root:{querySelectorAll:()=>[]}, notice:{},
     durations:[60,90,120,150,180,240], durationLabel:m=>m+' min', state:{meals:[],wishes:[],people:[],busy:[]},
-    endpoint:'https://offline.invalid/meal-planner', provider:'google', credential:'session',
+    endpoint:'https://offline.invalid/meal-planner', provider:'google', credential:'',
     document:{addEventListener(name,fn){handlers['document-'+name]=fn;}},
     show(title,html){screens.push({title,html});panel.open=true;panel.innerHTML=html;panel.childNodes=[{html}];},
     message:m=>messages.push(m), render(){}, updateSelectedRestaurants(){}, updateTimeInputs(){}, persistOpenDraft(){}, syncPinnedActionLayout(){},
@@ -155,7 +155,7 @@ test('PL4/PL5: From your lists selects only place fields; guide hearts still imp
 });
 
 test('PR1/PR3: set, edit and clear preferences; limits and stale groups are enforced locally',async()=>{
-  const h=harness();await h.context.loadSocialChoices();
+  const h=harness();h.context.credential='session';await h.context.loadSocialChoices();
   h.context.setPlanningPreferences(120,'Toronto\nNorth York',id(80));
   assert.deepEqual(plain(h.context.planningPreferences()),{duration:120,areas:['Toronto','North York'],group:id(80)});
   h.context.setPlanningPreferences(180,'Richmond Hill',id(99));
@@ -165,7 +165,7 @@ test('PR1/PR3: set, edit and clear preferences; limits and stale groups are enfo
 });
 
 test('PR1/PR3: group-service failure still permits editing and clearing device preferences',async()=>{
-  const h=harness();await h.context.loadSocialChoices();h.context.setPlanningPreferences(120,'Toronto',id(80));
+  const h=harness();h.context.credential='session';await h.context.loadSocialChoices();h.context.setPlanningPreferences(120,'Toronto',id(80));
   h.context.clearSocialData();h.context.fetch=async()=>{throw Error('Offline');};
   await h.context.openPlanningPreferences();assert.match(h.screens.at(-1).html,/Groups could not be loaded/);
   const f=form('private-preferences',{duration:'150',areas:'North York'},{dataset:{form:'private-preferences',groupsReady:'false'}});
@@ -192,7 +192,7 @@ test('PR2/PR3: own wizard prefills duration, location and valid group; guest vie
 });
 
 test('FC1/FC4/PR2: group chips toggle, respect 11-person cap, and default group must still exist',async()=>{
-  const h=harness();await h.context.mountSocialPicker(h.picker,[],true,[],id(80));
+  const h=harness();h.context.credential='session';await h.context.mountSocialPicker(h.picker,[],true,[],id(80));
   assert.equal(h.context.pickerIds(h.picker).length,3);assert.match(h.picker.innerHTML,/aria-pressed="true">Group/);
   await h.context.socialAction('social-pick-group',id(80),{closest:()=>h.picker});assert.equal(h.context.pickerIds(h.picker).length,0);
   h.context.selectSocialPeople(h.picker,people.slice(0,11).map(p=>p.id));
@@ -202,7 +202,7 @@ test('FC1/FC4/PR2: group chips toggle, respect 11-person cap, and default group 
 });
 
 test('FC1/FC4: recent connections are ordered by local use, capped at six, and restricted to active connections',async()=>{
-  const h=harness();await h.context.loadSocialChoices();
+  const h=harness();h.context.credential='session';await h.context.loadSocialChoices();
   h.storage.set('enkai-recent-connections-v1',JSON.stringify(Object.fromEntries([...people.map((p,i)=>[p.id,i+1]),[id(99),999]])));
   assert.deepEqual(plain(h.context.recentSocialConnections()).map(p=>p.id),people.slice(7).reverse().map(p=>p.id));
   await h.context.mountSocialPicker(h.picker);
@@ -256,11 +256,13 @@ test('FC3/FC4: Adjust changes nothing until pinned Apply; Cancel and close resto
 });
 
 test('PL5/PR3/FC4: capture every request body through list/save/preferences flow; generated and manual option payloads match',async()=>{
-  const h=harness();await h.context.openPlanningPreferences();
+  const h=harness();h.context.credential='session';await h.context.openPlanningPreferences();
   submit(h,form('private-preferences',{duration:'180',areas:'PRIVATE_AREA_ONE\nPRIVATE_AREA_TWO',group:id(80)}));
+  h.context.credential='';
   const list=h.context.createPlaceList('PRIVATE_LIST_NAME');
   h.context.savePrivatePlace({name:'Cedar',location:'Toronto'},list.id,'PRIVATE_NOTE');
   h.context.renamePlaceList(list.id,'PRIVATE_RENAMED_LIST');
+  h.context.credential='session';
   const w=timeWizard(h);h.context.fillWizardTimes(w.wizard,'weeknights',{start:'19:00',count:8,skip:''});
   const values=[...w.options.innerHTML.matchAll(/value="([^"]+)"/g)].map(m=>m[1]);
   const submitDinner=times=>{
@@ -270,7 +272,7 @@ test('PL5/PR3/FC4: capture every request body through list/save/preferences flow
       split:()=>[],planTargets:()=>[],requestInFlight:false});submit(h,f);
   };
   submitDinner(values);submitDinner(values.slice());await h.context.api('list');
-  h.context.deletePlaceList(list.id);h.context.clearPlanningPreferences();
+  h.context.credential='';h.context.deletePlaceList(list.id);h.context.clearPlanningPreferences();
   const creates=h.requests.filter(r=>r.action==='create');assert.equal(creates.length,2);assert.deepEqual(creates[0],creates[1]);
   assert.equal(creates[0].details.times.length,8);
   assert.deepEqual(Object.keys(creates[0].details).sort(),['title','location','timeZone','duration','venues','times','restaurants','guests','status','selectedTime','restaurant','attending','calendarEnabled'].sort());

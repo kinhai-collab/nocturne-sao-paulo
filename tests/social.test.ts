@@ -94,6 +94,18 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id:null}});
     assert.equal(calls.length,0,'Membership lookup never calls a mutating RPC');
     const cases:[string,any,any][]=[
+      ['lists-get',{},{}],
+      ['list-create',{name:'Patios'},{name:'Patios'}],
+      ['list-rename',{id,version:2,name:'Weekends'},{id,version:2,name:'Weekends'}],
+      ['list-delete',{id,version:2},{id,version:2}],
+      ['list-remove',{id,version:3,itemId:id2},{id,version:3,itemId:id2}],
+      ['list-save',{id,version:1,place:{name:'Cedar',location:'City',note:'Patio',placeId:'cedar',interested:['DEVICE_ONLY']}},
+        {id,version:1,place:{name:'Cedar',location:'City',note:'Patio',placeId:'cedar'}}],
+      ['list-save',{id,version:2,itemId:id2,place:{name:'Oak'}},{id,version:2,itemId:id2,place:{name:'Oak',location:'',note:''}}],
+      ['list-save',{id,version:2,sourceId:id2,sourceVersion:3,sourceItemId:id,place:{name:'Oak'}},
+        {id,version:2,sourceId:id2,sourceVersion:3,sourceItemId:id,place:{name:'Oak',location:'',note:''}}],
+      ['lists-import',{importId:id,versions:[{id:id2,version:4,owner:'SPOOF'}],lists:[{name:'Patios',secret:'DEVICE_ONLY',places:[{name:'Cedar',note:'Private',interested:['DEVICE_ONLY']}]}]},
+        {importId:id,versions:[{id:id2,version:4}],lists:[{name:'Patios',places:[{name:'Cedar',location:'',note:'Private'}]}]}],
       ...['connections-list','groups-list','blocks-list','invitations-list','suggestions-list','suggestions-status','suggestions-opt-out','suggestions-opt-in'].map(action=>[action,{},{}] as [string,any,any]),
       ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete','suggestion-confirm','suggestion-dismiss'].map(action=>[action,{id},{id}] as [string,any,any]),
       ['group-create',{title:'Family'},{title:'Family'}],
@@ -113,13 +125,50 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       assert.deepEqual(calls.at(-1),{rpc:'meal_social_action',body:{actor:'remembered-google',actor_name:'Remembered Name',operation:action,payload}});
     }
     rememberedMicrosoft=true;
-    await call({action:'connections-list'});
+    await call({action:'lists-get'});
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     rememberedMicrosoft=false;
     await call({action:'connections-list'},google);
     assert.equal(calls.at(-1)!.body.actor,'123456789');assert.equal(calls.at(-1)!.body.actor_name,'Google Name');
     await call({action:'connections-list'},microsoft,'microsoft');
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');assert.equal(calls.at(-1)!.body.actor_name,'Microsoft Name');
+    await call({action:'lists-get'},microsoft,'microsoft');
+    assert.equal(calls.at(-1)!.body.actor,'canonical-google');
+    const invalidLists:any[]=[
+      {action:'lists-share',id}, {action:'list-public',id},
+      ...['list-rename','list-delete','list-save','list-remove'].flatMap(action=>[{action,id},{action,id,version:0},{action,id:'bad',version:1}]),
+      ...['',null,42,'x'.repeat(61)].map(name=>({action:'list-create',name})),
+      {action:'list-save',id,version:1,place:{name:'Cedar',note:'x'.repeat(201)}},
+      {action:'list-save',id,version:1,place:{name:'Cedar'},sourceId:id2},
+      {action:'list-remove',id,version:1,itemId:'bad'},
+      {action:'lists-import',importId:id,versions:[],lists:Array.from({length:21},()=>({name:'List',places:[]}))},
+      {action:'lists-import',importId:id,versions:[],lists:[{name:'List',places:Array.from({length:201},()=>({name:'Place'}))}]},
+      {action:'lists-import',importId:id,versions:[{id,version:'1'}],lists:[]},
+      {action:'lists-import',importId:'bad',versions:[],lists:[]},
+    ];
+    for(const input of invalidLists) {
+      const count=calls.length;
+      assert.deepEqual(await call(input),{status:409,body:{error:'unavailable'}},JSON.stringify(input));
+      assert.equal(calls.length,count);
+    }
+    assert.equal((await call({action:'lists-get'},'')).status,401);
+    const largeImport={action:'lists-import',importId:id,versions:[],lists:[{name:'Large',places:Array.from({length:200},(_,i)=>({name:'Place '+i,note:'x'.repeat(200)}))}]};
+    assert(JSON.stringify(largeImport).length>24000);
+    assert.equal((await call(largeImport)).status,200,'Full permitted import fits the request limit');
+    assert.equal((await call({action:'list',padding:'x'.repeat(24000)})).status,413,'Other request limits remain unchanged');
+    const beforeOversize=methods.length;
+    const bodyLimit=512000;
+    const paddedImport=JSON.stringify({action:'lists-import',padding:''});
+    const rawCall=async(body:string)=>handler(new Request('https://synthetic.invalid/functions/v1/meal-planner',{
+      method:'POST',headers:{origin:'https://kinhai-collab.github.io'},body}));
+    assert.equal((await rawCall(paddedImport.replace('"padding":""','"padding":"'+'x'.repeat(bodyLimit-paddedImport.length)+'"'))).status,401,
+      'An import at 512000 bytes reaches authentication');
+    assert.equal((await rawCall('x'.repeat(bodyLimit+1))).status,413,'Reject over cap before JSON parsing/authentication');
+    assert.equal((await rawCall(JSON.stringify({action:'lists-import',padding:'都'.repeat(180000)}))).status,413,
+      'Pre-parse cap counts UTF-8 bytes');
+    assert.equal((await rawCall(JSON.stringify({action:'list',padding:'都'.repeat(8100)}))).status,413,
+      'The 24000-byte per-action cap also counts UTF-8 bytes');
+    assert.equal(methods.length,beforeOversize,'Rejected or unauthenticated requests never look up an account');
     const invalid:any[]=[
       ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete','suggestion-confirm','suggestion-dismiss'].flatMap(action=>[{action},{action,id:'account-string'},{action,id:null}]),
       ...['',' ','x'.repeat(61),null,45].map(title=>({action:'group-create',title})),

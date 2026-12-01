@@ -56,10 +56,11 @@ async function restoreSession() {
   credential = saved.token;
   provider = saved.provider === 'microsoft' ? 'microsoft' : 'google';
   try { await finishSignIn(); }
-  catch (error) { credential = ''; render(); message(error.message); }
+  catch (error) { credential = ''; clearAccountPlaceLists(); render(); message(error.message); }
 }
 async function signOut() {
   clearSocialData();
+  clearAccountPlaceLists();
   activeMeal=null;
   if(panel.open)panel.close();
   panel.innerHTML='';
@@ -134,9 +135,11 @@ async function api(action, payload = {}) {
     state.meals = [];
     agentChecks.clear();hostChoices.clear();
     clearSocialData();
+    clearAccountPlaceLists();
     persistOpenDraft();
     if (activeMeal) pendingMealId = activeMeal.id;
     if (panel.open) panel.close();
+    panel.innerHTML = '';
     render();
     chooseSignIn();
   }
@@ -165,11 +168,13 @@ async function refreshOnReturn() {
 }
 async function finishSignIn() {
   clearSocialData();
+  clearAccountPlaceLists();
   if(panel.open)panel.close();
   panel.innerHTML='';
   render();
   await loadCalendarStatus(true);
   await refresh();
+  await loadAccountPlaceLists();
   if(Date.now()-calendarQueueAt>60000){calendarQueueAt=Date.now();api('calendar-refresh').catch(()=>{});}
   if(calendarNotice) {
     const clean=new URL(location.href);clean.searchParams.delete('calendar');history.replaceState(history.state,'',clean);
@@ -291,9 +296,11 @@ async function startSignIn(linking = false, remember = rememberSelected(), inlin
           if (linking) {
             await api('link', { googleCredential: result.credential });
             clearSocialData();
+            clearAccountPlaceLists();
             render();
             await rememberSession(remember);
             await refresh();
+            await loadAccountPlaceLists();
             loadSocialInvitations();
             if (panel.open) panel.close();
             message('Accounts linked. Both sign-in methods now open the same planner.');
@@ -307,7 +314,7 @@ async function startSignIn(linking = false, remember = rememberSelected(), inlin
             await finishSignIn();
           }
         } catch (error) {
-          if (!linking) credential = '';
+          if (!linking) { credential = ''; clearAccountPlaceLists(); }
           message(error.message);
         }
       },
@@ -438,7 +445,7 @@ function render() {
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}</section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
-      '<div class="stack">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}`;
+      '<div class="stack">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
   document.querySelectorAll('[data-view]').forEach(button=>{
     if(button.dataset.view===view) button.setAttribute('aria-current','page');
@@ -967,7 +974,7 @@ document.addEventListener('click', event=>{
   const { action, id, view: tab } = button.dataset;
   if (tab) { navigatePlanner(tab); return; }
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
-  if(action?.startsWith('private-')) {try {privateAction(action,id,button);} catch(error){message(error.message);} return;}
+  if(action?.startsWith('private-')) {try {Promise.resolve(privateAction(action,id,button)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   switch(action) {
     case 'open-invite': openInviteForm(); break;
     case 'close': if (deviceSheet) closeDeviceSheet(); else if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
@@ -1068,14 +1075,14 @@ document.addEventListener('click', event=>{
       else { option.querySelector('input').value = ''; updateTimeInputs(option.closest('form')); }
       break;
     }
-    case 'wish-new': openDeviceSheet('Add a restaurant', '<form class="stack" data-form="private-add"><p>Saved on this device</p><label>Restaurant<input name="name" maxlength="120" required></label><label>City or neighbourhood<input name="location" maxlength="120"></label>'+listSelect(lastPlaceList().id)+'<label>Note<textarea name="note" maxlength="500"></textarea></label><button class="primary">Save restaurant</button><button type="button" data-action="private-cancel">Cancel</button></form>'); break;
+    case 'wish-new': openDeviceSheet('Add a restaurant', '<form class="stack" data-form="private-add"><p>'+placeStorageCopy()+'</p>'+placeSyncMarkup()+'<label>Restaurant<input name="name" maxlength="120" required></label><label>City or neighbourhood<input name="location" maxlength="120"></label>'+listSelect(lastPlaceList().id)+'<label>Note<textarea name="note" maxlength="'+(credential?200:500)+'"></textarea></label><button class="primary"'+placeWriteDisabled()+'>Save restaurant</button><button type="button" data-action="private-cancel">Cancel</button></form>', {versions:placeLists().lists.map(l=>({id:l.id,version:l.version}))}); break;
     case 'wish-date': if (credential) {const place=placeLists().lists.flatMap(l=>l.places).find(w=>w.id===id); if(place) mealForm({name:place.name,location:place.location,placeId:place.placeId});} else chooseSignIn(); break;
   }
 });
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
-  if(event.target.dataset.form?.startsWith('private-')) {try {submitPrivateForm(event.target);} catch(error){message(error.message);} return;}
+  if(event.target.dataset.form?.startsWith('private-')) {try {Promise.resolve(submitPrivateForm(event.target)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   if(event.target.dataset.form==='open-invite') {submitInviteForm(event.target);return;}
   if(event.target.dataset.form?.startsWith('social-')) {submitSocialForm(event.target,event.submitter);return;}
   const form=event.target, data=new FormData(form);

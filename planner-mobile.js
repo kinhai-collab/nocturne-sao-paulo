@@ -5,6 +5,9 @@ const responseDraftKey = 'enkai-response-draft';
 let wizardStep = 0;
 let responseReceipt = '';
 function syncGuideSaves() {
+  // Existing device guide hearts are never uploaded on account load. Account
+  // saves use the explicit save control; device lists move only after Move.
+  if (credential) { state.wishes = []; return; }
   const favourites={};
   for(const key of ['mesa-favorites','nocturne-beyond-saved','nocturne-ontario-saved']) {
     try {favourites[key]=new Set(JSON.parse(localStorage.getItem(key)||'[]'));} catch {favourites[key]=new Set();}
@@ -91,6 +94,7 @@ function navigatePlanner(next) {
   setMealAddress('', true);
   view = next;
   render();
+  if (credential && next === 'wishlist') loadAccountPlaceLists();
   window.scrollTo(0, 0);
   refreshCalendars();
 }

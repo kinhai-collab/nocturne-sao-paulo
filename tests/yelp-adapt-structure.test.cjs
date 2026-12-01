@@ -163,6 +163,7 @@ test('ES1/ES2: connections lead with shipped suggestions; empty groups use the r
 
 test('ES3/ES4: saved places have an add action and shortlist guidance, with no import or find-friends prompts', () => {
   const context = homeHarness();
+  context.credential='';
   const html = context.wishlist();
   assert.match(html, /data-action="wish-new">Add a restaurant/);
   assert.match(html, /save restaurants from the restaurant shortlist/);

@@ -29,7 +29,7 @@ function harness(overrides = {}) {
     addEventListener(){},
   };
   const context=vm.createContext({
-    activeMeal:meal,state:{meals:[meal]},panel,
+    activeMeal:meal,state:{meals:[meal]},panel,credential:'session',
     window:{confirm:()=>true},requestInFlight:false,
     escape:text=>String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
     maps:(name,city)=>'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(name+' '+city),
