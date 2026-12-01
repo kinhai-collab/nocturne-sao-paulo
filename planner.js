@@ -384,16 +384,27 @@ function attendingGuests(meal) {
   ])];
 }
 
-function card(meal) {
+function card(meal, variant = 'row') {
   const dinner = dinnerState(meal);
-  const picture = venueImage(meal.restaurant, meal.location);
-  return `<article class="card stack dinner-card">${picture}<div class="row spread"><h3>${escape(meal.title)}</h3>${statusPill(dinner.statusLabel)}</div>
-    <div class="muted">${meal.selectedTime ? escape(mealDateTime(meal.selectedTime, meal)) + ' · ' + durationLabel(meal.duration) : 'Date to be decided'}</div>
-    ${meal.organizer&&meal.selectedTime&&hostChoices.get(meal.id)===meal.selectedTime?'<small>Host choice</small>':''}
-    ${!meal.timeZone ? '<small>Destination time zone needs organizer confirmation</small>' : ''}
-    <div>${escape(meal.restaurant || (meal.restaurants.length ? meal.restaurants.join(' · ') : 'Restaurant to be decided'))}</div><small>${escape(meal.location)} · ${escape(destinationLabel(meal))}</small>
-    <small>${meal.organizer ? 'Responses are private' : finalPlan(meal)?'Your RSVP: '+escape(meal.myVote?.needsReconfirmation?'Please reconfirm':attendanceLabels[meal.myVote?.attendance]||'Not sent yet'):'Availability: '+(availabilitySaved(meal.myVote)?'Saved':'Not sent yet')}</small>
-    <div class="row"><button data-action="meal" data-id="${meal.id}">${escape(dinner.nextAction?.label || 'View')}</button></div></article>`;
+  const restaurant = meal.restaurant || meal.restaurants?.join(' · ') || 'Restaurant to be decided';
+  const date = options => new Intl.DateTimeFormat('en-US', { ...options, timeZone: mealZone(meal) }).format(new Date(meal.selectedTime));
+  const time = meal.selectedTime ? date({ hour: 'numeric', minute: '2-digit' }) : '';
+  const fullDate = meal.selectedTime ? date({ weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Date to be decided';
+  const label = [meal.title, fullDate, restaurant, dinner.statusLabel].join(', ');
+  const action = `type="button" data-action="meal" data-id="${escape(meal.id)}" aria-label="${escape(label)}"`;
+  if (variant === 'next-up') {
+    const venue = guideVenue(meal.restaurant, meal.location);
+    return `<button ${action} class="next-up${venue?.image ? '' : ' no-photo'}">
+      ${venue?.image ? `<img src="${escape(venue.image)}" alt="" loading="lazy">` : ''}
+      <span class="next-up-copy"><span class="pill">Next up · ${escape(dinner.statusLabel)}</span>
+        <span class="when">${escape(date({ weekday: 'short', month: 'short', day: 'numeric' }))} · ${escape(time)}</span>
+        <span class="t">${escape(meal.title)}</span><span class="s">${escape([restaurant, meal.location].filter(Boolean).join(' · '))}</span></span></button>`;
+  }
+  const chip = meal.selectedTime
+    ? `${escape(date({ weekday: 'short' }))}<b>${escape(date({ day: 'numeric' }))}</b>${escape(date({ month: 'short' }))}`
+    : 'TBD';
+  return `<button ${action} class="dash-row"><span class="date-chip" aria-hidden="true">${chip}</span>
+    <span class="dash-row-copy"><span class="t">${escape(meal.title)}</span><span class="s">${escape([time, restaurant].filter(Boolean).join(' · '))}</span></span>${statusPill(dinner.statusLabel)}</button>`;
 }
 function dashboard() {
   if (!credential) return '';
@@ -408,21 +419,35 @@ function dashboard() {
   const upcoming = dated.filter(meal => Date.parse(meal.selectedTime) >= now);
   const next = upcoming.find(meal => meal.restaurant);
   const later = upcoming.filter(meal => meal !== next && !isPolling(meal));
-  const confirmed = later.filter(meal => meal.restaurant && ['Booked', 'Confirmed'].includes(meal.status));
-  const pending = later.filter(meal => !confirmed.includes(meal));
+  // Compare civil dates in each dinner's destination zone. UTC calendar arithmetic
+  // here counts days only, so DST and the browser's local zone cannot move Sunday.
+  const thisWeek = meal => {
+    const civilDay = value => {
+      const parts = new Intl.DateTimeFormat('en-US', { timeZone: mealZone(meal), year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(new Date(value));
+      const part = type => Number(parts.find(p => p.type === type).value);
+      return Date.UTC(part('year'), part('month') - 1, part('day'));
+    };
+    const today = civilDay(now);
+    const sunday = today + ((7 - new Date(today).getUTCDay()) % 7) * 86400000;
+    return civilDay(meal.selectedTime) <= sunday;
+  };
+  const week = later.filter(thisWeek);
+  const future = later.filter(meal => !thisWeek(meal));
   const polling = [...upcoming.filter(isPolling), ...state.meals.filter(meal => !meal.selectedTime && !meal.cancelled)];
   const past = dated.filter(meal => Date.parse(meal.selectedTime) < now).reverse();
   const group = (title, meals) => meals.length
-    ? `<section class="meal-group"><h2>${title}</h2><div class="stack">${meals.map(card).join('')}</div></section>`
+    ? `<section class="meal-group"><h2>${title}</h2><div class="dash-list">${meals.map(card).join('')}</div></section>`
     : '';
 
-  return `${calendarOnboardingMarkup()}${invitationsMarkup()}<section class="meal-group next-dinner"><h2>Next Dinner Date</h2>
-      ${next ? card(next) : '<p class="muted">Your next dinner will appear here once a date and restaurant are chosen.</p>'}</section>
-    ${group('Reserved', confirmed)}
-    ${group('Pending', pending)}
-    ${group('Polling', polling)}
-    ${state.meals.some(meal=>meal.cancelled)?`<details class="meal-group"><summary>Cancelled dinners</summary><div class="stack">${state.meals.filter(meal=>meal.cancelled).map(card).join('')}</div></details>`:''}
-    ${past.length ? `<details class="meal-group past-meals"><summary>Past meals</summary><div class="stack">${past.map(card).join('')}</div></details>` : ''}`;
+  const invitations = socialData.invitations.length ? '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item =>
+    `<article class="card row spread"><p>You're invited · ${escape(item.title)}</p><button type="button" data-action="social-open-invite" data-id="${escape(item.invite)}">Open</button></article>`).join('')+'</div></section>' : '';
+  return `${calendarOnboardingMarkup()}<div class="compact-dashboard">${invitations}<section class="meal-group next-dinner" aria-label="Next up">
+      ${next ? card(next, 'next-up') : '<p class="muted">Your next dinner will appear here once a date and restaurant are chosen.</p>'}</section>
+    ${group('This week', week)}
+    ${group('Later', future)}
+    ${group('Still planning', polling)}
+    ${state.meals.some(meal=>meal.cancelled)?`<details class="meal-group"><summary>Cancelled dinners</summary><div class="dash-list">${state.meals.filter(meal=>meal.cancelled).sort((a,b)=>(Date.parse(a.selectedTime)||Infinity)-(Date.parse(b.selectedTime)||Infinity)).map(card).join('')}</div></details>`:''}
+    ${past.length ? `<details class="meal-group past-meals"><summary>Past meals</summary><div class="dash-list">${past.map(card).join('')}</div></details>` : ''}</div>`;
 }
 function wishlist() {
   syncGuideSaves();
@@ -449,12 +474,13 @@ function render() {
   }
   if (!credential && view==='settings') view='dashboard';
   const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'Your saved places',settings:'Settings',discover:'Find your next table'};
-  root.innerHTML=`<section class="hero"><h1>${invite?'You’re invited':names[view]}</h1>
+  const compact = credential && !invite && view==='dashboard' && state.meals.length;
+  root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}</section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
-      '<div class="stack">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
+      '<div class="dash-list">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
   document.querySelectorAll('[data-view]').forEach(button=>{
     if(button.dataset.view===view) button.setAttribute('aria-current','page');
@@ -942,6 +968,7 @@ function mealDetails(meal) {
       ${dinnerFactRow(meal)}
       ${dinnerPhotoMarkup(meal)}
       <p>${statusPill(dinner.statusLabel)}</p>
+      ${meal.organizer?'':`<small>${finalPlan(meal)?'Your RSVP: '+escape(meal.myVote?.needsReconfirmation?'Please reconfirm':attendanceLabels[meal.myVote?.attendance]||'Not sent yet'):'Availability: '+(availabilitySaved(meal.myVote)?'Saved':'Not sent yet')}</small>`}
     </div>
     <nav class="dinner-jumps row" aria-label="Dinner sections"><a href="#dinner-who">Who</a><a href="#dinner-when">When</a><a href="#dinner-where">Where</a></nav>
     ${socialReceiptMarkup(meal)}

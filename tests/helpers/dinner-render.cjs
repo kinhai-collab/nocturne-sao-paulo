@@ -8,7 +8,10 @@ const mobile = fs.readFileSync('planner-mobile.js', 'utf8');
 const calendar = fs.readFileSync('planner-calendar.js', 'utf8');
 const timeContext = { window: {}, Intl, Date };
 vm.runInNewContext(fs.readFileSync('meal-time.js', 'utf8'), timeContext);
-const mealDateTime = (value, meal) => timeContext.window.EnkaiTime.format(value, meal.timeZone);
+const mealDateTime = (value, meal) => {
+  const time = timeContext.window.EnkaiTime;
+  return time.format(value, time.validZone(meal.timeZone) ? meal.timeZone : time.guessZone(meal.location) || 'UTC');
+};
 const section = (source, start, end) => {
   const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
   assert(from >= 0 && to > from, 'Expected source section: ' + start);
@@ -35,6 +38,7 @@ function renderDinner(meal, receipt = false, options = {}) {
     venueMaps: () => '#', invitationMessage: () => 'Invitation', attendingGuests: () => [],
     isPolling: meal => !finalPlan(meal), timeZoneSelector: () => '', restaurantPicker: () => '', timeInput: () => '',
     attendanceLabels: { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' }, statuses: ['Unbooked'],
+    availabilitySaved: vote => Boolean(vote && (Array.isArray(vote.times) || Array.isArray(vote.restaurants))),
     connectedCalendars: () => [], hasConflict: () => false,
     calendarOnboardingMarkup: () => '',
   });
@@ -47,4 +51,29 @@ function renderDinner(meal, receipt = false, options = {}) {
   context.mealDetails(meal);
   return html;
 }
-module.exports = { renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar };
+function dashboardHarness(meals = [], options = {}) {
+  const now = Date.parse(options.now || '2026-12-03T12:00:00Z');
+  class FixedDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  const derive = meal => dinnerState.derive(meal, { now });
+  const context = vm.createContext({ Date: FixedDate, Intl, escape,
+    EnkaiTime: timeContext.window.EnkaiTime, dinnerState: derive,
+    isPolling: meal => ['choosing-date','choosing-restaurant'].includes(derive(meal).stage),
+    statusPill: text => `<span class="pill">${escape(text)}</span>`,
+    guideVenue: options.guideVenue || (() => null),
+    state: { meals }, credential: options.credential ?? 'session',
+    socialData: { invitations: options.invitations || [] },
+    calendarOnboardingMarkup: () => '', invitationsMarkup: () => '',
+    root: { innerHTML: '' }, document: { querySelector: () => ({}), querySelectorAll: () => [] },
+    restoringSignIn: false, invite: null, view: options.view || 'dashboard',
+    readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {},
+    privateImportMarkup: () => '', discoverView: () => '<p>Discover</p>',
+  });
+  vm.runInContext(section(planner, 'const mealZone =', '\nfunction save('), context);
+  vm.runInContext(section(planner, 'function card(', '\nfunction wishlist('), context);
+  vm.runInContext(section(planner, 'function render(', '\nfunction timeZoneSelector('), context);
+  return context;
+}
+module.exports = { renderDinner, dashboardHarness, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar };

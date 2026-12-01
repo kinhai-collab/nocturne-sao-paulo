@@ -36,16 +36,16 @@ test('organizer and guest details ignore legacy peer availability in polls, rece
   }
 });
 
-test('home cards contain no counts, named waiting status or peer choices and tolerate absent legacy fields', () => {
+test('home rows contain no counts, response status or peer choices and tolerate absent legacy fields', () => {
   const context = vm.createContext({ hostChoices: new Map(), escape, dinnerState: meal => derive(meal, { now: '2026-11-26' }),
-    venueImage: () => '', statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
+    mealZone: meal => meal.timeZone, statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
     destinationLabel: () => 'Toronto time', finalPlan: meal => Boolean(meal.selectedTime && meal.restaurant),
     availabilitySaved: vote => Boolean(vote), attendanceLabels: { going: 'Going' } });
   vm.runInContext(section(planner, 'function card(', '\nfunction dashboard('), context);
   for (const organizer of [true, false]) {
     const html = context.card(baseMeal({ ...legacy, organizer }));
     noPeerLeak(html);
-    if (organizer) assert.match(html, /Responses are private/);
+    assert.doesNotMatch(html, /Responses are private|Your RSVP:|Availability:/);
     noPeerLeak(context.card(baseMeal({ organizer, responses: undefined })));
     noPeerLeak(renderDinner(baseMeal({ organizer, responses: undefined, joinedCount: undefined })));
   }
@@ -53,7 +53,7 @@ test('home cards contain no counts, named waiting status or peer choices and tol
 
 test('current dashboard, details and derived state never read compatibility fields', () => {
   const context = vm.createContext({ hostChoices: new Map(), escape, dinnerState: meal => derive(meal, { now: '2026-11-26' }),
-    venueImage: () => '', statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
+    mealZone: meal => meal.timeZone, statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
     destinationLabel: () => 'Toronto time', finalPlan, availabilitySaved: vote => Boolean(vote),
     attendanceLabels: { going: 'Going' } });
   vm.runInContext(section(planner, 'function card(', '\nfunction dashboard('), context);

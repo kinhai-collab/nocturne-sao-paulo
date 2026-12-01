@@ -201,14 +201,15 @@ test('failed member picker retries preserve its selection and editor mode; detac
   assert.doesNotMatch(h.picker.innerHTML,/social-pick-group/);
 });
 
-test('invitations use host and title only in a separate section and Open goes to the normal landing',async()=>{
+test('dashboard invitations use title without the host name and Open goes to the normal landing',async()=>{
   const h=harness({'invitations-list':[{invite:id(70),hostName:'Ana',title:'Supper',groupTitle:'PRIVATE_GROUP',otherInvitees:['PRIVATE_PEER'],...people[0]}]});
   await h.context.loadSocialInvitations();
   Object.assign(h.context,{card:()=>'<article>Joined dinner</article>',isPolling:()=>true});
   h.context.state.meals=[baseMeal()];
   vm.runInContext(section(planner,'function dashboard(','\nfunction wishlist('),h.context);
   const html=h.context.dashboard();
-  assert.match(html,/<section class="meal-group invitations"><h2>Invitations[\s\S]*Ana invited you · Supper[\s\S]*>Open<\/button>[\s\S]*<\/section><section class="meal-group next-dinner"/);
+  assert.match(html,/<section class="meal-group invitations"><h2>Invitations[\s\S]*You're invited · Supper[\s\S]*>Open<\/button>[\s\S]*<\/section><section class="meal-group next-dinner"/);
+  assert.doesNotMatch(html,/Ana/);
   assert.match(html,/Joined dinner/);assert.doesNotMatch(html,/PRIVATE_|Friend|2026|23:00|987/);
   await h.context.socialAction('social-open-invite',id(70),{});
   assert.equal(h.context.invite,id(70));assert.equal(h.calls.at(-1).action,'preview');
@@ -458,9 +459,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261203/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261203/);
-  assert.match(html,/planner-notifications\.js\?v=20261203/);
+  assert.match(html,/planner-social\.js\?v=20261204/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261204/);
+  assert.match(html,/planner-notifications\.js\?v=20261204/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

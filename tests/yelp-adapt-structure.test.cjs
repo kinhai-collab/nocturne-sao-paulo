@@ -107,7 +107,7 @@ test('OB1/OB3/OB4: first-run home has Plan a dinner and Open it, with no social 
   context.state.meals = [baseMeal({ organizer: false })];
   context.render();
   assert.doesNotMatch(context.root.innerHTML, /first-dinner|Have an invitation link/);
-  assert.match(context.root.innerHTML, /Next Dinner Date/);
+  assert.match(context.root.innerHTML, /aria-label="Next up"/);
   let handler, planned = false, opened = false;
   Object.assign(context, { document: { addEventListener(_, fn) { handler = fn; } },
     chooseFlow() { planned = true; }, openInviteForm() { opened = true; } });
