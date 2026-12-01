@@ -101,6 +101,9 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id:null}});
     assert.equal(calls.length,0,'Membership lookup never calls a mutating RPC');
     const cases:[string,any,any][]=[
+      ['notifications-list',{}, {offset:0}],['notifications-list',{offset:30},{offset:30}],
+      ['notifications-count',{recipient:'SPOOF'},{}],['notifications-read',{ids:[id,id2],account:'SPOOF'},{ids:[id,id2]}],
+      ['notifications-read-all',{recipient:'SPOOF'},{}],['notification-open',{id,recipient:'SPOOF'},{id}],
       ['diet-get',{},{}],['diet-remove',{account:'someone-else'},{}],
       ['diet-save',{tags:['vegan','nut-allergy'],note:'Private note',consentVersion:1,account:'SPOOF'},
         {tags:['vegan','nut-allergy'],note:'Private note',consentVersion:1}],
@@ -136,6 +139,8 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       assert.deepEqual(calls.at(-1),{rpc:'meal_social_action',body:{actor:'remembered-google',actor_name:'Remembered Name',operation:action,payload}});
     }
     rememberedMicrosoft=true;
+    await call({action:'notifications-list'});
+    assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     await call({action:'lists-get'});
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     rememberedMicrosoft=false;
@@ -148,6 +153,11 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     await call({action:'lists-get'},microsoft,'microsoft');
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     const invalidLists:any[]=[
+      {action:'notifications-list',offset:-1},{action:'notifications-list',offset:1.5},
+      {action:'notifications-list',offset:'30'},{action:'notifications-list',offset:2147483618},
+      {action:'notifications-read',ids:['bad']},{action:'notifications-read',ids:null},
+      {action:'notifications-read',ids:Array.from({length:31},()=>crypto.randomUUID())},
+      {action:'notification-open',id:'bad'},{action:'notifications-get-other',recipient:'SPOOF'},
       {action:'lists-share',id}, {action:'list-public',id},
       ...['list-rename','list-delete','list-save','list-remove'].flatMap(action=>[{action,id},{action,id,version:0},{action,id:'bad',version:1}]),
       ...['',null,42,'x'.repeat(61)].map(name=>({action:'list-create',name})),

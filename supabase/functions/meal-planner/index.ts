@@ -173,6 +173,23 @@ Deno.serve(async req => {
       if(error||data?.error)return reply({error:'unavailable'},409);
       return reply({...data,...(input.action==='agent-preferences-set'?{unknown}:{})});
     }
+    if (['notifications-list','notifications-count','notifications-read','notifications-read-all','notification-open'].includes(input.action)) {
+      let payload:Record<string,unknown>={};
+      if(input.action==='notifications-list') {
+        if(input.offset!==undefined&&(!Number.isSafeInteger(input.offset)||input.offset<0||input.offset>2147483617))return reply({error:'unavailable'},409);
+        payload={offset:input.offset??0};
+      } else if(input.action==='notifications-read') {
+        if(!list(input.ids,30,v=>uuid.test(v)))return reply({error:'unavailable'},409);
+        payload={ids:input.ids};
+      } else if(input.action==='notification-open') {
+        if(typeof input.id!=='string'||!uuid.test(input.id))return reply({error:'unavailable'},409);
+        payload={id:input.id};
+      }
+      const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload});
+      if(error)return reply({error:'The request is unavailable. Please retry.'},503);
+      return reply(data,data?.error?409:200);
+    }
+    if(typeof input.action==='string'&&input.action.startsWith('notification'))return reply({error:'unavailable'},409);
     if (['diet-get','diet-save','diet-remove','dinner-diets'].includes(input.action)) {
       let payload:Record<string,unknown>={};
       if(input.action==='diet-save') {

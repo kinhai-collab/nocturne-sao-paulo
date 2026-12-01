@@ -310,3 +310,7 @@ body:has(.invite-response-action) .dock{display:none}
 .filter-chips button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .private-save{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
 .private-save [data-save-followup]{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+
+[data-notification-bell]{position:relative;flex-shrink:0}
+[data-notification-badge]:not([hidden]){display:inline-block;min-width:1.4em;margin-left:.25em;padding:.1em .3em;border-radius:1em;background:var(--accent);color:var(--bg);font-size:.75rem;font-weight:700}
+.notification-item{text-align:left;line-height:1.5;overflow-wrap:anywhere}

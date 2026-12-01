@@ -175,6 +175,7 @@ async function finishSignIn() {
   if(panel.open)panel.close();
   panel.innerHTML='';
   render();
+  startNotifications();
   await loadCalendarStatus(true);
   await refresh();
   await loadAccountPlaceLists();
@@ -305,6 +306,7 @@ async function startSignIn(linking = false, remember = rememberSelected(), inlin
             await refresh();
             await loadAccountPlaceLists();
             loadSocialInvitations();
+            startNotifications();
             if (panel.open) panel.close();
             message('Accounts linked. Both sign-in methods now open the same planner.');
           } else {
@@ -362,6 +364,7 @@ function message(text) {
   if (!panel.open) noticeTimer = setTimeout(() => { target.textContent = ''; }, 6500);
 }
 function show(title, body, preserveDeviceSheet = false) {
+  if(typeof notificationScreen!=='undefined'&&title!=='Notifications')notificationScreen=false;
   if (!preserveDeviceSheet) deviceSheet = null;
   panel.innerHTML = `<div class="panel-heading row spread"><h2 id="panel-title">${escape(title)}</h2><button type="button" data-action="close" aria-label="Close">×</button></div><p class="dialog-notice" role="status"></p>${body}`;
   if (!panel.open) panel.showModal();
@@ -434,10 +437,12 @@ function settings() {
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
     ${dietCardMarkup()}
+    <section class="card stack"><h2>Notifications</h2><p>Notifications appear only in Enkai. We don't send email or push.</p></section>
     <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="private-preferences">Planning preferences</button><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
   </div>`;
 }
 function render() {
+  if(typeof paintNotificationBell==='function')paintNotificationBell();
   if(restoringSignIn) {
     root.innerHTML='<section class="hero"><h1>Enkai</h1><p role="status">Opening your planner…</p></section>';
     return;
@@ -1004,6 +1009,7 @@ function busyForm() {
 
 panel.addEventListener('close',()=>{ stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
 panel.addEventListener('input',persistOpenDraft);
+panel.addEventListener('close',()=>{notificationScreen=false;notificationListRequest++;});
 panel.addEventListener('change',persistOpenDraft);
 panel.addEventListener('cancel',()=>persistOpenDraft());
 window.addEventListener('popstate',()=>{
@@ -1076,6 +1082,7 @@ document.addEventListener('click', event=>{
   if(action==='diet-remove') {saveOwnDiet(button.closest('form'),true);return;}
   if(action==='diet-retry') {loadOwnDiet(button.closest('[data-own-diet]'));return;}
   if (tab) { navigatePlanner(tab); return; }
+  if(action?.startsWith('notification')) {notificationAction(action,id,button);return;}
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   if(action?.startsWith('private-')) {try {Promise.resolve(privateAction(action,id,button)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   switch(action) {

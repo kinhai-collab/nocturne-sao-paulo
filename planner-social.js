@@ -97,6 +97,7 @@ async function dietSearchPayload(form) {
 }
 
 function clearSocialData() {
+  if(typeof clearNotifications==='function')clearNotifications();
   socialEpoch++;
   socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
   socialPickers = new WeakMap();
