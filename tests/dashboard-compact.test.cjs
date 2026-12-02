@@ -178,10 +178,10 @@ test('R9: all HTML assets and preview generator use the current cache version', 
   let versions = 0;
   for (const file of [...visit('.'), 'scripts/build_invite_previews.py']) {
     for (const [, version] of fs.readFileSync(file, 'utf8').matchAll(/\bv=(\d+)/g)) {
-      assert.equal(version, '20261204', file);
+      assert.equal(version, '20261205', file);
       versions++;
     }
   }
   assert(versions > 100);
-  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261204/);
+  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261205/);
 });

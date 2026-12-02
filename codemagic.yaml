@@ -1,4 +1,4 @@
-# Enkai — manual-only signed build preflight, no App Store/TestFlight upload.
+# Enkai — manual signing preflight and Kin-approved internal TestFlight release.
 # The team-level Codemagic integration is shared with Mira, but the bundle ID
 # and provisioning profile must be unique to Enkai.
 workflows:
@@ -50,5 +50,72 @@ workflows:
       - build/ios/ipa/*.ipa
       - ios/App/build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
-# Intentionally no triggering events, publishing section or TestFlight groups.
-# Manual build requests still require explicit Enkai approval and profile setup.
+
+  enkai-ios-testflight:
+    name: Enkai iOS — internal TestFlight for Kin
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: mira-lab-apple
+    environment:
+      xcode: latest
+      node: 22
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.kinhai.enkai.beta
+      vars:
+        ENKAI_APPLE_TEAM_ID: SDJ9ABWBH3
+    scripts:
+      - name: Confirm Kin approved the Enkai TestFlight upload
+        script: |
+          set -eu
+          if [ "${ENKAI_ENABLE_TESTFLIGHT_UPLOAD:-}" != "true" ]; then
+            echo "Kin must approve the upload before you set ENKAI_ENABLE_TESTFLIGHT_UPLOAD to true on the Enkai Codemagic app." >&2
+            exit 1
+          fi
+          if [ "${ENKAI_APPLE_TEAM_ID:-}" != "SDJ9ABWBH3" ]; then
+            echo "ENKAI_APPLE_TEAM_ID must be SDJ9ABWBH3 for Enkai." >&2
+            exit 1
+          fi
+          node scripts/check-enkai-apple-id.cjs "${ENKAI_APP_STORE_APPLE_ID:-}"
+      - name: Install pinned Capacitor packages and run checks
+        script: |
+          set -eu
+          npm install --no-audit --no-fund
+          npm run ios:assets
+          npm run ios:check
+      - name: Generate Enkai iOS project
+        script: |
+          set -eu
+          npx cap add ios --packagemanager SPM
+          npm run ios:configure
+          npx cap sync ios
+      - name: Apply the Enkai profile for internal TestFlight testing
+        script: |
+          set -eu
+          xcode-project use-profiles --project "$CM_BUILD_DIR/ios/App/App.xcodeproj" --custom-export-options='{"testFlightInternalTestingOnly": true}'
+      - name: Increment the Enkai TestFlight build number
+        script: |
+          #!/usr/bin/env bash
+          set -eu
+          cd "$CM_BUILD_DIR/ios/App"
+          LATEST=$(app-store-connect get-latest-testflight-build-number --platform IOS "$ENKAI_APP_STORE_APPLE_ID" || true)
+          case "$LATEST" in
+            ''|*[!0-9]*) LATEST=0 ;;
+            *) LATEST=$((10#$LATEST)) ;;
+          esac
+          agvtool new-version -all $((LATEST + 1))
+      - name: Build signed IPA for internal TestFlight testing
+        script: |
+          set -eu
+          xcode-project build-ipa --project "$CM_BUILD_DIR/ios/App/App.xcodeproj" --scheme App
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - ios/App/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        beta_groups:
+          - Enkai Kin

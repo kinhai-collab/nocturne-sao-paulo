@@ -136,11 +136,11 @@ Account-independent quota and challenge tables and the separate MDM schema are o
 
 ### RL: Apple setup and TestFlight release
 
-- Create Enkai's own App Store Connect record and signing profile for
-  com.kinhai.enkai.beta under the approved Apple team. Keep Mira's app separate.
-- Configure the separate Enkai Codemagic job and TestFlight tester group.
-- Prepare beta-review/support details. Build and upload only after Kin approves.
-- Kin tests first; friends/family follow the approved release sequence.
+- **App identity.** Enkai's App Store Connect Apple ID is **NOT CREATED / NOT VERIFIED**. Register `com.kinhai.enkai.beta` and its signing profile under team `SDJ9ABWBH3`. After creating Enkai's own App Store Connect record, set its numeric Apple ID in `ENKAI_APP_STORE_APPLE_ID`. Stop for a team mismatch or Mira's Apple ID (`6837398055`).
+- **Signing preflight.** Start `enkai-ios-signing-preflight` manually in Enkai's Codemagic UI with `ENKAI_ENABLE_SIGNED_PREFLIGHT=true` to produce a signed IPA artifact. Both workflows have no automatic triggers. All three variables belong only to Enkai's Codemagic app and must never be set on Mira.
+- **First upload.** In Enkai's App Store Connect record, create the internal TestFlight group **Enkai Kin** and add only Kin. **Kin Lab Internal** belongs to Mira. Kin must explicitly approve the first upload before anyone starts `enkai-ios-testflight`. After approval, set `ENKAI_ENABLE_TESTFLIGHT_UPLOAD=true` and start that workflow from Enkai's Codemagic UI. It uses Enkai's latest TestFlight build number plus one, with zero as the fallback before incrementing.
+- **Verify access.** The Kin-only build uses `--custom-export-options='{"testFlightInternalTestingOnly": true}'` to keep it out of external beta review. If **Enkai Kin** is missing, the upload may succeed while group assignment fails. Create the group in Enkai's record, assign the processed build, and verify that Kin can install it.
+- **Family or external testing.** Complete the device checks and beta-review/support details, remove the internal-only export flag, and build a new IPA for the later approved external release. [Codemagic signing and TestFlight steps](enkai-codemagic-signing.md)
 
 ## Real-iPhone TestFlight acceptance test
 

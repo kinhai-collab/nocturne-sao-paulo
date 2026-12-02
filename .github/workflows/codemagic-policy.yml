@@ -5,6 +5,7 @@ on:
     paths:
       - 'codemagic.yaml'
       - 'docs/enkai-codemagic-signing.md'
+      - 'scripts/check-enkai-apple-id.cjs'
       - 'tests/codemagic-signing.test.cjs'
       - '.github/workflows/codemagic-policy.yml'
   workflow_dispatch:
@@ -23,6 +24,10 @@ jobs:
           node-version: '22'
       - name: Parse Codemagic YAML
         run: |
-          ruby -e 'require "yaml"; c = YAML.load_file("codemagic.yaml"); abort "Missing Enkai workflow" unless c.fetch("workflows", {}).key?("enkai-ios-signing-preflight")'
+          ruby <<'RUBY'
+          require 'yaml'
+          workflows = YAML.safe_load_file('codemagic.yaml').fetch('workflows')
+          %w[enkai-ios-signing-preflight enkai-ios-testflight].each { |name| workflows.fetch(name) }
+          RUBY
       - name: Validate Codemagic signing boundaries
         run: node --test tests/codemagic-signing.test.cjs
