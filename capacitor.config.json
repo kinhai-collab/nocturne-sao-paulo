@@ -3,6 +3,7 @@
   "appName": "Enkai Beta",
   "webDir": "www",
   "bundledWebRuntime": false,
+  "loggingBehavior": "none",
   "server": {
     "iosScheme": "capacitor"
   }

@@ -1,3 +1,4 @@
+import {isAllowedOrigin,reflectOrigin,NATIVE_ORIGIN,exchangeNativeSignIn,NativeAuthError,verifyGoogleIdentity} from '../_shared/native-auth.ts';
 import {timePreferences} from '../_shared/time-preferences.ts';
 import {agentCheck} from '../_shared/agent-check.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
@@ -8,15 +9,12 @@ import {searchPlacePhoto} from '../_shared/search-photo.ts';
 import {DIET_TAGS,validDietTerms,placesTextQuery} from '../_shared/diet-terms.ts';
 declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void };
 
-const origin = 'https://kinhai-collab.github.io';
-const audience = '701098268942-l2sf5ldelqt3b4q1jro8cppv18bcvdlq.apps.googleusercontent.com';
 const jwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 const microsoftAudience = 'f3b49437-bb05-4ea3-a4cb-9925ea767320';
 const microsoftTenant = '9188040d-6c67-4c5b-b112-36a304b66dad';
 const microsoftIssuer = 'https://login.microsoftonline.com/' + microsoftTenant + '/v2.0';
 const microsoftKeys = createRemoteJWKSet(new URL('https://login.microsoftonline.com/consumers/discovery/v2.0/keys'));
 const headers = {
-  'Access-Control-Allow-Origin': origin,
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, Authorization-Provider',
   'Cache-Control': 'no-store',
@@ -46,13 +44,7 @@ const displayName = (value: unknown, fallback: string) =>
   typeof value === 'string' && value.trim() ? value.trim().slice(0, 100) : fallback;
 
 async function verifyGoogle(token: string) {
-  const { payload } = await jwtVerify(token, jwks, {
-    audience, issuer: ['accounts.google.com', 'https://accounts.google.com'], algorithms: ['RS256'],
-    requiredClaims: ['sub', 'exp', 'iat'],
-  });
-  if (!payload.sub || !/^\d{1,255}$/.test(payload.sub) || payload.email_verified !== true ||
-      (payload.azp && payload.azp !== audience)) throw Error('Invalid identity');
-  return payload;
+  return verifyGoogleIdentity(token, (credential, options) => jwtVerify(credential, jwks, options));
 }
 
 const sessions = 'meal_remembered_sessions';
@@ -60,6 +52,47 @@ const sessionHash = async (token: string) => {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 };
+
+async function createRememberedSession(actor: string, name: string, microsoft: boolean, persistent: unknown) {
+  const token = 'nocturne_' + (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
+  const { error } = await db.from(sessions).insert({
+    token_hash: await sessionHash(token), account: actor, display_name: name, microsoft,
+    expires_at: new Date(Date.now() + (persistent === false ? 1 : 30) * 86400000).toISOString(),
+  });
+  if (error) throw Error('Could not save your sign-in on this browser.');
+  await db.from(sessions).delete().lt('expires_at', new Date().toISOString());
+  return token;
+}
+
+async function nativeSignIn(input: unknown) {
+  try {
+    const identity = await exchangeNativeSignIn(input, {
+      googleIosClientId: Deno.env.get('GOOGLE_IOS_CLIENT_ID'), fetch,
+      verifyGoogle: (token, options) => jwtVerify(token, jwks, options),
+      verifyMicrosoft: (token, options) => jwtVerify(token, microsoftKeys, options),
+    });
+    const microsoft = identity.provider === 'microsoft';
+    const actor = identity.sub;
+    const name = displayName(identity.name, microsoft ? 'Microsoft guest' : 'Google guest');
+    const canonical = await canonicalAccount(db, actor, microsoft);
+    if (identity.email) await saveCalendarEmail(db, canonical, identity.email);
+    if (identity.googleSub) {
+      const {data, error} = await db.rpc('meal_microsoft_action', {
+        ms_sub: actor, actor_name: name, operation: 'link', payload: {}, verified_google_sub: identity.googleSub,
+      });
+      if (error) {
+        console.error('Planner database operation failed', 'native-link', error.code);
+        return reply({error: 'The meal planner could not save or load this request. Please retry.'}, 503);
+      }
+      if (data?.error) return reply(data, 409);
+    }
+    const token = await createRememberedSession(actor, name, microsoft, identity.persistent);
+    return reply({token, provider: identity.provider});
+  } catch (error) {
+    return error instanceof NativeAuthError ? reply({error: error.message}, error.status)
+      : reply({error: "Sign-in didn't finish. Try again."}, 401);
+  }
+}
 
 async function dinnerPhoto(plan: any) {
   const placeId = selectedPlaceId(plan.details);
@@ -72,8 +105,8 @@ async function dinnerPhoto(plan: any) {
   catch { return reply({error:'View restaurant photos on Google Maps.'},502); }
 }
 
-Deno.serve(async req => {
-  if (req.headers.get('origin') !== origin) return reply({ error: 'Origin not allowed.' }, 403);
+async function handleRequest(req: Request): Promise<Response> {
+  if (!isAllowedOrigin(req.headers.get('origin'))) return reply({ error: 'Origin not allowed.' }, 403);
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers });
   if (req.method !== 'POST') return reply({ error: 'Method not allowed.' }, 405);
   let input;
@@ -98,6 +131,10 @@ Deno.serve(async req => {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return reply({error:'Invalid planner request.'},400);
     if (bytes > 24000 && input.action !== 'lists-import') return reply({ error: 'Request is too large.' }, 413);
   } catch { return reply({ error: 'Could not read the planner request.' }, 400); }
+  if (input.action === 'native-signin') {
+    if (req.headers.get('origin') !== NATIVE_ORIGIN) return reply({error: 'Origin not allowed.'}, 403);
+    return nativeSignIn(input);
+  }
   // An unguessable invitation link reveals only the dinner summary, never membership or responses.
   if (input.action === 'preview' || input.action === 'preview-photo') {
     if (typeof input.invite !== 'string' || !uuid.test(input.invite)) return reply({ error: 'This invitation is unavailable.' }, 404);
@@ -379,14 +416,12 @@ Deno.serve(async req => {
       }
     }
     if (action === 'remember' && !remembered) {
-      const token = 'nocturne_' + (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
-      const { error } = await db.from(sessions).insert({
-        token_hash: await sessionHash(token), account: actor, display_name: name, microsoft,
-        expires_at: new Date(Date.now() + (persistent === false ? 1 : 30) * 86400000).toISOString(),
-      });
-      if (error) return reply({ error: 'Could not save your sign-in on this browser.' }, 503);
-      await db.from(sessions).delete().lt('expires_at', new Date().toISOString());
-      return reply({ token });
+      try {
+        const token = await createRememberedSession(actor, name, microsoft, persistent);
+        return reply({ token });
+      } catch {
+        return reply({ error: 'Could not save your sign-in on this browser.' }, 503);
+      }
     }
     let payload;
     let linkedGoogle = null;
@@ -464,4 +499,8 @@ Deno.serve(async req => {
   } catch {
     return reply({ error: 'Could not read the planner request.' }, 400);
   }
-});
+}
+
+// No request-scoped origin is stored in shared state: concurrent web/native
+// requests each receive their own CORS header, including early returns/OPTIONS.
+Deno.serve(async req => reflectOrigin(await handleRequest(req), req.headers.get('origin')));

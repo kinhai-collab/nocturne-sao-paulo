@@ -122,7 +122,8 @@ test('public preview allowlist excludes schedule fields and request logging stay
   assert.doesNotMatch(preview, /selectedTime|timeZone|duration|times|responses/);
   assert.doesNotMatch(edge, /console\.log\s*\(/);
   const logs = edge.match(/console\.[\w]+\([^;]+/g) || [];
-  assert.deepEqual(logs, ["console.error('Planner database operation failed', action, error.code)"]);
+  assert.deepEqual(logs, ["console.error('Planner database operation failed', 'native-link', error.code)",
+    "console.error('Planner database operation failed', action, error.code)"]);
   const landing = section(mobile, 'function invitationLanding(', '\nasync function loadInvitation(');
   assert.doesNotMatch(landing, /selectedTime|timeZone|duration|host can see/);
 });

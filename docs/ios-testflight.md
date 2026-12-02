@@ -1,21 +1,24 @@
 # Enkai iOS / TestFlight readiness — November 2026
 
-## Current state: iOS foundation only (not yet a TestFlight build)
+## Current state: native sign-in slice implemented (not deployed or released)
 
-This branch adds a reproducible Capacitor 8 iOS container around Enkai's existing
-HTML/CSS/JavaScript frontend. It leaves GitHub Pages, Supabase, Google Places,
+This branch extends the reproducible Capacitor 8 iOS container around Enkai's existing
+HTML/CSS/JavaScript frontend. It leaves deployed GitHub Pages, Supabase, Google Places,
 calendar APIs, billing, and the production OAuth registrations unchanged.
 
-The iOS shell is deliberately **sign-in gated**: the current website uses Google
-Identity Services (browser JS) and MSAL Browser redirects, neither of which
-should be used as-is inside an arbitrary iOS WKWebView. Native sign-in requires
-additional provider/client setup. Until then, the shell offers an explicit handoff
-to the current working web version using an Apple system browser view. This
-does not magically sign in the native app. Invitation links also use that safe
-browser handoff until native identity and backend-origin support are completed.
+The iOS shell now uses a local Capacitor plugin to present Apple's system
+sign-in sheet (ASWebAuthenticationSession) for Google and Microsoft authorization
+code + PKCE. The native app sends the code to Enkai's backend and receives an
+Enkai session; provider tokens stay on the backend. The website keeps its
+existing browser sign-in. Native sign-in needs provider registrations and a
+later approved backend deployment before it works on an iPhone. See
+[iPhone sign-in setup](ios-native-signin-setup.md).
+
+Invitation links still open the website through the existing browser handoff.
+Native invite and calendar return handling belong to the next slice (LK).
 
 - Web: https://kinhai-collab.github.io/nocturne-sao-paulo/planner.html
-- Backend: existing Supabase Edge Functions, unchanged
+- Backend: meal-planner native sign-in/origin support implemented locally; not deployed
 - Invitation previews: existing Vercel endpoint, unchanged
 - Provisional bundle ID: com.kinhai.enkai.beta (confirm before App Store record)
 - Native webDir: www/ (generated; excluded from Git)
@@ -41,56 +44,54 @@ a signed distributable IPA or upload anything to App Store Connect.
 
 ## Mandatory blockers before a useful family TestFlight
 
-### Native Google authentication
+### SI/BE: implemented; setup and device verification remain
 
-- Register a Google OAuth *iOS* client for the final bundle ID.
-- Implement approved native Google Sign-In or ASWebAuthenticationSession
-  with OIDC authorization-code PKCE. Do not use browser GSI in WKWebView.
-- Review the current backend's single Google web-client token audience and
-  its azp validation. Explicitly allow only verified native-client/server-client
-  combinations, preserving signature, issuer, expiry, and verified email checks.
-- Create a secure native login-session handoff. Never put OAuth tokens in
-  Universal Links, app URLs, logs, client config, or browser-visible links.
+- Built: common sign-in panel, Google/Microsoft system-sheet PKCE, native code
+  exchange, Enkai session persistence/restoration/sign-out, account linking,
+  friendly errors, exact website/native CORS allowlist and separate audiences.
+- Register the Google iOS client and Microsoft iOS/macOS platform, fill the
+  public Google ID in native/ios-config.js, and set GOOGLE_IOS_CLIENT_ID with
+  the later approved meal-planner deployment. Follow the
+  [click-by-click setup guide](ios-native-signin-setup.md).
+- Compile the Swift plugin on a Mac and verify both providers, linking,
+  cancellation, session restoration and sign-out on Kin's real iPhone.
+- No deployment, provider configuration, database migration or release is
+  included in this slice.
 
-### Native Microsoft authentication
+### LK: invitation links and calendar return (next slice)
 
-- Current MSAL Browser redirect targets the hosted web planner.
-- Configure Microsoft native-client redirect registration and an approved
-  system-browser or native MSAL PKCE flow.
-- Preserve backend audience/tenant verification and explicit account linking.
-
-### Native origin and API access
-
-- The current Supabase Edge Function intentionally allows only the GitHub
-  Pages Origin. The bundled app uses a different origin (typically
-  capacitor://localhost), so authenticated API calls are blocked today.
-- Add an exact allowlist after the identity design is finalized; reflect only
-  allowed Origin values and preserve Vary: Origin, strict authentication,
-  authorization, rate limiting and HTTPS. Do not change production CORS now.
-
-### Invitation and calendar return paths
-
-- Native shell currently parses only opaque invitation codes from known
-  domains/custom scheme and hands them to the working browser site.
-- Native Universal Links require a confirmed Apple Team ID, an associated
-  domain entitlement, and an apple-app-site-association file at a valid
-  hostname-level path. A GitHub Pages project path alone may not suffice.
+- Keep the current website invitation behavior. The native shell currently
+  accepts only known invitation destinations and hands them to the browser.
+- Implement the approved enkai:// invitation flow plus website fallback,
+  including cold start and sign-in before opening a dinner. Universal Links
+  are deferred; they need suitable hostname-level hosting and Apple setup.
+- Make an app-started calendar connection return to the app using bound state.
+  Website-started connections must still return to the website. Never pass
+  calendar credentials in links.
 - Test WhatsApp, Messages, email, install/no-install and cold-start cases.
-- The calendar OAuth callback currently finishes in the web application.
-  Plan and test a state-bound native return; never pass calendar refresh
-  tokens through invitation links or app URL fragments.
 
-### Apple release requirements
+### AP: app presentation and Apple requirements
 
-- Apple Developer Program, Team ID, App Store Connect access and app record.
-- Permanent bundle ID, iOS Distribution signing certificates and profiles.
-- Audit licensing and distribution rights for bundled restaurant photography, as the existing repository README does not verify all image reuse permissions.
-- Branded icon, app privacy details, SDK privacy manifests, user support and
-  data-deletion documentation, and beta-review contact information.
-- Review App Store guidelines 4.2 (more than a repackaged web page) and 4.8
-  (privacy-preserving equivalent login where applicable).
-- Create external TestFlight group and submit the first external build for
-  beta review if required.
+- Verify iPhone notch, home bar, keyboard, accessibility and offline errors.
+- Add Enkai's icon and launch screen; confirm app name ?Enkai Beta?.
+- Review app privacy details and the privacy manifest: free/busy only, no
+  tracking or analytics. Audit bundled restaurant-photo distribution rights.
+- Decide Sign in with Apple before family testing; add it if Apple requires it.
+
+### DA: delete my account (separate approved scope)
+
+- Add confirmed account deletion to app and website settings and document it
+  in Privacy. Apply the approved data-removal and hosted-dinner rules without
+  exposing other people's availability, answers, attendance or counts.
+- Resolve the remaining guest-answer and deleted-host interaction decisions.
+
+### RL: Apple setup and TestFlight release
+
+- Create Enkai's own App Store Connect record and signing profile for
+  com.kinhai.enkai.beta under the approved Apple team. Keep Mira's app separate.
+- Configure the separate Enkai Codemagic job and TestFlight tester group.
+- Prepare beta-review/support details. Build and upload only after Kin approves.
+- Kin tests first; friends/family follow the approved release sequence.
 
 ## Real-iPhone TestFlight acceptance test
 
@@ -98,7 +99,7 @@ a signed distributable IPA or upload anything to App Store Connect.
 2. Native Microsoft login works or scope is explicitly documented and tested.
 3. Native backend-origin requests are authorized without weakening CORS.
 4. Two iPhones can create, join and vote on the same meal safely.
-5. Twelve-person attendee counts and agreed time remain intact.
+5. Planning and agreed times work without revealing anyone else’s availability, attendance, answers or counts.
 6. Group restaurant discovery uses live Google Places; suggestions do not
    falsely claim availability or reservations.
 7. Calendar connection/RSVP, time-zone, rescheduling and cancellation work.
@@ -108,6 +109,7 @@ a signed distributable IPA or upload anything to App Store Connect.
 
 ## Explicitly not yet verified
 
-Developer account availability, signing, real iOS device behavior, native Google
-or Microsoft login, backend origin changes, Universal Links, native calendar
-callbacks, App Store Connect submission, or any signed TestFlight build.
+Developer account availability, signing, Swift compilation, real iOS device
+behavior, live Google/Microsoft registration and sign-in, deployed backend
+origin changes, native invite/calendar returns, App Store Connect submission,
+or any signed TestFlight build. Local offline checks do not establish these.

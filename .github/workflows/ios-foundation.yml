@@ -6,6 +6,8 @@ on:
       - 'package.json'
       - 'capacitor.config.json'
       - 'native/**'
+      - 'native/enkai-auth-plugin/**'
+      - 'tests/native-signin.test.cjs'
       - 'scripts/build-ios.mjs'
       - 'scripts/configure-ios.mjs'
       - 'planner.js'
@@ -31,11 +33,16 @@ jobs:
           node --check scripts/configure-ios.mjs
           node --check native/ios-invites.js
           node --check native/ios-shell.js
+          node --check native/ios-config.js
+          node --check native/ios-auth.js
+          node --check tests/native-signin.test.cjs
           node --check planner.js
       - name: Prepare standalone iOS bundle
         run: npm run ios:assets
       - name: Run native safety and packaging tests
-        run: npm run ios:check
+        run: |
+          npm run ios:check
+          node --test tests/native-signin.test.cjs
       - name: Resolve pinned Capacitor dependencies
         run: npm install --no-audit --no-fund --ignore-scripts
       - name: Validate Capacitor CLI configuration

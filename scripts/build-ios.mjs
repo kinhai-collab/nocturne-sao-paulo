@@ -35,15 +35,21 @@ if(!html.includes('<head>')||!html.includes('<script src="planner.js?'))
 const anchor=/<script src="planner\.js\?[^"]+" defer><\/script>/;
 if(!anchor.test(html))throw Error('Cannot find main planner script');
 html=html.replace(anchor,'<script src="ios-invites.js" defer></script>\n' +
+  '<script src="ios-config.js" defer></script>\n' +
+  '<script src="ios-auth.js" defer></script>\n' +
   '<script src="ios-shell.js" defer></script>\n$&');
 html=html.replace('<title>Enkai · Meal planner</title>',
   '<title>Enkai Beta · Meal planner</title>');
 await writeFile(join(out,'index.html'),html);
+// Internal Home/guide links use planner.html too; both native entrypoints must
+// bootstrap system authentication before planner.js can choose a provider.
+await writeFile(join(out,'planner.html'),html);
 await copyFile(join(root,'native','ios-invites.js'),join(out,'ios-invites.js'));
-await copyFile(join(root,'native','ios-shell.js'),join(out,'ios-shell.js'));
+for (const name of ['ios-config.js', 'ios-auth.js', 'ios-shell.js'])
+  await copyFile(join(root,'native',name),join(out,name));
 const result=await readFile(join(out,'index.html'),'utf8');
 if(!result.includes('<script src="ios-shell.js" defer></script>') ||
   result.indexOf('ios-shell.js')>result.indexOf('planner.js'))
   throw Error('Native auth guard must load before main planner');
 console.log('Enkai iOS public bundle prepared: '+copied+' top-level files, plus '+directories.join(', '));
-console.log('Native sign-in intentionally held until approved native OAuth is integrated.');
+console.log('Native system sign-in packaged; provider registration and backend deployment are separate.');

@@ -1,0 +1,7 @@
+{
+  "name": "@enkai/auth-plugin",
+  "version": "0.1.0",
+  "description": "Local Enkai system authentication sheet",
+  "files": ["Package.swift", "ios/Sources"],
+  "capacitor": {"ios": {"src": "ios"}}
+}

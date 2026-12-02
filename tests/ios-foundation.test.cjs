@@ -47,37 +47,47 @@ test('iOS static bundle has an index and never includes server files or credenti
   const out=path.join(root,'www');
   const html=fs.readFileSync(path.join(out,'index.html'),'utf8');
   assert.match(html,/<head>/);
-  assert.ok(html.indexOf('ios-invites.js')<html.indexOf('ios-shell.js'));
+  assert.ok(html.indexOf('ios-invites.js')<html.indexOf('ios-config.js'));
+  assert.ok(html.indexOf('ios-config.js')<html.indexOf('ios-auth.js'));
+  assert.ok(html.indexOf('ios-auth.js')<html.indexOf('ios-shell.js'));
   assert.ok(html.indexOf('ios-shell.js')<html.indexOf('planner.js'));
   for(const file of [
     'index.html','planner.html','planner.js','planner-calendar.js','native-no','ios-shell.js',
-    'ios-invites.js','config.js','group-finder.js','group-shortlist.js','privacy.html',
+    'ios-invites.js','ios-config.js','ios-auth.js','config.js','group-finder.js','group-shortlist.js','privacy.html',
   ]) {
     if(file==='native-no')continue;
     assert.ok(fs.existsSync(path.join(out,file)),file+' must be packaged');
   }
-  for(const prohibited of ['.github','.git','supabase','preview-service','node_modules','tests','Code.gs','Forge.gs','package.json','capacitor.config.json'])
+  for(const prohibited of ['.github','.git','supabase','preview-service','node_modules','tests','Code.gs','Forge.gs','package.json','capacitor.config.json','native','native/enkai-auth-plugin'])
     assert.equal(fs.existsSync(path.join(out,prohibited)),false,'server or tooling file leaked: '+prohibited);
   assert.match(html,/<title>Enkai Beta/);
+  assert.equal(fs.readFileSync(path.join(out,'planner.html'),'utf8'),html,
+    'internal planner navigation must keep the native provider guards');
 });
 
-test('native sign-in gate exists while web sign-in remains unchanged',()=>{
+test('native sign-in uses the common panel and guards all browser-only providers',()=>{
   const source=fs.readFileSync(path.join(root,'planner.js'),'utf8');
-  const native=fs.readFileSync(path.join(root,'native','ios-shell.js'),'utf8');
-  assert.match(source,/function chooseSignIn\(\) \{\s+if \(window\.EnkaiNativeApp\?\.showSignIn\)/);
-  assert.match(source,/async function startMicrosoft\(linking\) \{\s+\/\/ iOS WKWebView/);
-  assert.match(source,/async function startSignIn\(linking = false, remember = rememberSelected\(\), inline = false\) \{\s+if \(window\.EnkaiNativeApp\?\.showSignIn\)/);
-  assert.doesNotMatch(native,/access_token=|id_token=|Bearer\s+[A-Za-z0-9]{8}/i);
-  assert.match(native,/browser\.open\(\{url:url\.href\}\)/);
-  assert.match(native,/Native sign-in is being prepared for TestFlight/);
+  assert.match(source,/async function getMicrosoftClient\(\) \{\s+if \(window\.EnkaiNativeApp\?\.native\) return;/);
+  assert.match(source,/async function resumeMicrosoft\(\) \{\s+if \(window\.EnkaiNativeApp\?\.native\) return;/);
+  assert.match(source,/async function startMicrosoft\(linking\) \{\s+if \(window\.EnkaiNativeApp\?\.native\)/);
+  assert.match(source,/async function startSignIn\([^\n]+\) \{\s+if \(window\.EnkaiNativeApp\?\.native\)/);
+  assert.match(source,/if \(!window\.EnkaiNativeApp\?\.native && !window\.google\?\.accounts\?\.id\)/);
+  assert.match(source,/if \(!window\.EnkaiNativeApp\?\.native\) startSignIn\(false, false, true\)/);
+  for(const file of ['ios-shell.js','ios-auth.js','ios-config.js','ios-invites.js']) {
+    const native=fs.readFileSync(path.join(root,'native',file),'utf8');
+    assert.doesNotMatch(native,/access_token=|id_token=|Bearer/i);
+    assert.doesNotMatch(native,/Native sign-in is being prepared for TestFlight|Open Enkai web version/);
+    new vm.Script(native,{filename:file});
+  }
   new vm.Script(source,{filename:'planner.js'});
-  new vm.Script(native,{filename:'ios-shell.js'});
 });
 
 test('web execution of native bootstrap makes no authentication changes',()=>{
-  const native=fs.readFileSync(path.join(root,'native','ios-shell.js'),'utf8');
   const window={};
-  vm.runInNewContext(native,{window},{filename:'ios-shell.js'});
+  for (const name of ['ios-config.js','ios-auth.js','ios-shell.js']) {
+    const native=fs.readFileSync(path.join(root,'native',name),'utf8');
+    vm.runInNewContext(native,{window},{filename:name});
+  }
   assert.equal(window.EnkaiNativeApp,undefined);
 });
 
@@ -87,4 +97,18 @@ test('Capacitor configuration is local and never routes entire app over unapprov
   assert.match(cfg.appId,/^com\.[a-z0-9.]+$/);
   assert.equal(cfg.server?.url,undefined);
   assert.equal(cfg.server?.cleartext,undefined);
+  assert.equal(cfg.loggingBehavior,'none','bridge results must not log authentication callbacks');
+});
+
+test('local SPM plugin is discoverable and custom URL registration remains invite-only',()=>{
+  const pkg=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
+  assert.equal(pkg.dependencies['@enkai/auth-plugin'],'file:native/enkai-auth-plugin');
+  const plugin=JSON.parse(fs.readFileSync(path.join(root,'native/enkai-auth-plugin/package.json'),'utf8'));
+  assert.equal(plugin.capacitor.ios.src,'ios');
+  const swift=fs.readFileSync(path.join(root,'native/enkai-auth-plugin/ios/Sources/EnkaiAuthPlugin/EnkaiAuthPlugin.swift'),'utf8');
+  assert.match(swift,/CAPBridgedPlugin/); assert.match(swift,/jsName = "EnkaiAuth"/);
+  assert.match(swift,/ASWebAuthenticationSession/); assert.match(swift,/prefersEphemeralWebBrowserSession = false/);
+  assert.doesNotMatch(swift,/print\(|NSLog\(|os_log\(/);
+  const configure=fs.readFileSync(path.join(root,'scripts/configure-ios.mjs'),'utf8');
+  assert.doesNotMatch(configure,/msauth|googleusercontent/);
 });

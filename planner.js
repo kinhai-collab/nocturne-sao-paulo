@@ -40,13 +40,38 @@ function forgetSession() {
   try { localStorage.removeItem(rememberedSessionKey); } catch {}
   try { sessionStorage.removeItem(tabSessionKey); } catch {}
 }
+function storeSession(token, persistent) {
+  const saved = JSON.stringify({ token, provider, persistent });
+  forgetSession();
+  (persistent ? localStorage : sessionStorage).setItem(persistent ? rememberedSessionKey : tabSessionKey, saved);
+  credential = token;
+}
+async function nativeSignIn(selectedProvider, persistent, linking = false) {
+  if (signingIn) return;
+  signingIn = true;
+  try {
+    const result = await window.EnkaiNativeApp.signIn(selectedProvider, {persistent, linking});
+    clearSocialData();
+    provider = result.provider;
+    storeSession(result.token, persistent);
+    if (linking) {
+      clearAccountPlaceLists();
+      render();
+      await refresh();
+      await loadAccountPlaceLists();
+      loadSocialInvitations();
+      startNotifications();
+      if (panel.open) panel.close();
+      message('Accounts linked. Both sign-in methods now open the same planner.');
+    } else await finishSignIn();
+  } catch (error) {
+    if (error.code !== 'cancelled') message(error.message);
+  } finally { signingIn = false; }
+}
 async function rememberSession(persistent = true) {
   try {
     const { token } = await api('remember', { persistent });
-    const saved = JSON.stringify({ token, provider, persistent });
-    forgetSession();
-    (persistent ? localStorage : sessionStorage).setItem(persistent ? rememberedSessionKey : tabSessionKey, saved);
-    credential = token;
+    storeSession(token, persistent);
   } catch {
     // Still survive a reload for the remaining lifetime of the provider token.
     try { sessionStorage.setItem(tabSessionKey, JSON.stringify({ token: credential, provider, persistent: false })); } catch {}
@@ -83,8 +108,10 @@ async function signOut() {
   calendarAccount=null;calendarStatusAt=0;calendarChecks.clear();
   agentChecks.clear();if(typeof agentConversations!=='undefined')agentConversations.clear();hostChoices.clear();
   view = 'dashboard';
-  window.google?.accounts?.id?.disableAutoSelect();
-  microsoftClient?.clearCache().catch(()=>{});
+  if (!window.EnkaiNativeApp?.native) {
+    window.google?.accounts?.id?.disableAutoSelect();
+    microsoftClient?.clearCache().catch(()=>{});
+  }
   render();
   if (revokeError) message('Signed out on this browser. ' + revokeError);
 }
@@ -199,6 +226,7 @@ async function finishSignIn() {
 }
 
 async function getMicrosoftClient() {
+  if (window.EnkaiNativeApp?.native) return;
   if (!microsoftClient) {
     const { PublicClientApplication } = await import('https://cdn.jsdelivr.net/npm/@azure/msal-browser@4.30.0/+esm');
     const client = new PublicClientApplication({
@@ -216,12 +244,8 @@ async function getMicrosoftClient() {
   return microsoftClient;
 }
 async function startMicrosoft(linking) {
-  // iOS WKWebView must not present third-party OAuth. Native provider SDK work
-  // is tracked separately; route testers to the existing web experience.
-  if (window.EnkaiNativeApp?.showSignIn) {
-    window.EnkaiNativeApp.showSignIn();
-    return;
-  }
+  if (window.EnkaiNativeApp?.native)
+    return nativeSignIn('microsoft', linking ? savedSession()?.persistent === true : rememberSelected(), linking);
   try {
     persistOpenDraft();
     sessionStorage.setItem(microsoftFlowKey, JSON.stringify({ invite, meal: pendingMealId, linking, guideBooking, theme: document.body.dataset.plannerTheme, remember: linking ? savedSession()?.persistent === true : rememberSelected() }));
@@ -233,6 +257,7 @@ async function startMicrosoft(linking) {
   }
 }
 async function resumeMicrosoft() {
+  if (window.EnkaiNativeApp?.native) return;
   const pending = sessionStorage.getItem(microsoftFlowKey);
   if (!pending) return;
   sessionStorage.removeItem(microsoftFlowKey);
@@ -258,34 +283,28 @@ async function resumeMicrosoft() {
 }
 
 function chooseSignIn() {
-  if (window.EnkaiNativeApp?.showSignIn) {
-    window.EnkaiNativeApp.showSignIn();
-    return;
-  }
   show(invite ? 'Join this dinner' : 'Sign in to Enkai', `<div class="stack">
     <p><strong>New to Enkai? No separate sign-up needed.</strong></p>
     <p class="muted">Continue with Google or Outlook to keep your invitations and dinner plans together.</p>
     ${invite ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
-    <div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>
+    ${window.EnkaiNativeApp?.native ? '<button type="button" data-action="signin">Continue with Google</button>' : '<div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>'}
     <button type="button" data-action="microsoft">Continue with Outlook / Microsoft</button><small>Use a personal Outlook, Hotmail or Microsoft account.</small>
     <label class="option"><input type="checkbox" data-remember-me><span>Keep me signed in for 30 days</span></label>
     <small>Otherwise, you’ll stay signed in in this tab for up to 24 hours. <a href="privacy.html">Privacy</a></small>
   </div>`);
-  startSignIn(false, false, true);
+  if (!window.EnkaiNativeApp?.native) startSignIn(false, false, true);
 }
 
 async function startSignIn(linking = false, remember = rememberSelected(), inline = false) {
-  if (window.EnkaiNativeApp?.showSignIn) {
-    window.EnkaiNativeApp.showSignIn();
-    return;
-  }
+  if (window.EnkaiNativeApp?.native)
+    return nativeSignIn(linking ? 'microsoft' : 'google', remember, linking);
   if (signingIn) return;
   signingIn = true;
   if (!inline) show(linking ? 'Link your Google account' : 'Sign in with Google',
     `<div id="planner-google" class="stack"><p class="muted">Loading Google sign-in…</p></div>
     ${linking ? '' : `<label class="option"><input type="checkbox" data-google-remember ${remember?'checked':''}><span>Remember me on this browser for 30 days</span></label>`}`);
   try {
-    if (!window.google?.accounts?.id) await new Promise((resolve, reject) => {
+    if (!window.EnkaiNativeApp?.native && !window.google?.accounts?.id) await new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'https://accounts.google.com/gsi/client';
       const timer = setTimeout(() => reject(Error('Google sign-in did not load. Try opening this link in Chrome or Safari.')), 12000);
@@ -1175,7 +1194,7 @@ document.addEventListener('click', event=>{
     case 'microsoft': startMicrosoft(false); break;
     case 'link-microsoft': startMicrosoft(true); break;
     case 'link-google':
-      if (credential === savedSession()?.token) startMicrosoft(true);
+      if (window.EnkaiNativeApp?.native || credential === savedSession()?.token) startMicrosoft(true);
       else startSignIn(true);
       break;
     case 'signout':
@@ -1385,7 +1404,7 @@ panel.addEventListener('input',event=>{
 
 restoringSignIn=Boolean(savedSession()?.token || sessionStorage.getItem(microsoftFlowKey));
 render();
-const initialSignIn=sessionStorage.getItem(microsoftFlowKey) ? resumeMicrosoft().catch(error=>message(error.message)) : restoreSession().then(() => {
+const initialSignIn=!window.EnkaiNativeApp?.native && sessionStorage.getItem(microsoftFlowKey) ? resumeMicrosoft().catch(error=>message(error.message)) : restoreSession().then(() => {
   if(!credential && invite) loadInvitation();
   else if(openSignIn && !credential) chooseSignIn();
 });
