@@ -131,5 +131,4 @@ must include **Open in the app** for the Messages handoff test.
    in Safari. Even if iOS brings Enkai forward, the app should ignore the
    link. Check that the screen, connection status and messages are unchanged.
 
-Apple branding, privacy, account deletion and release readiness remain
-AP/DA/RL work before family testing.
+For the candidate artwork, account deletion and remaining Mac, iPhone and release checks, see the [TestFlight readiness guide](ios-testflight.md).

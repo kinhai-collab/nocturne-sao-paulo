@@ -256,6 +256,7 @@ export async function enqueueAccount(db:DB,actor:string) {
 export async function syncDinner(db:DB,id:string,deadline=Date.now()+90000) {
   const plan=await checked(db.from('meal_plans').select('*').eq('id',id).maybeSingle());if(!plan)return true;
   const d=plan.details;
+  if(d.hostRemoved===true)return true;
   let record=await checked(db.from('meal_calendar_events').select('*').eq('meal_id',id).maybeSingle());
   if(!d.calendarEnabled&&!record)return true;
   if((!d.selectedTime||!d.restaurant)&&!record?.event_id)return true;

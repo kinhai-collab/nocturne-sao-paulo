@@ -130,6 +130,7 @@ function calendarDinnerMarkup(meal) {
     meal.organizer&&!hostConnected?'Calendar invitations need a connected calendar.':labels[meal.calendarSync?.status]||'Calendar invitations are preparing.';
   if(!meal.calendarEnabled&&!meal.calendarSync?.status)text=meal.organizer?'Turn on invitations under Finalize the plan.':'Your host hasn’t enabled calendar invitations.';
   if(finalPlan(meal)&&!meal.cancelled&&meal.calendarSync?.status!=='cancelled'&&!meal.organizer&&meal.myCalendar?.status)text=mine[meal.myCalendar.status]||text;
+  if(meal.hostRemoved)text='Calendar invitations for this dinner are no longer synced.';
   return '<section class="calendar-dinner stack" data-calendar-dinner><div class="row spread"><strong>Calendar</strong><button type="button" data-action="calendar-refresh">Refresh</button></div><p role="status">'+escape(text)+'</p><small data-calendar-status role="status">'+(connected?'Calendar connected.':'Calendar not connected. You can still respond.')+'</small>'+
     (!meal.cancelled&&!connectedCalendars().length?'<button type="button" data-action="calendar-settings">Connect calendar</button>':'')+
     (meal.selectedTime&&(meal.organizer||responseReceipt===meal.id)?'<div data-calendar-time="'+escape(meal.selectedTime)+'" class="calendar-check" aria-live="polite"></div>':'')+'</section>';

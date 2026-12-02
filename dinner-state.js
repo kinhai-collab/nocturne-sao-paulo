@@ -6,6 +6,7 @@
     'In-person booking only': 'Walk-in only',
   });
   function derive(meal, { now = Date.now(), role = meal.organizer ? 'organizer' : 'guest' } = {}) {
+    if (meal.hostRemoved) role = 'guest';
     // Legacy responses are deliberately ignored, even when present in a cache.
     const hasOtherResponses = meal.hasOtherResponses === true;
     const tallies = { restaurants: !meal.restaurant && !meal.cancelled && Array.isArray(meal.restaurantTallies)

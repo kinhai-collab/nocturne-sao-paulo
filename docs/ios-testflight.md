@@ -21,8 +21,8 @@ returns the guest to the dinner or Settings where they started, in the app or
 on the website. The changes await deployment approval and a real-iPhone test.
 
 - Web: https://kinhai-collab.github.io/nocturne-sao-paulo/planner.html
-- Backend changes are local to `meal-planner`, `calendar-callback` and their shared modules.
-- Invitation previews: existing Vercel endpoint, unchanged
+- Slice 3 adds account deletion to the planner and skips calendar sync for dinners whose host deleted their account.
+- Invitation previews use the existing Vercel endpoint and show the removed-host note.
 - Provisional bundle ID: com.kinhai.enkai.beta (confirm before App Store record)
 - Native webDir: www/ (generated; excluded from Git)
 - Native iOS project: ios/ (generated with Capacitor + Swift Package Manager)
@@ -83,20 +83,56 @@ a signed distributable IPA or upload anything to App Store Connect.
   The [real-iPhone checklist](ios-native-signin-setup.md#test-invitations-and-calendar-return-on-kins-iphone)
   covers installed and browser-only use, app launches, consent and cancellation.
 
-### AP: app presentation and Apple requirements
+### AP1–AP5 · App presentation and privacy
 
-- Verify iPhone notch, home bar, keyboard, accessibility and offline errors.
-- Add Enkai's icon and launch screen; confirm app name ?Enkai Beta?.
-- Review app privacy details and the privacy manifest: free/busy only, no
-  tracking or analytics. Audit bundled restaurant-photo distribution rights.
-- Decide Sign in with Apple before family testing; add it if Apple requires it.
+The native bundle keeps the compact dashboard and applies safe-area padding in portrait and landscape. Editing dialogs follow the visible keyboard area. The packaged pages permit only local scripts. Discover opens the bundled São Paulo guide, and the separate public restaurant poll opens on the website for sign-in and results. Find a time uses the same bundled preference parser as the website. Kin should check the header, dock, dinner actions, notices and Delete confirmation with the keyboard open on a real iPhone.
 
-### DA: delete my account (separate approved scope)
+The Xcode setup installs the candidate icon and launch art, the App target privacy manifest, the display name **Enkai Beta** and the export-compliance setting. The simulator workflow checks the built bundle. Kin’s artwork approval, the first Mac build and a real-device check remain pending. Review the [candidate artwork](../native/ios-art/README.md) and [App Store Connect privacy answers](ios-app-store-privacy.md). Sign in with Apple remains a separate family-testing decision.
 
-- Add confirmed account deletion to app and website settings and document it
-  in Privacy. Apply the approved data-removal and hosted-dinner rules without
-  exposing other people's availability, answers, attendance or counts.
-- Resolve the remaining guest-answer and deleted-host interaction decisions.
+### DA1–DA8 · Delete my account
+
+On the website or iPhone, open **Settings → Account → Delete my account**, type **DELETE** and confirm. This removes the planner account across linked Google and Microsoft identities, revokes its Enkai sessions on every device, and clears its local drafts and place-list copies on the device performing deletion. The migration is local. Apply it before releasing the planner changes.
+
+Kin chose to retain hosted dinners. Their owner becomes a separate random, non-loginable ID for each dinner. The host label becomes **Your host**. Attendees can still open the dinner without a host profile. Enkai disables host management and calendar synchronization for these dinners.
+
+**Three PM defaults Kin may change**
+
+1. Preserve a departing guest’s previous answers under a fresh anonymous ID for each dinner. Keep the answer within the ordinary scheduling retention rules and remove its identity and display name. The response rewrite lives in `meal_delete_account`.
+2. Display **The host has removed the app.** on the dinner detail and invitation landing. The same wording appears in the link preview.
+3. Leave guest voting and RSVPs open on retained dinners under the usual dinner-stage rules. Host tools stay locked, including date/place changes, cancellation, guest management and Find a time.
+
+**Known sign-in limitation.** A Google or Microsoft ID token issued before deletion can still sign in until it expires, typically after about one hour. It starts a fresh, empty planner account. The old sessions stay invalid and the returning person regains no memberships or host controls.
+
+Existing events stay in the organizer’s Google or Microsoft calendar. Enkai discards stored refresh credentials, pending OAuth states and hosted dinner sync jobs. The user can separately withdraw calendar access in their provider account settings.
+
+**Account deletion table effects**
+
+| Tables | Effect |
+| --- | --- |
+| `meal_microsoft_links`, `meal_remembered_sessions` | Remove the link and every saved session belonging to either provider identity. |
+| `meal_calendar_profiles`, `meal_calendar_connections`, `meal_calendar_oauth_states` | Delete stored email addresses and preferences, encrypted credentials and pending authorization states for both identities. |
+| `meal_calendar_events`, `meal_calendar_replies`, `meal_calendar_jobs` | Remove organizer event mappings, the person’s reply records, and hosted dinner sync state and jobs. Other hosts’ dinner-wide jobs continue for their guests. |
+| `meal_plans` | Give each hosted dinner a random owner ID, set `hostRemoved`, replace the host name with **Your host**, clear the private roster and disable calendar sync. On joined dinners, remove roster entries matching the person’s account IDs, calendar emails or membership name, and legacy responses keyed to the person. Keep a roster name if another member of that dinner shares it. |
+| `meal_plan_members` | Remove memberships under both identities. On each joined dinner with a response, retain one anonymous set of time choices, restaurant choices and RSVP, without a display name. Other guests keep their memberships and responses. |
+| `meal_restaurant_suggestions`, `meal_diet_profiles` | Remove the person’s suggestion records and dietary profile. Existing restaurant options remain on the dinner. |
+| `meal_place_lists`, `meal_place_list_items`, `meal_place_list_imports` | Delete owned lists, their contents and import receipts. |
+| `dinner_connections`, `dinner_connection_events`, `dinner_connection_suggestions`, `dinner_suggestion_optouts` | Erase friendships involving the account, their history and suggestions, and the person’s opt-out. |
+| `saved_groups`, `saved_group_members`, `saved_group_exclusions`, `saved_group_shares` | Delete owned groups and their associated rows, plus the person’s memberships, exclusions and grants in other groups. |
+| `dinner_blocks`, `dinner_invitation_targets`, `dinner_social_limits` | Delete blocks and directed invitation records involving the person and their account quota records. Dinner invitation links stay valid. |
+| `dinner_abuse_reports` | Delete reports filed by or about the account. Free-text evidence can identify the person even after an ID is removed. |
+| `dinner_notifications` | Remove the person’s notifications and scrub identifying host names from other guests’ stored dinner notifications. |
+| `meal_agent_preferences`, `meal_agent_tries`, `meal_agent_results` | Remove the host’s Find a time preferences, private conversation history and computed results. |
+| `dining_ballots` (separate São Paulo poll) | Planner account deletion leaves each ballot, including its voter identity and choices, untouched. Whether to offer deletion for this poll is an open item for Kin. |
+
+Account-independent quota and challenge tables and the separate MDM schema are outside Enkai account deletion. The migration and tests detail the exact data changes. [Account deletion migration](../supabase/migrations/20261202100001_account_deletion.sql) · [SQL acceptance tests](../tests/account-deletion.sql)
+
+**Slice 3 files**
+
+- Native build and art — `package.json`, `.github/workflows/ios-foundation.yml`, `scripts/build-ios.mjs`, `scripts/configure-ios.mjs`, `scripts/make-ios-art.py`, `native/ios-layout.css`, `native/ios-layout.js`, `native/ios-art/{AppIcon-1024.png,Splash-2732.png,README.md}`, `native/ios-privacy/PrivacyInfo.xcprivacy`.
+- Planner, guides and invitations — `app.js`, `guide-navigation.js`, `dinner-state.js`, `planner.js`, `planner.css`, `planner-mobile.js`, `planner-calendar.js`, `planner-social.js`, `preview-service/core.mjs`, `privacy.html`.
+- Backend — `supabase/migrations/20261202100001_account_deletion.sql`, `supabase/functions/meal-planner/index.ts` and `supabase/functions/_shared/calendar.ts`.
+- Documentation — this readiness guide, `docs/ios-native-signin-setup.md` and `docs/ios-app-store-privacy.md`.
+- Tests — `tests/account-deletion.sql`, `tests/account-deletion-ui.test.cjs` and `tests/social.test.ts` cover planner deletion and retained dinners. The iOS packaging and resource checks are in `tests/ios-foundation.test.cjs` and `tests/native-ios-resources.test.cjs`.
 
 ### RL: Apple setup and TestFlight release
 
@@ -112,7 +148,7 @@ a signed distributable IPA or upload anything to App Store Connect.
 2. Native Microsoft login works or scope is explicitly documented and tested.
 3. Native backend-origin requests are authorized without weakening CORS.
 4. Two iPhones can create, join and vote on the same meal safely.
-5. Planning and agreed times work without revealing anyone else’s availability, attendance, answers or counts.
+5. Verify that individual availability stays private, the organizer sees anonymous restaurant totals, and a finalized dinner shows the names of people who chose Going. On a retained dinner, verify the removed-host note and guest voting or RSVP for its stage.
 6. Group restaurant discovery uses live Google Places; suggestions do not
    falsely claim availability or reservations.
 7. Calendar connection/RSVP, time-zone, rescheduling and cancellation work.

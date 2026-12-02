@@ -87,6 +87,9 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       cancelled:false,hasPhoto:false,hostName:'Chloe'}});
     assert.deepEqual(Object.keys(publicPreview.body).sort(),['title','location','restaurant','cancelled','hasPhoto','hostName'].sort());
     assert.doesNotMatch(JSON.stringify(publicPreview.body),/PRIVATE_|987|Smith|guests|attending|times|selectedTime|responses|members|targets|venues|groups/);
+    previewDetails.hostRemoved=true;
+    assert.deepEqual((await call({action:'preview',invite:id2},'')).body,
+      {...publicPreview.body,hostName:'Your host',hostRemoved:true});
     assert.equal(calls.length,0,'Signed-out preview never joins or writes');
     assert.equal((await call({action:'connections-list'},'')).status,401);
     assert.equal(calls.length,0);
@@ -100,6 +103,24 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     lookupPlan=null;
     assert.deepEqual(await call({action:'invitation-member',invite:id2}),{status:200,body:{id:null}});
     assert.equal(calls.length,0,'Membership lookup never calls a mutating RPC');
+    const deletion={action:'delete-account',confirm:'DELETE',actor:'spoof',microsoft:true,session_digest:'spoof'};
+    assert.equal((await call(deletion,'')).status,401);
+    for(const confirm of [undefined,true,'delete',' DELETE']) {
+      assert.equal((await call({...deletion,confirm})).status,400);
+    }
+    assert.equal(calls.length,0,'Auth and explicit confirmation are required before deleting');
+    rpcResult={ok:true,privateField:'not for clients'};
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token))),
+      byte=>byte.toString(16).padStart(2,'0')).join('');
+    for (const [credential,provider,subject,isMicrosoft] of [
+      [token,'microsoft','remembered-google',false], [google,'google','123456789',false],
+      [microsoft,'microsoft','raw-microsoft-sub',true],
+    ] as const) {
+      assert.deepEqual(await call(deletion,credential,provider),{status:200,body:{ok:true}});
+      assert.deepEqual(calls.at(-1),{rpc:'meal_delete_account',body:{actor:subject,microsoft:isMicrosoft,
+        ...(credential===token?{session_digest:digest}:{})}});
+    }
+    rpcResult={ok:true};
     const cases:[string,any,any][]=[
       ['notifications-list',{}, {offset:0}],['notifications-list',{offset:30},{offset:30}],
       ['notifications-count',{recipient:'SPOOF'},{}],['notifications-read',{ids:[id,id2],account:'SPOOF'},{ids:[id,id2]}],
@@ -267,6 +288,9 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     failRPC=true;
     assert.equal((await call({action:'connections-list'})).status,503);
     assert.deepEqual(logs,[]);
+    const failedDeletion=await call(deletion);
+    assert.deepEqual(failedDeletion,{status:503,body:{error:'Could not delete your account. Please try again.'}});
+    assert.deepEqual(logs,[['Account deletion failed','UNAVAILABLE']]);
   } finally {
     await Promise.allSettled(jobs);
     globalThis.fetch=originalFetch;Deno.serve=originalServe;Deno.env.get=originalEnvGet;

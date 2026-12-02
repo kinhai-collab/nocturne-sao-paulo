@@ -4,7 +4,7 @@
   const url = new URL(location.href);
   const theme = url.searchParams.get('theme') === 'after-hours' ? 'after-hours' : 'supper-club';
   const guides = {
-    michelin: { label: 'Michelin', saoPaulo: 'index.html#discover', ontario: 'ontario.html#michelin-starred' },
+    michelin: { label: 'Michelin', saoPaulo: url.protocol === 'capacitor:' ? 'sao-paulo.html#discover' : 'index.html#discover', ontario: 'ontario.html#michelin-starred' },
     good: { label: 'Good Eats', saoPaulo: 'beyond.html#discover', ontario: 'ontario.html#highly-reviewed' },
   };
 
@@ -41,6 +41,8 @@
         for(const a of document.querySelectorAll('#app a[href]')) {
           const target=new URL(a.href,location.href);
           if(target.origin===location.origin && /\/(index|beyond|ontario|planner)\.html$/.test(target.pathname)) {
+            if(url.protocol==='capacitor:' && url.pathname.endsWith('/beyond.html') && target.pathname==='/index.html')
+              target.pathname='/sao-paulo.html';
             target.searchParams.set('theme',theme);
             if(a.href!==target.href)a.href=target.href;
           }

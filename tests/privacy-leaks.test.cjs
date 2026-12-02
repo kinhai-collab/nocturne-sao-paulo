@@ -123,7 +123,8 @@ test('public preview allowlist excludes schedule fields and request logging stay
   assert.doesNotMatch(edge, /console\.log\s*\(/);
   const logs = edge.match(/console\.[\w]+\([^;]+/g) || [];
   assert.deepEqual(logs, ["console.error('Planner database operation failed', 'native-link', error.code)",
-    "console.error('Planner database operation failed', action, error.code)"]);
+    "console.error('Account deletion failed', code)", "console.error('Planner database operation failed', action, error.code)",
+    "console.error('Account deletion failed', 'UNAVAILABLE')"]);
   const landing = section(mobile, 'function invitationLanding(', '\nasync function loadInvitation(');
   assert.doesNotMatch(landing, /selectedTime|timeZone|duration|host can see/);
 });

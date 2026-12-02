@@ -6,17 +6,18 @@ on:
       - 'package.json'
       - 'capacitor.config.json'
       - 'native/**'
-      - 'native/enkai-auth-plugin/**'
       - 'tests/native-*.test.cjs'
       - 'tests/invitation-sharing.test.cjs'
+      - 'tests/account-deletion-ui.test.cjs'
+      - 'supabase/functions/_shared/time-preferences.js'
       - 'scripts/build-ios.mjs'
       - 'scripts/configure-ios.mjs'
-      - 'planner.js'
-      - 'planner.html'
-      - 'planner-mobile.js'
-      - 'planner-calendar.js'
-      - 'invite.js'
-      - 'invitation-sharing.js'
+      - 'scripts/make-ios-art.py'
+      - '*.js'
+      - '*.html'
+      - '*.css'
+      - 'assets/**'
+      - 'invite/**'
       - 'tests/ios-foundation.test.cjs'
       - '.github/workflows/ios-foundation.yml'
   workflow_dispatch:
@@ -41,6 +42,8 @@ jobs:
           node --check native/ios-shell.js
           node --check native/ios-config.js
           node --check native/ios-auth.js
+          node --check native/ios-layout.js
+          node --check tests/native-ios-resources.test.cjs
           node --check tests/native-signin.test.cjs
           node --check tests/native-links.test.cjs
           node --check tests/native-calendar.test.cjs
@@ -55,7 +58,7 @@ jobs:
       - name: Run native safety and packaging tests
         run: |
           npm run ios:check
-          node --test tests/native-signin.test.cjs tests/native-links.test.cjs tests/native-calendar.test.cjs tests/invitation-sharing.test.cjs
+          node --test tests/native-signin.test.cjs tests/native-links.test.cjs tests/native-calendar.test.cjs tests/native-ios-resources.test.cjs tests/invitation-sharing.test.cjs tests/account-deletion-ui.test.cjs
       - name: Resolve pinned Capacitor dependencies
         run: npm install --no-audit --no-fund --ignore-scripts
       - name: Validate Capacitor CLI configuration
@@ -80,7 +83,7 @@ jobs:
         run: npm run ios:assets
       - name: Generate native iOS project (SPM; no signing)
         run: npx cap add ios --packagemanager SPM
-      - name: Install invitation URL scheme
+      - name: Install Enkai app resources and configure its Info.plist
         run: npm run ios:configure
       - name: Sync native project
         run: npx cap sync ios
@@ -88,7 +91,33 @@ jobs:
         run: |
           xcodebuild -project ios/App/App.xcodeproj -scheme App \
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/enkai-derived" \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Verify the built app and its AppIcon catalog
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import plistlib
+          import struct
+          from pathlib import Path
+
+          app = Path(os.environ["RUNNER_TEMP"]) / "enkai-derived/Build/Products/Debug-iphonesimulator/App.app"
+          def plist(path):
+              return plistlib.loads(path.read_bytes())
+
+          assert plist(app / "PrivacyInfo.xcprivacy") == plist(Path("native/ios-privacy/PrivacyInfo.xcprivacy"))
+          info = plist(app / "Info.plist")
+          assert info["ITSAppUsesNonExemptEncryption"] is False
+          assert info["CFBundleDisplayName"] == "Enkai Beta"
+          assert (app / "Assets.car").is_file()
+          catalog = Path("ios/App/App/Assets.xcassets/AppIcon.appiconset")
+          [icon] = json.loads((catalog / "Contents.json").read_text())["images"]
+          assert icon["size"] == "1024x1024"
+          png = (catalog / icon["filename"]).read_bytes()
+          assert struct.unpack(">II", png[16:24]) == (1024, 1024)
+          assert png == Path("native/ios-art/AppIcon-1024.png").read_bytes()
+          PY
       - name: Upload unsigned iOS source project for review
         if: always()
         uses: actions/upload-artifact@v4

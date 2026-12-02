@@ -258,6 +258,7 @@ function groupMembersForm(group) {
   mountSocialPicker(panel.querySelector('[data-social-picker]'),group.members.map(person=>person.id),false,group.members);
 }
 function socialReceiptMarkup(meal) {
+  if(meal.hostRemoved)return '';
   return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+escape(connectionReceipt.host)+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
 function targetsMarkup(meal) {
@@ -285,7 +286,7 @@ function editDinnerTargets() {
   return mountSocialPicker(panel.querySelector('[data-social-picker]'),targets.map(person=>person.id),true,targets);
 }
 function dinnerReportButton(meal, invitation = false) {
-  if(!credential||!meal||meal.organizer===true||(!invitation&&meal.organizer!==false))return '';
+  if(!credential||!meal||meal.hostRemoved||meal.organizer===true||(!invitation&&meal.organizer!==false))return '';
   const reference=invitation?invite:meal.id;
   if(!socialId(reference))return '';
   return socialButton(invitation?'report-invitation':'report-dinner',reference,invitation?'Report this invitation':'Report this dinner');

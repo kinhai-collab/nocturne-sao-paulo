@@ -62,6 +62,8 @@ test('iOS static bundle has an index and never includes server files or credenti
   assert.match(html,/<title>Enkai Beta/);
   assert.equal(fs.readFileSync(path.join(out,'planner.html'),'utf8'),html,
     'internal planner navigation must keep the native provider guards');
+  assert.match(fs.readFileSync(path.join(out,'sao-paulo.html'),'utf8'), /São Paulo Dining Poll/);
+  assert.match(fs.readFileSync(path.join(out,'guide-navigation.js'),'utf8'), /'capacitor:' \? 'sao-paulo.html#discover' : 'index.html#discover'/);
   for (const secondary of ['privacy.html','ontario.html','invite/tuju.html']) {
     const page=fs.readFileSync(path.join(out,secondary),'utf8');
     assert.match(page,/<script src="\/ios-invites\.js" defer><\/script>\s*<script src="\/ios-shell\.js" defer>/);
@@ -92,6 +94,74 @@ test('web execution of native bootstrap makes no authentication changes',()=>{
     vm.runInNewContext(native,{window},{filename:name});
   }
   assert.equal(window.EnkaiNativeApp,undefined);
+});
+
+test('every packaged page loads only local scripts and native dependencies are free of tracker SDKs',()=>{
+  const www=path.join(root,'www');
+  const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(entry=>{
+    const file=path.join(dir,entry.name);
+    return entry.isDirectory()?files(file):[file];
+  });
+  const trackers=/google[-_. ]?analytics|googletagmanager|\bgtag(?:\s*\(|\.js)|GADMobileAds|@segment\/|cdn\.segment\.|segment\.io|analytics-swift|analytics-ios|mixpanel|amplitude|firebase[-_/. ]?analytics|facebook[-_. ]?pixel|connect\.facebook\.net|FBSDKCoreKit|\bfbq\s*\(|hotjar/i;
+  const browserProviders=new Set(['https://accounts.google.com/gsi/client','https://cdn.jsdelivr.net/npm/@azure/msal-browser@4.30.0/+esm']);
+  for(const file of [...files(www),...files(path.join(root,'native')),path.join(root,'package.json'),path.join(root,'capacitor.config.json')]){
+    if(!/\.(html|css|js|json|swift|plist|xcprivacy|m|mm|ts)$/i.test(file))continue;
+    const src=fs.readFileSync(file,'utf8');
+    assert.doesNotMatch(src,trackers,path.relative(root,file));
+    if(file.endsWith('.js')){
+      for(const [,url] of src.matchAll(/(?:\bimport\s*\(\s*|\b(?:script|s)\.src\s*=\s*)['"]((?:https?:)?\/\/[^'"]+)/g)){
+        assert.ok(['planner.js','app.js'].includes(path.basename(file))&&browserProviders.has(url),
+          'Unexpected remote script loader in '+path.relative(root,file));
+      }
+    }
+    if(!file.endsWith('.html')||!/<html\b/i.test(src))continue;
+    const policy=src.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/i);
+    assert.equal(policy?.[1],"script-src 'self'",path.relative(root,file));
+    assert.ok(policy.index<src.search(/<script\b/i),'deny remote scripts before any script runs');
+    for(const tag of src.matchAll(/<script\b[^>]*>/gi)){
+      const href=/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag[0]);
+      const localSite='https://app.invalid';
+      const source=new URL(href?.[1]||href?.[2]||href?.[3], new URL(path.relative(www,file).replaceAll('\\','/'),localSite));
+      assert.equal(source.origin,localSite,path.relative(root,file));
+      assert.ok(fs.existsSync(path.join(www,source.pathname)),path.relative(root,file)+' has a missing script');
+    }
+  }
+  const guide=fs.readFileSync(path.join(www,'app.js'),'utf8');
+  const setup=guide.slice(guide.indexOf('async function setupGoogle()'), guide.indexOf('google.accounts.id.initialize'));
+  assert.match(setup,/if\(location\.protocol==='capacitor:'\)\{[^}]*return;[\s\S]*accounts\.google\.com\/gsi\/client/);
+});
+
+test('the packaged layout accounts for portrait and landscape insets and a resized editing viewport',()=>{
+  const www=path.join(root,'www');
+  const page=fs.readFileSync(path.join(www,'planner.html'),'utf8');
+  assert.match(page,/viewport-fit=cover/);
+  assert.match(page,/<link rel="stylesheet" href="\/ios-layout\.css">/);
+  assert.doesNotMatch(fs.readFileSync(path.join(root,'planner.html'),'utf8'),/ios-layout/);
+  const css=fs.readFileSync(path.join(www,'ios-layout.css'),'utf8');
+  for(const [selector,expected] of [
+    ['header',['top','left','right']],['.dock, .app-dock',['bottom','left','right']],
+    ['dialog, #panel, #panel.restaurant-browser',['top','left','right','bottom']],
+    ['.pinned-action',['bottom']],['.panel-heading',['top']],['.sticky-actions, .search-footer',['bottom']],
+    ['#notice',['bottom','right']],['.toast',['top']],
+  ]){
+    const start=css.indexOf(selector+' {');
+    assert.notEqual(start,-1,selector);
+    const rule=css.slice(start,css.indexOf('}',start));
+    for(const edge of expected)assert.ok(rule.includes('env(safe-area-inset-'+edge+')'),selector+' '+edge);
+  }
+  const listeners={},vars=new Map();
+  let keyboard=false,scrolled=false;
+  const viewport={height:480,offsetTop:20,scale:1,addEventListener:(name,cb)=>listeners[name]=cb};
+  const field={matches:()=>true,closest:()=>true,getBoundingClientRect:()=>({top:650,bottom:700}),
+    scrollIntoView:()=>{scrolled=true;}};
+  const document={activeElement:field,documentElement:{setAttribute:()=>{keyboard=true;},removeAttribute:()=>{keyboard=false;},
+    style:{setProperty:(k,v)=>vars.set(k,v),removeProperty:k=>vars.delete(k)}},addEventListener(){}};
+  vm.runInNewContext(fs.readFileSync(path.join(www,'ios-layout.js'),'utf8'),{document,window:{innerHeight:800,visualViewport:viewport}});
+  listeners.resize();
+  assert.ok(keyboard&&scrolled);
+  assert.equal(vars.get('--enkai-keyboard-inset'),'300px');
+  viewport.height=800; viewport.offsetTop=0; listeners.resize();
+  assert.equal(keyboard,false); assert.equal(vars.size,0);
 });
 
 test('Capacitor configuration is local and never routes entire app over unapproved remote server',()=>{

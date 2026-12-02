@@ -145,14 +145,16 @@ function invitationLanding() {
   if (inviteError) return '<section class="card stack"><h2>Invitation unavailable</h2><p>' + escape(inviteError) +
     '</p><button data-action="retry-invite">Try again</button>' + appLink + '</section>';
   if (!info) return '<section class="card" role="status">Opening your invitation…' + appLink + '</section>';
+  const removedNote = '<p>The host has removed the app.</p>';
   if (info.cancelled) return '<section class="invite-summary card stack"><h2>This dinner was cancelled</h2><p>' +
-    escape(info.title) + '</p><p>' + escape(info.hostName) + ' cancelled this dinner.</p>'+appLink+dinnerReportButton(info,true)+'</section>';
-  return '<section class="invite-summary card stack"><p class="eyebrow">An invitation from ' + escape(info.hostName) +
-    '</p><h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
+    escape(info.title) + '</p>' + (info.hostRemoved ? removedNote : '<p>'+escape(info.hostName)+' cancelled this dinner.</p>')+appLink+dinnerReportButton(info,true)+'</section>';
+  return '<section class="invite-summary card stack">' + (info.hostRemoved ? removedNote : '<p class="eyebrow">An invitation from '+escape(info.hostName)+'</p>') +
+    '<h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
     '</p><p>' + escape(info.location) + '</p><p>' +
-    (credential?'Join to see the dinner details. Your host sees your name; nobody sees your calendar.':'Sign in with Google or Microsoft to join. Your host sees your name; nobody sees your calendar.') +
+    (credential?'Join to see the dinner details.':'Sign in with Google or Microsoft to join.') +
+    (info.hostRemoved?'':' Your host sees your name; nobody sees your calendar.') +
     '</p><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner.</small>'+appLink+dinnerReportButton(info,true)+
-    '<div class="invite-response-action pinned-action"><p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p><button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
+    '<div class="invite-response-action pinned-action">'+(info.hostRemoved?'':'<p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p>')+'<button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
 }
 function betaInviteLink(code) {
   if (!/^[A-Za-z0-9_-]{22}$/.test(code) || window.Capacitor?.isNativePlatform?.()) return '';
@@ -235,12 +237,12 @@ async function openInvitation(code) {
 async function joinInvitation(button) {
   if(!credential||!invite||!invitationPreview||requestInFlight)return;
   requestInFlight=true;button.disabled=true;
-  const code=invite, host=invitationPreview.hostName;
+  const code=invite, {hostName:host, hostRemoved}=invitationPreview;
   let savedId;
   try {
-    const result=await socialRequest('join',{invite:code,connect:1});
+    const result=await socialRequest('join',hostRemoved ? {invite:code} : {invite:code,connect:1});
     savedId=result.id;
-    connectionReceipt=result.connected===true?{id:result.id,host}:null;
+    connectionReceipt=!hostRemoved && result.connected===true?{id:result.id,host}:null;
     socialData.loaded=false;
     invite=null;invitationPreview=null;
     setMealAddress(result.id,true);
@@ -295,7 +297,7 @@ function responseForm(meal) {
       escape(r) + '" ' + (vote.restaurants.includes(r) ? 'checked' : '') + '><span>' + escape(r) + '</span></label><a href="' +
       escape(venueMaps(r,meal)) + '" target="_blank" rel="noopener">Reviews & location ↗</a></div>').join('') + noneChoice('restaurants') +
       (!meal.organizer && !meal.suggested ? '<button type="button" data-action="suggest-restaurant">Suggest one restaurant</button>' : '') + '</fieldset>' : '') +
-    (finalPlan(meal)&&!meal.organizer?'<small>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</small>':'')+
+    (finalPlan(meal)&&!meal.organizer&&!meal.hostRemoved?'<small>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</small>':'')+
     '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
 }
 function receiptView(meal, showEdit = true) {

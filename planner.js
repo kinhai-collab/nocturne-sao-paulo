@@ -11,7 +11,7 @@ const durations = [60, 90, 120, 150, 180, 240];
 const statuses = ['Unbooked', 'Booked', 'Confirmed', 'In-person booking only'];
 const blank = { meals: [], wishes: [], people: [], busy: [] };
 let state;
-try { state = { ...blank, ...JSON.parse(localStorage.getItem(storageKey)) }; }
+try { state = { ...structuredClone(blank), ...JSON.parse(localStorage.getItem(storageKey)) }; }
 catch { state = structuredClone(blank); }
 state.meals = [];
 let view = ['discover','wishlist','settings','polls'].includes(new URLSearchParams(location.search).get('view')) ? new URLSearchParams(location.search).get('view') : 'dashboard';
@@ -87,11 +87,7 @@ async function restoreSession() {
   catch (error) { credential = ''; clearAccountPlaceLists(); render(); message(error.message); }
 }
 async function signOut() {
-  clearSocialData();
-  clearAccountPlaceLists();
-  activeMeal=null;
-  if(panel.open)panel.close();
-  panel.innerHTML='';
+  clearSignedInView();
   render();
   const saved = savedSession();
   const token = saved?.token || credential;
@@ -101,6 +97,17 @@ async function signOut() {
     try { await api('signout'); }
     catch (error) { revokeError = error.message; }
   }
+  finishSignOut();
+  if (revokeError) message('Signed out on this browser. ' + revokeError);
+}
+function clearSignedInView() {
+  clearSocialData();
+  clearAccountPlaceLists();
+  activeMeal=null;
+  if(panel.open)panel.close();
+  panel.innerHTML='';
+}
+function finishSignOut() {
   forgetSession();
   credential = '';
   try { sessionStorage.removeItem(planDraftKey); sessionStorage.removeItem(responseDraftKey); } catch {}
@@ -113,7 +120,6 @@ async function signOut() {
     microsoftClient?.clearCache().catch(()=>{});
   }
   render();
-  if (revokeError) message('Signed out on this browser. ' + revokeError);
 }
 
 const rememberSelected = () => panel.querySelector('[data-remember-me]')?.checked === true;
@@ -160,7 +166,7 @@ async function api(action, payload = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.ok && action === 'list' && !Array.isArray(data)) throw Error('Could not load your meals.');
-  if (response.status === 401 && action !== 'signout' && session === credential) {
+  if (response.status === 401 && !['signout','delete-account'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
     state.meals = [];
@@ -198,21 +204,32 @@ async function refreshOnReturn() {
   finally { autoRefreshing = false; }
 }
 async function finishSignIn() {
+  const session = credential;
+  if (!session) return;
   clearSocialData();
   clearAccountPlaceLists();
   if(panel.open)panel.close();
   panel.innerHTML='';
   render();
   startNotifications();
-  await loadCalendarStatus(true);
-  await refresh();
-  await loadAccountPlaceLists();
+  try {
+    await loadCalendarStatus(true);
+    if (credential !== session) return;
+    await refresh();
+    if (credential !== session) return;
+    await loadAccountPlaceLists();
+  } catch (error) {
+    if (credential !== session) return;
+    throw error;
+  }
+  if (credential !== session) return;
   if(Date.now()-calendarQueueAt>60000){calendarQueueAt=Date.now();api('calendar-refresh').catch(()=>{});}
   if(calendarNotice) {
     const clean=new URL(location.href);clean.searchParams.delete('calendar');history.replaceState(history.state,'',clean);
     message(calendarNoticeMessage(calendarNotice));
   }
   loadSocialInvitations();
+  if (panel.open && panel.querySelector('[data-form=delete-account]')) return;
   if (invite) await openInvitation(invite);
   else if (pendingMealId) mealDetails(state.meals.find(meal => meal.id === pendingMealId));
   else if (guideBooking) {
@@ -287,7 +304,7 @@ function chooseSignIn() {
   show(invite ? 'Join this dinner' : 'Sign in to Enkai', `<div class="stack">
     <p><strong>New to Enkai? No separate sign-up needed.</strong></p>
     <p class="muted">Continue with Google or Outlook to keep your invitations and dinner plans together.</p>
-    ${invite ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
+    ${invite && !invitationPreview?.hostRemoved ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
     ${window.EnkaiNativeApp?.native ? '<button type="button" data-action="signin">Continue with Google</button>' : '<div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>'}
     <button type="button" data-action="microsoft">Continue with Outlook / Microsoft</button><small>Use a personal Outlook, Hotmail or Microsoft account.</small>
     <label class="option"><input type="checkbox" data-remember-me><span>Keep me signed in for 30 days</span></label>
@@ -474,17 +491,82 @@ function wishlist() {
   return privateListsMarkup();
 }
 function settings() {
+  if (!credential) return '';
   const link = provider === 'google'
     ? '<button data-action="link-microsoft">Link Microsoft account</button>'
     : '<button data-action="link-google">Link Google account</button>';
   return `<div class="stack">
-    <section class="card stack"><h2>Account</h2><div class="row">${link}<button data-action="signout">Sign out</button></div></section>
+    <section class="card stack"><h2>Account</h2><div class="row">${link}<button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div></section>
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
     ${dietCardMarkup()}
     <section class="card stack"><h2>Notifications</h2><p>Notifications appear only in Enkai. We don't send email or push.</p></section>
     <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="private-preferences">Planning preferences</button><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
   </div>`;
+}
+function showDeleteAccount() {
+  if (!credential) return;
+  show('Delete my account', `<form class="stack" data-form="delete-account">
+    <p>This permanently deletes your profile, diet and allergy information, place lists, friend connections, private groups you own, notifications and calendar connections. It signs you out on every device and clears planner drafts and saved places on this device.</p>
+    <p>Your past and upcoming hosted dinners stay available. Guests will see “The host has removed the app.” They can still RSVP or vote on open dinners. You will lose access to host controls. Past answers you gave as a guest are kept anonymously.</p>
+    <p>This cannot be undone.</p>
+    <label>Type DELETE to confirm<input name="confirmation" required autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+    <div class="row"><button type="button" data-action="close">Keep my account</button><button type="submit" class="delete-account-confirm" disabled>Delete my account</button></div>
+    </form>`);
+}
+function clearDeletedPlannerData() {
+  // The signed-out planner can rebuild place lists from old wishes and guide hearts.
+  for (const key of [storageKey, privatePlacesKey, planningPreferencesKey, calendarOnboardingKey,
+    'enkai-recent-connections-v1', 'mesa-favorites', 'nocturne-beyond-saved', 'nocturne-ontario-saved']) {
+    try { localStorage.removeItem(key); } catch {}
+  }
+  try { sessionStorage.removeItem(microsoftFlowKey); } catch {}
+  state = structuredClone(blank);
+  activeWish = null;
+  restaurantReturn = null;
+  groupFinderState = null;
+  guideBooking = null;
+  responseReceipt = '';
+  invite = null;
+  invitationPreview = null;
+  inviteError = '';
+  pendingMealId = null;
+  calendarOnboardingSeen = false;
+  calendarOnboardingActive = false;
+  calendarQueueAt = 0;
+  nativeCalendarConnection = null;
+  const home = new URL('planner.html', location.href);
+  home.searchParams.set('theme', document.body.dataset.plannerTheme);
+  history.replaceState(null, '', home);
+}
+async function deleteAccount(form) {
+  if (!credential || form.dataset.deletingAccount || form.elements.confirmation.value !== 'DELETE') return;
+  if (requestInFlight) { message('A change is still saving. Try again in a moment.'); return; }
+  const session = credential;
+  requestInFlight = true;
+  form.dataset.deletingAccount = 'true';
+  const confirm = form.querySelector('[type=submit]');
+  const controls = panel.querySelectorAll('button, input');
+  for (const control of controls) control.disabled = true;
+  confirm.textContent = 'Deleting…';
+  try {
+    const result = await api('delete-account', {confirm:'DELETE'});
+    if (result?.ok !== true) throw Error();
+  } catch {
+    if (credential === session) message('Couldn’t delete your account. Please try again.');
+    return;
+  } finally {
+    delete form.dataset.deletingAccount;
+    requestInFlight = false;
+    for (const control of controls) control.disabled = false;
+    confirm.disabled = form.elements.confirmation.value !== 'DELETE';
+    confirm.textContent = 'Delete my account';
+  }
+  if (credential !== session) return;
+  clearDeletedPlannerData();
+  clearSignedInView();
+  finishSignOut();
+  message('Your Enkai account was deleted.');
 }
 function render() {
   if(typeof paintNotificationBell==='function')paintNotificationBell();
@@ -961,7 +1043,7 @@ function guardDinnerPrimaryAction(dinner) {
 function dinnerFactRow(meal) {
   const host = String(meal.hostName || '').trim().split(/\s+/)[0] || 'Your host';
   const plannedCount = meal.organizer ? new Set(meal.guests || []).size : 0;
-  return `<div class="dinner-fact-row" aria-label="Dinner facts"><span>Hosted by ${escape(host)}</span>
+  return `<div class="dinner-fact-row" aria-label="Dinner facts"><span>${meal.hostRemoved ? 'The host has removed the app.' : 'Hosted by '+escape(host)}</span>
     <span data-dinner-date>${meal.selectedTime ? escape(mealDateTime(meal.selectedTime, meal)) : 'Date to be decided'}</span>
     ${meal.restaurant || meal.location ? '<span>'+escape(meal.restaurant || meal.location)+'</span>' : ''}
     ${plannedCount ? '<span>'+plannedCount+' planned '+(plannedCount === 1 ? 'guest' : 'guests')+'</span>' : ''}</div>`;
@@ -971,6 +1053,7 @@ function mealDetails(meal) {
     show('Dinner unavailable', '<p>We could not find this dinner. Reopen your invitation or refresh your dashboard.</p>');
     return;
   }
+  if (meal.hostRemoved) meal = {...meal, organizer:false};
   activeMeal = meal;
   setMealAddress(meal.id);
   const vote = meal.myVote || { times: [], restaurants: [] };
@@ -1001,7 +1084,7 @@ function mealDetails(meal) {
       ${meal.selectedTime?'<small>'+escape(durationLabel(meal.duration))+'</small>':''}
       ${meal.organizer&&meal.selectedTime&&hostChoices.get(meal.id)===meal.selectedTime?'<small>Host choice</small>':''}
       <small>${escape(destinationLabel(meal))}</small>${localTimeNote(meal)}
-      ${!meal.timeZone?'<p class="muted">Your host needs to confirm the destination time zone for this existing plan.</p>':''}
+      ${!meal.timeZone&&!meal.hostRemoved?'<p class="muted">Your host needs to confirm the destination time zone for this existing plan.</p>':''}
     </section>
     <section id="dinner-where" class="stack" tabindex="-1"><h3>Where</h3>
       <p>${escape(meal.restaurant || 'Restaurant to be decided')}</p><p>${escape(meal.location)}</p>
@@ -1069,8 +1152,12 @@ window.addEventListener('popstate',()=>{
   if(credential&&id) mealDetails(state.meals.find(m=>m.id===id));
   else if(panel.open) panel.close();
 });
-panel.addEventListener('cancel',event=>{ if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
+panel.addEventListener('cancel',event=>{ if(panel.querySelector('[data-deleting-account]')){event.preventDefault();return;} if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
 panel.addEventListener('input',event=>{
+  if (event.target.form?.dataset.form === 'delete-account') {
+    event.target.form.querySelector('[type=submit]').disabled = event.target.value !== 'DELETE';
+    return;
+  }
   if (event.target.matches('[name=location]')) {
     autofillTimeZone(event.target.form);
   }
@@ -1200,6 +1287,7 @@ document.addEventListener('click', event=>{
       break;
     case 'signout':
       signOut(); break;
+    case 'delete-account': showDeleteAccount(); break;
     case 'refresh-meal': {
       persistOpenDraft();
       const id = activeMeal.id;
@@ -1253,6 +1341,7 @@ document.addEventListener('click', event=>{
 
 panel.addEventListener('submit',event=>{
   event.preventDefault();
+  if(event.target.dataset.form==='delete-account') {deleteAccount(event.target);return;}
   if(event.target.dataset.form==='agent-preferences') {saveAgentPreferences(event.target.querySelector('[name=timePreferences]').value);return;}
   if(event.target.dataset.form==='diet-save') {saveOwnDiet(event.target);return;}
   if(event.target.dataset.form?.startsWith('private-')) {try {Promise.resolve(submitPrivateForm(event.target)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
@@ -1292,7 +1381,7 @@ panel.addEventListener('submit',event=>{
       if(!validatePollResponse(form,activeMeal))return;
       persistOpenDraft();
       syncMeal('respond', {id:activeMeal.id, version:activeMeal.version,
-        calendarAccept:Boolean(finalPlan(activeMeal)&&!activeMeal.organizer),
+        calendarAccept:Boolean(finalPlan(activeMeal)&&!activeMeal.organizer&&!activeMeal.hostRemoved),
         ...(!activeMeal.organizer&&finalPlan(activeMeal)?{attendance:value('attendance')}:{}),
         vote:{times:activeMeal.selectedTime?(activeMeal.myVote?.times||[]):data.getAll('times'),
           restaurants:activeMeal.restaurant?(activeMeal.myVote?.restaurants||[]):data.getAll('restaurants')}}, [], event.submitter);

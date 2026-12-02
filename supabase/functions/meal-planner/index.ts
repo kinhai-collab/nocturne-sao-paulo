@@ -145,7 +145,8 @@ async function handleRequest(req: Request): Promise<Response> {
     const d = data.details;
     return reply({ title: d.title, location: d.location, restaurant: d.restaurant,
       cancelled: d.cancelled === true, hasPhoto:Boolean(selectedPlaceId(d)),
-      hostName: typeof d.hostName === 'string' ? d.hostName.trim().split(/\s+/)[0] || 'Your host' : 'Your host' });
+      ...(d.hostRemoved === true ? {hostRemoved: true, hostName: 'Your host'} :
+        {hostName: typeof d.hostName === 'string' ? d.hostName.trim().split(/\s+/)[0] || 'Your host' : 'Your host'}) });
   }
   const credential = req.headers.get('authorization')?.match(/^Bearer ([\w.-]+)$/)?.[1];
   if (!credential || credential.length > 10000) return reply({ error: 'Sign in with Google or Microsoft to continue.' }, 401);
@@ -185,6 +186,20 @@ async function handleRequest(req: Request): Promise<Response> {
   }
 
   try {
+    if (input.action === 'delete-account') {
+      if (input.confirm !== 'DELETE') return reply({error: 'Type DELETE to confirm account deletion.'}, 400);
+      // The RPC resolves both provider identities inside the deletion transaction.
+      // Use only the identity established above, before any profile/email writes.
+      const {data, error} = await db.rpc('meal_delete_account', {
+        actor, microsoft, ...(remembered ? {session_digest: tokenHash} : {}),
+      });
+      if (error || data?.ok !== true) {
+        const code = /^(?:[0-9A-Z]{5}|PGRST\d{3})$/.test(error?.code ?? '') ? error!.code : 'UNAVAILABLE';
+        console.error('Account deletion failed', code);
+        return reply({error: 'Could not delete your account. Please try again.'}, 503);
+      }
+      return reply({ok: true});
+    }
     if (input.action === 'signout') {
       if (!remembered) return reply({ ok: true });
       const { error } = await db.from(sessions).delete().eq('token_hash', tokenHash);
@@ -497,6 +512,10 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     return reply(data, data?.error ? 409 : 200);
   } catch {
+    if (input.action === 'delete-account') {
+      console.error('Account deletion failed', 'UNAVAILABLE');
+      return reply({error: 'Could not delete your account. Please try again.'}, 503);
+    }
     return reply({ error: 'Could not read the planner request.' }, 400);
   }
 }

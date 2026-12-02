@@ -46,7 +46,7 @@ async function submitSupabase(){
 }
 
 function requestData(action='results'){
-  if(config.transport==='supabase')return requestSupabase(action);
+  if(config.transport==='supabase'||location.protocol==='capacitor:')return requestSupabase(action);
   return new Promise((resolve,reject)=>{
     const callback='mesaResults_'+crypto.randomUUID().replaceAll('-',''),script=document.createElement('script');let timer;
     const cleanup=()=>{delete window[callback];script.remove();clearTimeout(timer);};
@@ -62,6 +62,11 @@ function decodeDisplay(token){const part=token.split('.')[1].replaceAll('-','+')
 async function setupGoogle(){
   const status=document.getElementById('identity-status'),container=document.getElementById('google-signin'),retry=document.getElementById('retry-signin');
   retry.hidden=true;container.replaceChildren();
+  if(location.protocol==='capacitor:'){
+    status.textContent='The São Paulo dining poll uses website sign-in.';
+    container.innerHTML=ext('https://kinhai-collab.github.io/nocturne-sao-paulo/index.html','Open the dining poll');
+    return;
+  }
   if(!live||!config.googleClientId){status.textContent='Google sign-in will be available when the organizer connects the poll. Demo votes stay on this device.';const pending=document.createElement('button');pending.disabled=true;pending.textContent='Google sign-in · setup pending';container.append(pending);return;}
   status.textContent='Preparing Google sign-in…';
   try{
@@ -85,5 +90,15 @@ if(location.hash==='#ballot')openBallot();
 document.getElementById('retry-signin').onclick=setupGoogle;
 document.getElementById('signout').onclick=()=>{google.accounts.id.disableAutoSelect();identity=null;credential='';lastSaved=[];if(submitted)selected=new Set(read(draftKey,[]));submitted=false;document.getElementById('google-signin').hidden=false;document.getElementById('signout').hidden=true;renderCards();renderBallot();setupGoogle();};
 setupGoogle();
-document.getElementById('refresh').onclick=()=>loadResults().catch(e=>toast(e.message));renderCards();renderBallot();renderResults();if(live)loadResults().catch(e=>toast(e.message));
+renderCards();
+renderBallot();
+if(location.protocol==='capacitor:'){
+  document.getElementById('results-note').innerHTML=ext('https://kinhai-collab.github.io/nocturne-sao-paulo/index.html#results','View dining poll results on the website');
+  document.getElementById('refresh').hidden=true;
+  document.querySelector('.participation').hidden=true;
+}else{
+  document.getElementById('refresh').onclick=()=>loadResults().catch(e=>toast(e.message));
+  renderResults();
+  if(live)loadResults().catch(e=>toast(e.message));
+}
 })();

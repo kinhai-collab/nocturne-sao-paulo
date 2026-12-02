@@ -1,0 +1,51 @@
+/* Loaded only by the packaged WebView. */
+header {
+  padding-top: max(.6rem, env(safe-area-inset-top));
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+.enkai-guide header { padding-top: max(.6rem, env(safe-area-inset-top)); }
+main {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+.dock, .app-dock {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+  padding-bottom: calc(.5rem + env(safe-area-inset-bottom));
+}
+dialog, #panel, #panel.restaurant-browser {
+  max-height: var(--enkai-visible-height, 100dvh);
+  max-width: 100%;
+  padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right));
+  padding-top: max(1rem, env(safe-area-inset-top));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  scroll-padding-block: calc(4rem + env(safe-area-inset-top)) calc(4rem + env(safe-area-inset-bottom));
+}
+.panel-heading { top: calc(-1rem + env(safe-area-inset-top)); }
+.sticky-actions, .search-footer {
+  bottom: -1rem;
+  padding-bottom: max(.8rem, env(safe-area-inset-bottom));
+}
+.pinned-action {
+  bottom: var(--enkai-keyboard-inset, 0px);
+  padding-bottom: calc(.8rem + env(safe-area-inset-bottom));
+}
+#notice {
+  bottom: calc(5rem + env(safe-area-inset-bottom));
+  right: max(1rem, env(safe-area-inset-right));
+}
+.toast { top: calc(15px + env(safe-area-inset-top)); }
+.floating-ballot { right: max(18px, env(safe-area-inset-right)); }
+
+/* WKWebView versions differ in whether the keyboard also resizes the
+   layout viewport. Pin the editing panel within the measured visual viewport. */
+html[data-panel-keyboard] dialog[open] {
+  position: fixed;
+  top: var(--enkai-visible-top);
+  bottom: auto;
+  margin-block: 0;
+  height: var(--enkai-visible-height);
+}
+dialog :is(input, select, textarea) { scroll-margin-block: 1rem; }
