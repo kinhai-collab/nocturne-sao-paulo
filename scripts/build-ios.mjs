@@ -44,6 +44,16 @@ await writeFile(join(out,'index.html'),html);
 // Internal Home/guide links use planner.html too; both native entrypoints must
 // bootstrap system authentication before planner.js can choose a provider.
 await writeFile(join(out,'planner.html'),html);
+// A warm invite can also arrive while a bundled guide or privacy page is open.
+const inviteScripts='<script src="/ios-invites.js" defer></script>\n<script src="/ios-shell.js" defer></script>';
+for (const dir of [out, join(out,'invite')]) {
+  for (const name of await readdir(dir)) {
+    if (extname(name) !== '.html' || (dir === out && ['index.html','planner.html'].includes(name))) continue;
+    const path=join(dir,name);
+    const page=await readFile(path,'utf8');
+    if (page.includes('</html>')) await writeFile(path,page.replace(/<\/(?:body|html)>/,inviteScripts+'\n$&'));
+  }
+}
 await copyFile(join(root,'native','ios-invites.js'),join(out,'ios-invites.js'));
 for (const name of ['ios-config.js', 'ios-auth.js', 'ios-shell.js'])
   await copyFile(join(root,'native',name),join(out,name));

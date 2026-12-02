@@ -1,12 +1,13 @@
 import {strict as assert} from 'node:assert';
-import {syncDinner,checkConflicts,calendarAction,schedulingBusyCheck,eventsInRange} from '../supabase/functions/_shared/calendar.ts';
+import {exportJWK, generateKeyPair, SignJWT} from 'npm:jose@6.2.12';
+import {syncDinner,checkConflicts,calendarAction,schedulingBusyCheck,eventsInRange,digest,finishConnection} from '../supabase/functions/_shared/calendar.ts';
 import {ServerDelegate} from '../supabase/functions/_shared/scheduling.ts';
 import {scheduleKey} from '../supabase/functions/_shared/calendar-core.ts';
 const b64=(b:Uint8Array)=>btoa(String.fromCharCode(...b)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const encoder=new TextEncoder();
 const testKey=new Uint8Array(32).fill(7);
 // This test module has its own worker; use synthetic config without env permissions.
-const syntheticEnv:Record<string,string>={CALENDAR_ENCRYPTION_KEY:b64(testKey)};
+const syntheticEnv:Record<string,string>={CALENDAR_ENCRYPTION_KEY:b64(testKey),SUPABASE_URL:'https://backend.example.test'};
 for(const p of ['GOOGLE','MICROSOFT']) {syntheticEnv['CALENDAR_'+p+'_CLIENT_ID']='test';syntheticEnv['CALENDAR_'+p+'_CLIENT_SECRET']='test';}
 Deno.env.get=key=>syntheticEnv[key];
 async function cipher(role:string,provider:string) {
@@ -19,9 +20,11 @@ function memoryDB(tables:Record<string,any[]>) {
     tables[table]??=[];
     let filters:((r:any)=>boolean)[]=[],op='select',value:any,options:any={},one=false;
     const q:any={select(){return q;},eq(k:string,v:any){filters.push(r=>r[k]===v);return q;},neq(k:string,v:any){filters.push(r=>r[k]!==v);return q;},in(k:string,v:any[]){filters.push(r=>v.includes(r[k]));return q;},
-      insert(v:any){op='insert';value=v;return q;},update(v:any){op='update';value=v;return q;},upsert(v:any,o:any){op='upsert';value=v;options=o;return q;},
+      lt(k:string,v:string){filters.push(r=>r[k]<v);return q;},gt(k:string,v:string){filters.push(r=>r[k]>v);return q;},
+      delete(){op='delete';return q;},insert(v:any){op='insert';value=v;return q;},update(v:any){op='update';value=v;return q;},upsert(v:any,o:any){op='upsert';value=v;options=o;return q;},
       maybeSingle(){one=true;return q;},single(){one=true;return q;},then(resolve:any){
         let rows=tables[table].filter(r=>filters.every(f=>f(r)));
+        if(op==='delete')tables[table]=tables[table].filter(r=>!rows.includes(r));
         if(op==='insert'){const r={event_key:crypto.randomUUID(),...structuredClone(value)};tables[table].push(r);rows=[r];}
         if(op==='upsert'){const keys=options.onConflict.split(',');let r=tables[table].find(r=>keys.every((k:string)=>r[k]===value[k]));if(r)Object.assign(r,structuredClone(value));else{r=structuredClone(value);tables[table].push(r);}rows=[r];}
         if(op==='update')rows.forEach(r=>Object.assign(r,structuredClone(value)));
@@ -29,6 +32,107 @@ function memoryDB(tables:Record<string,any[]>) {
       }};return q;
   }};
 }
+
+const webPlanner='https://kinhai-collab.github.io/nocturne-sao-paulo/planner.html';
+const webFallback=webPlanner+'?view=settings&calendar=failed';
+const appFallback='enkai://calendar?calendar=failed&view=settings';
+const dinnerId='329a9963-646e-4f15-8090-d1b4e94628f0';
+const nativeOrigin='capacitor://localhost';
+const websiteOrigin='https://kinhai-collab.github.io';
+
+async function beginCalendar(db:ReturnType<typeof memoryDB>,origin:string|null,input:Record<string,unknown>) {
+  const start=await calendarAction(db,'test-account',{action:'calendar-connect',provider:'google',...input},origin);
+  assert.ok('url' in start);
+  return new URL(start.url).searchParams.get('state')!;
+}
+function callback(state:string) {
+  const url=new URL('/functions/v1/calendar-callback',syntheticEnv.SUPABASE_URL);
+  url.search=new URLSearchParams({state,code:'private-code',access_token:'private-access',id_token:'private-id',
+    refresh_token:'private-refresh',returnTo:'app',meal:'untrusted',theme:'untrusted'}).toString();
+  return url;
+}
+
+Deno.test('Calendar app states require the exact Origin and opt-in and can be consumed only once',async()=>{
+  for(const [origin,returnTo,app] of [
+    [nativeOrigin,'app',true],[nativeOrigin,undefined,false],[nativeOrigin,'APP',false],
+    [websiteOrigin,'app',false],[null,'app',false],['capacitor://localhost.invalid','app',false],
+    ['capacitor://localhost/','app',false],
+  ] as const) {
+    const tables={meal_calendar_oauth_states:[] as any[]},db=memoryDB(tables);
+    const state=await beginCalendar(db,origin,{returnTo,origin:nativeOrigin,theme:'unrecognized'});
+    assert.match(state,app?/^app\.[\w-]{43}$/:/^[\w-]{43}$/);
+    assert.equal(tables.meal_calendar_oauth_states[0].state_hash,await digest(state));
+    const changed=app?state.slice(4):'app.'+state;
+    assert.equal(await finishConnection(db,callback(changed)),app?webFallback:appFallback);
+    const url=callback(state);
+    url.searchParams.set('error','private-provider-error');
+    assert.equal(await finishConnection(db,url),app?'enkai://calendar?calendar=cancelled&view=settings&theme=supper-club':
+      webPlanner+'?theme=supper-club&view=settings&calendar=cancelled');
+    assert.equal(await finishConnection(db,url),app?appFallback:webFallback);
+  }
+});
+
+Deno.test('Rejected calendar states return only the fixed settings failure for their channel',async()=>{
+  for(const app of [true,false]) {
+    const tables={meal_calendar_oauth_states:[] as any[]},db=memoryDB(tables);
+    const expired=await beginCalendar(db,app?nativeOrigin:websiteOrigin,{returnTo:'app',id:dinnerId,theme:'after-hours'});
+    tables.meal_calendar_oauth_states[0].expires_at='2000-01-01T00:00:00.000Z';
+    const prefix=app?'app.':'';
+    for(const invalid of [expired,prefix+'a'.repeat(43),prefix+'a'.repeat(201),prefix]) {
+      const url=callback(invalid);
+      url.searchParams.set('error','private-provider-error');
+      assert.equal(await finishConnection(db,url),app?appFallback:webFallback);
+    }
+  }
+  const missing=callback('');
+  missing.searchParams.delete('state');
+  assert.equal(await finishConnection(memoryDB({}),missing),webFallback);
+});
+
+Deno.test('Calendar state lookup failures return to the originating channel',async()=>{
+  const unavailable={from(){throw Error('Calendar storage is unavailable.');}};
+  assert.equal(await finishConnection(unavailable,callback('app.'+'a'.repeat(43))),appFallback);
+  assert.equal(await finishConnection(unavailable,callback('a'.repeat(43))),webFallback);
+});
+
+Deno.test('Calendar callback returns only status, destination and theme for both providers and channels',async()=>{
+  const {privateKey,publicKey}=await generateKeyPair('RS256');
+  const jwk=await exportJWK(publicKey);
+  for(const provider of ['google','microsoft'])for(const app of [true,false]) {
+    for(const status of ['connected','cancelled','failed','unavailable']) {
+      const tables={meal_calendar_oauth_states:[] as any[]},db=memoryDB(tables);
+      const meal=status==='connected'||status==='failed';
+      const theme=meal?'after-hours':'supper-club';
+      const state=await beginCalendar(db,app?nativeOrigin:websiteOrigin,{provider,returnTo:'app',theme,id:meal?dinnerId:undefined});
+      const {nonce}=tables.meal_calendar_oauth_states[0];
+      const url=callback(state);
+      if(status==='cancelled')url.searchParams.set('error','private-provider-error');
+      const original=globalThis.fetch;
+      globalThis.fetch=async(resource)=>{
+        const endpoint=String(resource);
+        if(endpoint.endsWith('/token')) {
+          if(status==='failed')return Response.json({error:'private-provider-error'},{status:400});
+          if(status==='unavailable')throw new DOMException('private-provider-error','TimeoutError');
+          const google=provider==='google';
+          const idToken=await new SignJWT({sub:'test-subject',nonce,email:'owner@example.test',email_verified:true})
+            .setProtectedHeader({alg:'RS256'}).setAudience('test').setIssuedAt().setExpirationTime('5m')
+            .setIssuer(google?'https://accounts.google.com':'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0')
+            .sign(privateKey);
+          return Response.json({id_token:idToken,refresh_token:'private-refresh',access_token:'private-access',
+            scope:google?'https://www.googleapis.com/auth/calendar.events':'Calendars.ReadWrite'});
+        }
+        if(endpoint.endsWith('/certs')||endpoint.endsWith('/keys'))return Response.json({keys:[jwk]});
+        if(endpoint.startsWith('https://graph.microsoft.com/v1.0/me/calendar?'))return Response.json({owner:{address:'owner@example.test'}});
+        throw Error('Unexpected provider request');
+      };
+      try {
+        const expected=app?'enkai://calendar?calendar='+status+'&'+(meal?'meal='+dinnerId:'view=settings')+'&theme='+theme:
+          webPlanner+'?theme='+theme+(meal?'':'&view=settings')+'&calendar='+status+(meal?'#meal='+dinnerId:'');
+        assert.equal(await finishConnection(db,url),expected);
+      }finally{globalThis.fetch=original;}
+    }
+  }
+});
 for(const hostProvider of ['google','microsoft'])for(const guestProvider of ['google','microsoft']) {
   Deno.test(`${hostProvider} organizer → ${guestProvider} guest: create, accept, repeat, change, cancel`,async()=>{
     const d={title:'Test dinner',selectedTime:'2026-12-24T17:00:00.000Z',duration:90,timeZone:'America/Toronto',restaurant:'Test',location:'Toronto',calendarEnabled:true,status:'Unbooked',times:['2026-12-24T17:00:00.000Z']};

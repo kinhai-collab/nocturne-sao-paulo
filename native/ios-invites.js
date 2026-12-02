@@ -19,29 +19,34 @@
     } catch { return null; }
   }
   function parseInviteLink(input) {
-    if (typeof input !== 'string' || input.length > 2048) return null;
+    if (typeof input !== 'string' || input.length > 2048 || /[\s\\]/.test(input)) return null;
     let url;
     try { url = new URL(input); } catch { return null; }
-    if (url.username || url.password) return null;
-    let allowed = false;
-    if (url.protocol === 'enkai:' && url.hostname === 'invite' && (url.pathname === '' || url.pathname === '/')) {
-      allowed = true;
-    } else if (url.protocol === 'https:' && url.hostname === WEB_HOST &&
-        (url.pathname === PREFIX+'i.html' || url.pathname === PREFIX+'planner.html' ||
-         /^\/nocturne-sao-paulo\/invite\/[a-z0-9-]+\.html$/.test(url.pathname))) {
-      allowed = true;
-    } else if (url.protocol === 'https:' && url.hostname === PREVIEW_HOST && url.pathname === '/i') {
-      allowed = true;
+    if (url.username || url.password || url.port) return null;
+    const native = url.protocol === 'enkai:' && url.host === 'invite' &&
+      (url.pathname === '' || url.pathname === '/');
+    const website = url.protocol === 'https:' && url.host === WEB_HOST;
+    const planner = website && url.pathname === PREFIX + 'planner.html';
+    const landing = website && (url.pathname === PREFIX + 'i.html' ||
+      /^\/nocturne-sao-paulo\/invite\/[a-z0-9-]+\.html$/.test(url.pathname));
+    const preview = url.protocol === 'https:' && url.host === PREVIEW_HOST && url.pathname === '/i';
+    if (!native && !planner && !landing && !preview) return null;
+
+    const seen = new Set();
+    for (const [key, value] of url.searchParams) {
+      if (seen.has(key)) return null;
+      seen.add(key);
+      if (key === 'code' || (key === 'theme' && ['supper-club','after-hours'].includes(value))) continue;
+      if (preview && key === 'image' && value === 'food1') continue;
+      if (preview && key === 'v' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))) continue;
+      return null;
     }
-    if (!allowed) return null;
-    if (url.protocol === 'enkai:' && [...url.searchParams.keys()].some(key => !['code','theme'].includes(key))) return null;
-    if (url.searchParams.has('code')) return decodeInvitation(url.searchParams.get('code'));
-    if (url.pathname === PREFIX+'planner.html' || url.protocol === 'enkai:') {
-      const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
-      const candidate = hash.get('invite');
-      return UUID.test(candidate || '') ? candidate : null;
+    if (input.includes('#')) {
+      if (!(native || planner) || seen.has('code') || !url.hash.startsWith('#invite=')) return null;
+      const candidate = url.hash.slice('#invite='.length);
+      return UUID.test(candidate) ? candidate.toLowerCase() : null;
     }
-    return null;
+    return decodeInvitation(url.searchParams.get('code'));
   }
   const api = Object.freeze({parseInviteLink, decodeInvitation});
   root.EnkaiIOSLinks = api;

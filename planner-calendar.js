@@ -2,17 +2,31 @@
 
 let calendarAccount = null;
 let calendarStatusAt = 0;
+let calendarStatusRequest = 0;
 let calendarRefreshing = false;
 let calendarQueueAt = 0;
+let nativeCalendarConnection = null;
 const calendarChecks = new Map();
 const calendarNames = {google:'Google',microsoft:'Outlook'};
 const calendarNotice = new URLSearchParams(location.search).get('calendar');
+function calendarNoticeMessage(status) {
+  switch (status) {
+    case 'connected': return 'Calendar connected.';
+    case 'cancelled': return 'Calendar connection cancelled. You can still respond.';
+    case 'unavailable': return 'Your calendar provider could not be reached. Try connecting again later in Settings. You can still vote and RSVP.';
+    default: return 'Calendar connection was not completed. Try again in Settings.';
+  }
+}
 function connectedCalendars() { return calendarAccount?.connections?.filter(c=>c.status==='connected') || []; }
 async function loadCalendarStatus(force=false) {
   if(!credential)return;
   if(!force&&Date.now()-calendarStatusAt<60000)return;
-  try {calendarAccount=await api('calendar-status');calendarStatusAt=Date.now();}
-  catch {calendarAccount=null;}
+  const session = credential;
+  const request = ++calendarStatusRequest;
+  try {
+    const account = await api('calendar-status');
+    if (session === credential && request === calendarStatusRequest) {calendarAccount = account; calendarStatusAt = Date.now();}
+  } catch {if (session === credential && request === calendarStatusRequest) calendarAccount = null;}
 }
 const calendarOnboardingKey = 'enkai-calendar-offer-seen';
 let calendarOnboardingActive = false;
@@ -46,18 +60,60 @@ function calendarSettingsMarkup() {
 }
 function showCalendarSettings() {
   persistOpenDraft();
+  if (window.EnkaiNativeApp?.native && !panel.open) activeMeal = null;
   show('Connect your calendar','<div class="stack">'+calendarSettingsMarkup()+(activeMeal?'<button data-action="calendar-back">Back to dinner</button>':'')+'</div>');
 }
-async function connectCalendar(providerName) {
-  persistOpenDraft();
-  const button=panel.querySelector('[data-action="calendar-connect"][data-provider="'+providerName+'"]');
-  if(button)button.disabled=true;
+async function calendarAuthorizationUrl(request) {
+  const {url} = await api('calendar-connect', request);
+  const target = new URL(url);
+  if (target.protocol !== 'https:' || !['accounts.google.com','login.microsoftonline.com'].includes(target.hostname) ||
+      (request.returnTo === 'app' && (target.username || target.password || target.port || target.hash)))
+    throw Error('Calendar connection is unavailable.');
+  return target.href;
+}
+async function nativeCalendarReturn(request, attempt) {
   try {
-    const {url}=await api('calendar-connect',{provider:providerName,theme:document.body.dataset.plannerTheme,id:activeMeal?.id});
-    const target=new URL(url);
-    if(!['accounts.google.com','login.microsoftonline.com'].includes(target.hostname)||target.protocol!=='https:')throw Error('Calendar connection is unavailable.');
-    location.assign(target.href);
-  }catch(error) {message(error.message);if(button)button.disabled=false;}
+    const url = await calendarAuthorizationUrl({...request, returnTo: 'app'});
+    if (attempt.session !== credential || attempt !== nativeCalendarConnection) return;
+    return await window.EnkaiNativeApp.authorizeCalendar(url);
+  } catch (error) {
+    return {status: error?.code === 'cancelled' ? 'cancelled' : 'failed', theme: request.theme, meal: request.id};
+  }
+}
+async function connectCalendar(providerName, trigger) {
+  const native = window.EnkaiNativeApp?.native;
+  if (native && (!credential || nativeCalendarConnection?.session === credential)) return;
+  persistOpenDraft();
+  const button = (native && trigger) || panel.querySelector('[data-action="calendar-connect"][data-provider="'+providerName+'"]');
+  if (button) button.disabled = true;
+  const id = native && !panel.open ? undefined : activeMeal?.id;
+  const request = {provider: providerName, theme: document.body.dataset.plannerTheme, id};
+  if (!native) {
+    try {location.assign(await calendarAuthorizationUrl(request));}
+    catch (error) {message(error.message); if (button) button.disabled = false;}
+    return;
+  }
+  const attempt = {session: credential};
+  nativeCalendarConnection = attempt;
+  try {
+    const result = await nativeCalendarReturn(request, attempt);
+    if (!result || attempt.session !== credential || attempt !== nativeCalendarConnection) return;
+    await loadCalendarStatus(true);
+    if (attempt.session !== credential || attempt !== nativeCalendarConnection) return;
+    calendarChecks.clear();
+    applyPlannerTheme(result.theme);
+    if (result.meal) {
+      const meal = state.meals.find(meal => meal.id === result.meal);
+      if (!meal) {activeMeal = null; setMealAddress(result.meal, true);}
+      mealDetails(meal);
+    } else navigatePlanner('settings');
+    message(calendarNoticeMessage(result.status));
+  } finally {
+    if (attempt === nativeCalendarConnection) {
+      nativeCalendarConnection = null;
+      if (button) button.disabled = false;
+    }
+  }
 }
 function calendarPollChoices(meal,vote) {
   return meal.times.map(t=>'<div class="calendar-time-option"><label class="option"><input type="checkbox" name="times" data-poll-dimension="times" value="'+escape(t)+'" '+
@@ -108,6 +164,7 @@ async function checkDinnerCalendar(meal,force=false) {
 }
 async function refreshCalendars(force=false) {
   if(!credential||calendarRefreshing||requestInFlight)return;
+  const session=credential;
   calendarRefreshing=true;
   const previous=[];
   const markRefreshing=()=>{
@@ -119,16 +176,23 @@ async function refreshCalendars(force=false) {
   };
   markRefreshing();
   const id=panel.open?activeMeal?.id:null;
+  const detail=panel.open?panel.querySelector('.dinner-detail'):null;
   // Preserve votes before updating dinner data; never rebuild an open planning form.
   persistOpenDraft();
   try {
     await loadCalendarStatus(force);
-    if(force||Date.now()-calendarQueueAt>60000) {await api('calendar-refresh');calendarQueueAt=Date.now();}
+    if(session!==credential)return;
+    if(force||Date.now()-calendarQueueAt>60000) {
+      await api('calendar-refresh');
+      if(session!==credential)return;
+      calendarQueueAt=Date.now();
+    }
     await refresh(true);
-    if(id&&panel.open&&panel.querySelector('.dinner-detail')) {
+    if(session!==credential)return;
+    if(id&&detail&&panel.open&&activeMeal?.id===id&&panel.querySelector('.dinner-detail')===detail) {
       const meal=state.meals.find(m=>m.id===id);if(meal){mealDetails(meal);markRefreshing();if(force)await checkDinnerCalendar(meal,true);}
     }
-  }catch {if(force)message('Could not refresh. Your selections are still here.');}
+  }catch {if(force&&session===credential)message('Could not refresh. Your selections are still here.');}
   finally {calendarRefreshing=false;previous.forEach(({button,text,disabled})=>{button.textContent=text;button.disabled=disabled;button.removeAttribute('aria-busy');});}
 }
 document.addEventListener('click',async event=>{
@@ -137,7 +201,7 @@ document.addEventListener('click',async event=>{
   if(action==='calendar-onboarding-dismiss')dismissCalendarOnboarding();
   if(action==='calendar-onboarding-connect') {dismissCalendarOnboarding();await loadCalendarStatus();showCalendarSettings();}
   if(action==='calendar-settings') {await loadCalendarStatus();showCalendarSettings();}
-  if(action==='calendar-connect')connectCalendar(p);
+  if(action==='calendar-connect')connectCalendar(p,button);
   if(action==='calendar-back'&&activeMeal)mealDetails(state.meals.find(m=>m.id===activeMeal.id)||activeMeal);
   if(action==='calendar-refresh')refreshCalendars(true);
   if(action==='calendar-prefer') {

@@ -19,7 +19,6 @@
   "dependencies": {
     "@enkai/auth-plugin": "file:native/enkai-auth-plugin",
     "@capacitor/app": "8.1.2",
-    "@capacitor/browser": "8.0.5",
     "@capacitor/core": "8.6.2",
     "@capacitor/ios": "8.6.2"
   },

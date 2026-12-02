@@ -1,6 +1,6 @@
-# Enkai iOS / TestFlight readiness — November 2026
+# Enkai iOS / TestFlight readiness — December 2026
 
-## Current state: native sign-in slice implemented (not deployed or released)
+## Implemented locally
 
 This branch extends the reproducible Capacitor 8 iOS container around Enkai's existing
 HTML/CSS/JavaScript frontend. It leaves deployed GitHub Pages, Supabase, Google Places,
@@ -14,11 +14,14 @@ existing browser sign-in. Native sign-in needs provider registrations and a
 later approved backend deployment before it works on an iPhone. See
 [iPhone sign-in setup](ios-native-signin-setup.md).
 
-Invitation links still open the website through the existing browser handoff.
-Native invite and calendar return handling belong to the next slice (LK).
+LK1–LK4 are implemented locally. Shared dinners use public HTTPS invitation
+links. Signed-out guests in iOS Safari can open the invited dinner in an
+installed Enkai Beta from the planner. Connecting a calendar
+returns the guest to the dinner or Settings where they started, in the app or
+on the website. The changes await deployment approval and a real-iPhone test.
 
 - Web: https://kinhai-collab.github.io/nocturne-sao-paulo/planner.html
-- Backend: meal-planner native sign-in/origin support implemented locally; not deployed
+- Backend changes are local to `meal-planner`, `calendar-callback` and their shared modules.
 - Invitation previews: existing Vercel endpoint, unchanged
 - Provisional bundle ID: com.kinhai.enkai.beta (confirm before App Store record)
 - Native webDir: www/ (generated; excluded from Git)
@@ -32,8 +35,8 @@ Prerequisites: Node 22+, current npm, macOS, Xcode 26+, Xcode command-line tools
 2. Run: npm install --no-audit --no-fund
 3. Run: npm run ios:assets
 4. Run: npm run ios:check
-5. Run: npm run ios:init (creates an unsigned iOS project and registers the
-   invitation-only enkai:// custom URL scheme).
+5. Run `npm run ios:init` to create an unsigned iOS project and register the
+   `enkai` custom URL scheme.
 6. Run: npm run ios:open, then build and run on an iOS Simulator.
 7. After frontend changes: npm run ios:sync, then build again.
 
@@ -49,6 +52,9 @@ a signed distributable IPA or upload anything to App Store Connect.
 - Built: common sign-in panel, Google/Microsoft system-sheet PKCE, native code
   exchange, Enkai session persistence/restoration/sign-out, account linking,
   friendly errors, exact website/native CORS allowlist and separate audiences.
+- On both the website and the app, `api()` clears the current session on a
+  401 only if the request used that session's token. A delayed 401 from a
+  previous sign-in leaves the newer session active.
 - Register the Google iOS client and Microsoft iOS/macOS platform, fill the
   public Google ID in native/ios-config.js, and set GOOGLE_IOS_CLIENT_ID with
   the later approved meal-planner deployment. Follow the
@@ -58,17 +64,24 @@ a signed distributable IPA or upload anything to App Store Connect.
 - No deployment, provider configuration, database migration or release is
   included in this slice.
 
-### LK: invitation links and calendar return (next slice)
+### LK1–LK4 invitation links and calendar return
 
-- Keep the current website invitation behavior. The native shell currently
-  accepts only known invitation destinations and hands them to the browser.
-- Implement the approved enkai:// invitation flow plus website fallback,
-  including cold start and sign-in before opening a dinner. Universal Links
-  are deferred; they need suitable hostname-level hosting and Apple setup.
-- Make an app-started calendar connection return to the app using bound state.
-  Website-started connections must still return to the website. Never pass
-  calendar credentials in links.
-- Test WhatsApp, Messages, email, install/no-install and cold-start cases.
+- Share or copy the public HTTPS invitation for Messages, WhatsApp or email.
+  Valid short links immediately forward to the planner in every browser.
+  Only the signed-out planner invitation in iOS Safari offers
+  **Have Enkai Beta? Open in the app**.
+  The manual app action uses `enkai://invite?code=<22-character invitation code>`.
+  Enkai accepts only its supported invitation formats and passes the invitation
+  code into the planner. Signed-out guests can finish signing in on the phone.
+- An app-started calendar connection uses the existing HTTPS provider callback.
+  After verifying the stored OAuth state, the callback returns to the app with
+  the result, theme and destination. An expired or rejected `app.` state sends
+  a generic failure back to the app so the sheet can close. Calendar credentials
+  stay out of return links. Website-started connections return to the web planner.
+- Kin must approve deployment of both `meal-planner` and `calendar-callback`.
+  LK requires no database migration or new calendar-provider registration.
+  The [real-iPhone checklist](ios-native-signin-setup.md#test-invitations-and-calendar-return-on-kins-iphone)
+  covers installed and browser-only use, app launches, consent and cancellation.
 
 ### AP: app presentation and Apple requirements
 

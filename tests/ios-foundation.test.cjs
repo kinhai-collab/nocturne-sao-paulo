@@ -35,7 +35,6 @@ test('refuses third-party links, credentials, unsupported paths and malformed in
     'enkai://invite?code='+code+'&token=secret',
     'https://enkai-invites.vercel.app/login?code='+code,
   ]){
-    if(url.includes('&token=secret')) continue; // extra params are assessed separately
     assert.equal(parseInviteLink(url),null,'must not accept '+url);
   }
   assert.equal(parseInviteLink(''),null);
@@ -63,6 +62,10 @@ test('iOS static bundle has an index and never includes server files or credenti
   assert.match(html,/<title>Enkai Beta/);
   assert.equal(fs.readFileSync(path.join(out,'planner.html'),'utf8'),html,
     'internal planner navigation must keep the native provider guards');
+  for (const secondary of ['privacy.html','ontario.html','invite/tuju.html']) {
+    const page=fs.readFileSync(path.join(out,secondary),'utf8');
+    assert.match(page,/<script src="\/ios-invites\.js" defer><\/script>\s*<script src="\/ios-shell\.js" defer>/);
+  }
 });
 
 test('native sign-in uses the common panel and guards all browser-only providers',()=>{
@@ -100,7 +103,7 @@ test('Capacitor configuration is local and never routes entire app over unapprov
   assert.equal(cfg.loggingBehavior,'none','bridge results must not log authentication callbacks');
 });
 
-test('local SPM plugin is discoverable and custom URL registration remains invite-only',()=>{
+test('local SPM plugin handles calendar and provider sheets with only the Enkai URL scheme registered',()=>{
   const pkg=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
   assert.equal(pkg.dependencies['@enkai/auth-plugin'],'file:native/enkai-auth-plugin');
   const plugin=JSON.parse(fs.readFileSync(path.join(root,'native/enkai-auth-plugin/package.json'),'utf8'));
@@ -108,6 +111,10 @@ test('local SPM plugin is discoverable and custom URL registration remains invit
   const swift=fs.readFileSync(path.join(root,'native/enkai-auth-plugin/ios/Sources/EnkaiAuthPlugin/EnkaiAuthPlugin.swift'),'utf8');
   assert.match(swift,/CAPBridgedPlugin/); assert.match(swift,/jsName = "EnkaiAuth"/);
   assert.match(swift,/ASWebAuthenticationSession/); assert.match(swift,/prefersEphemeralWebBrowserSession = false/);
+  assert.match(swift,/url\.scheme == "https", let host = url\.host,\s*\["accounts\.google\.com", "login\.microsoftonline\.com"\]\.contains\(host\)/);
+  assert.match(swift,/scheme == "enkai"/); assert.match(swift,/scheme == "msauth\.com\.kinhai\.enkai\.beta"/);
+  assert.ok(swift.includes('^com\\.googleusercontent\\.apps\\.[0-9]+-[a-z0-9]+$'));
+  assert.match(swift,/ASWebAuthenticationSession\(url: url, callbackURLScheme: scheme\)/);
   assert.doesNotMatch(swift,/print\(|NSLog\(|os_log\(/);
   const configure=fs.readFileSync(path.join(root,'scripts/configure-ios.mjs'),'utf8');
   assert.doesNotMatch(configure,/msauth|googleusercontent/);

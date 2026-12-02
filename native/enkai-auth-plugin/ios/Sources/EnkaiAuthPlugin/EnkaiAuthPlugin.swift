@@ -15,10 +15,10 @@ public class EnkaiAuthPlugin: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         guard let raw = call.getString("url"), let url = URL(string: raw),
               url.scheme == "https", let host = url.host,
               ["accounts.google.com", "login.microsoftonline.com"].contains(host),
-              url.user == nil, url.password == nil,
+              url.user == nil, url.password == nil, url.port == nil || url.port == 443,
               let scheme = call.getString("callbackScheme"),
               scheme.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
-              scheme == "msauth.com.kinhai.enkai.beta" ||
+              scheme == "enkai" || scheme == "msauth.com.kinhai.enkai.beta" ||
                 scheme.range(of: #"^com\.googleusercontent\.apps\.[0-9]+-[a-z0-9]+$"#, options: .regularExpression) != nil
         else {
             call.reject("Sign-in didn't finish. Try again.", "failed")

@@ -1,6 +1,7 @@
 # Set up Enkai sign-in on iPhone
 
-The SI/BE slice contains the app and backend code. Nothing has been deployed.
+Native sign-in (SI/BE), invitations and calendar returns (LK1–LK4) are
+implemented locally. Deployment and real-iPhone verification are pending.
 Google and Microsoft each need an iPhone registration before real-device testing.
 These IDs are public identifiers, not passwords. Never copy provider tokens,
 authorization codes, or the PKCE verifier into a document, screenshot, or log.
@@ -54,17 +55,24 @@ the system authentication session handles its callback scheme.
 
 ## Later deployment and build
 
-Kin must approve deploying the updated **meal-planner** Supabase Edge Function,
-including its shared native-auth module and matching `GOOGLE_IOS_CLIENT_ID`
-setting. That deployment enables the native origin and code-exchange action.
-No database migration is needed. No backend or provider setting was changed
-while implementing this slice.
+Kin must approve deploying both Supabase Edge Functions, **meal-planner** and
+**calendar-callback**, with their shared modules. The former enables the native
+origin, exchanges sign-in codes with the matching `GOOGLE_IOS_CLIENT_ID`
+setting, and records where a calendar connection started. The latter verifies
+the calendar state and returns the guest to that destination.
+
+Google and Microsoft calendar consent still use the existing HTTPS redirect
+at `<SUPABASE_URL>/functions/v1/calendar-callback`. The callback sends the
+result back to the app through `enkai://calendar`. LK requires no additional
+provider registration or database migration. The iPhone **sign-in**
+registrations described above are still required.
 
 On a Mac/CI with dependencies available: install the packages, build the public
 assets, generate the iOS project using Swift Package Manager, run
 `npm run ios:configure`, then `npx cap sync ios`. The local `@enkai/auth-plugin`
-package is included by sync. Only the invitation scheme `enkai` is registered
-by the configuration script. Swift compilation and the unsigned simulator build
+package is included by sync. The configuration script registers the `enkai`
+scheme for invitations and the calendar authentication sheet uses it for returns.
+Swift compilation and the unsigned simulator build
 still need a Mac. Signed TestFlight distribution is the later RL slice.
 
 ## Test on Kin's iPhone
@@ -90,6 +98,38 @@ After the provider setup, approved backend deployment, and an approved signed bu
 6. Check the website's Google and Microsoft sign-in, remember, linking and
    sign-out again. Never include credentials in a bug report.
 
-Invite links still open the website, and calendar connection still returns there;
-app return handling is LK, outside this slice. Apple branding/privacy/account
-deletion and release readiness remain AP/DA/RL work before family testing.
+### Test invitations and calendar return on Kin's iPhone
+
+Use a test dinner and an invitation from the matching web build. The website
+must include **Open in the app** for the Messages handoff test.
+
+1. **Website fallback.** On an iPhone without Enkai Beta, open the dinner's
+   shared HTTPS link from Messages. Check that the invitation shows the right
+   dinner and that you can join through the website. With the app installed,
+   the same HTTPS link should still open the invitation page.
+2. **Cold launch, signed out.** Sign out of the planner in Safari. Sign out
+   of Enkai Beta and close it fully. Open the Messages link in Safari and let
+   it forward to the planner. Tap **Open in the app**, sign in inside Enkai,
+   and confirm it opens the invited dinner.
+3. **Warm launch, signed in.** Leave the app in the background on another
+   screen. In Safari's address bar, enter `enkai://invite?code=<22-character invitation code>`
+   using the real code from the test invite. Tap **Go** and confirm **Open**
+   if prompted. Check the app opens the same dinner. Repeat after closing
+   the app with **Keep me signed in** selected.
+4. **Calendar return.** From the dinner, connect a Google calendar. Complete
+   consent in the system sheet. Check that it closes on the same dinner and
+   theme with “Calendar connected.” From Settings, repeat with Outlook and
+   check that the app returns to Settings. Start a connection again with a
+   disconnected test calendar and cancel the sheet. Confirm the app shows
+   “Calendar connection cancelled. You can still respond.” on the starting screen.
+5. **Website calendar.** Start a connection from the dinner on the website
+   and check the result appears on that dinner in the browser. Start from
+   website Settings and cancel provider consent. Check that Settings shows
+   the cancellation in the browser.
+6. **Unsolicited return.** With no calendar connection in progress, enter
+   `enkai://calendar?calendar=connected&view=settings&theme=supper-club`
+   in Safari. Even if iOS brings Enkai forward, the app should ignore the
+   link. Check that the screen, connection status and messages are unchanged.
+
+Apple branding, privacy, account deletion and release readiness remain
+AP/DA/RL work before family testing.

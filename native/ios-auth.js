@@ -13,6 +13,25 @@
   const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
   let running = false;
 
+  async function authorizeCalendar(url) {
+    const callback = await auth.start({url, callbackScheme: 'enkai'});
+    const prefix = 'enkai://calendar?';
+    const raw = callback?.url;
+    if (typeof raw !== 'string' || raw.length > 200 || !raw.startsWith(prefix))
+      throw Error('Invalid calendar return.');
+    const query = raw.slice(prefix.length);
+    const params = new URLSearchParams(query);
+    const status = params.get('calendar'), theme = params.get('theme'), meal = params.get('meal');
+    // Only canonical query fields from the calendar callback can cross into the planner.
+    const validMeal = meal !== null && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(meal);
+    if (params.toString() !== query || [...params].length !== 3 ||
+        !['connected', 'cancelled', 'failed', 'unavailable'].includes(status) ||
+        !['supper-club', 'after-hours'].includes(theme) ||
+        !(validMeal || params.get('view') === 'settings'))
+      throw Error('Invalid calendar return.');
+    return {status, theme, meal};
+  }
+
   async function authorize(provider) {
     if (provider === 'google' && !googleId.test(config?.googleIosClientId || ''))
       throw Object.assign(Error(notConfigured), {code: 'not-configured'});
@@ -71,5 +90,5 @@
       throw failure(provider);
     } finally { running = false; }
   }
-  window.EnkaiNativeApp = Object.freeze({native: true, signIn});
+  window.EnkaiNativeApp = Object.freeze({native: true, signIn, authorizeCalendar});
 })();

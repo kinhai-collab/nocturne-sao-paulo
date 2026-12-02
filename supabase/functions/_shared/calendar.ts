@@ -1,5 +1,6 @@
 import type {BusyCheck, BusyInterval} from './scheduling.ts';
 import {createRemoteJWKSet,jwtVerify} from 'npm:jose@6.2.12';
+import {NATIVE_ORIGIN} from './native-auth.ts';
 import {APP,EMAIL,GOOGLE_SCOPE,MICROSOFT_SCOPE,Provider,CalendarItem,conflicts,normalizeGoogle,normalizeMicrosoft,eventPayload,eventEnd,isConfirmed,scheduleKey,sameSchedule} from './calendar-core.ts';
 type DB=any;
 const gBase='https://www.googleapis.com/calendar/v3/calendars/primary/events';
@@ -11,6 +12,7 @@ const b64=(b:Uint8Array)=>btoa(String.fromCharCode(...b)).replaceAll('+','-').re
 const unb64=(s:string)=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
 export const digest=async(s:string)=>b64(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(s))));
 const random=()=>b64(crypto.getRandomValues(new Uint8Array(32)));
+const appStatePrefix='app.';
 function config(provider:Provider) {
   const prefix=provider==='google'?'CALENDAR_GOOGLE':'CALENDAR_MICROSOFT';
   return {client:Deno.env.get(prefix+'_CLIENT_ID'),secret:Deno.env.get(prefix+'_CLIENT_SECRET'),
@@ -48,12 +50,13 @@ export async function calendarStatus(db:DB,actor:string) {
   return {connections:rows,preferredProvider:profile?.preferred_provider||rows[0]?.provider||null,
     email:profile?.email||null,available:Object.fromEntries((['google','microsoft'] as Provider[]).map(p=>[p,Boolean(config(p).client&&config(p).secret&&Deno.env.get('CALENDAR_ENCRYPTION_KEY'))]))};
 }
-export async function startConnection(db:DB,actor:string,input:any) {
+export async function startConnection(db:DB,actor:string,input:any,origin:string|null) {
   const provider=input.provider as Provider;
   if(!['google','microsoft'].includes(provider))throw Error('Choose Google or Outlook.');
   const c=config(provider);
   if(!c.client||!c.secret)throw Error('This calendar connection is not configured yet.');
-  const state=random(),verifier=random(),nonce=random();
+  const appReturn=input.returnTo==='app' && origin===NATIVE_ORIGIN;
+  const state=(appReturn?appStatePrefix:'')+random(),verifier=random(),nonce=random();
   const hash=await digest(state);
   await checked(db.from('meal_calendar_oauth_states').insert({state_hash:hash,account:actor,provider,
     verifier_cipher:await seal(verifier,'oauth:'+hash),nonce,theme:input.theme==='after-hours'?'after-hours':'supper-club',
@@ -65,16 +68,35 @@ export async function startConnection(db:DB,actor:string,input:any) {
     ...(provider==='google'?{access_type:'offline'}:{})}).forEach(([k,v])=>url.searchParams.set(k,v));
   return {url:url.href};
 }
-export async function finishConnection(db:DB,url:URL) {
-  const raw=url.searchParams.get('state');
-  const fallback=new URL('planner.html?view=settings&calendar=failed',APP);
-  if(!raw||raw.length>200)return fallback.href;
-  const hash=await digest(raw);
-  const rows=await checked(db.from('meal_calendar_oauth_states').delete().eq('state_hash',hash).gt('expires_at',new Date().toISOString()).select());
-  const state=rows[0];if(!state)return fallback.href;
+function calendarReturnUrl(state:{theme:string;meal_id:string|null},app:boolean) {
+  if(app) {
+    const dest=new URL('enkai://calendar');
+    dest.searchParams.set('calendar','failed');
+    if(state.meal_id && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(state.meal_id))dest.searchParams.set('meal',state.meal_id);
+    else dest.searchParams.set('view','settings');
+    dest.searchParams.set('theme',state.theme==='after-hours'?'after-hours':'supper-club');
+    return dest;
+  }
   const dest=new URL('planner.html',APP);dest.searchParams.set('theme',state.theme);
   if(state.meal_id)dest.hash='meal='+state.meal_id;else dest.searchParams.set('view','settings');
   dest.searchParams.set('calendar','failed');
+  return dest;
+}
+export async function finishConnection(db:DB,url:URL) {
+  const raw=url.searchParams.get('state');
+  const app=raw?.startsWith(appStatePrefix)===true;
+  const fallback=app?'enkai://calendar?calendar=failed&view=settings':
+    new URL('planner.html?view=settings&calendar=failed',APP).href;
+  if(!raw||raw.length>200)return fallback;
+  const hash=await digest(raw);
+  let state;
+  try {
+    const rows=await checked(db.from('meal_calendar_oauth_states').delete().eq('state_hash',hash).gt('expires_at',new Date().toISOString()).select());
+    state=rows[0];
+  }catch {return fallback;}
+  if(!state)return fallback;
+  // Only a consumed, unexpired state can supply meal and theme context.
+  const dest=calendarReturnUrl(state,app);
   if(url.searchParams.has('error')) {dest.searchParams.set('calendar','cancelled');return dest.href;}
   let stage='token_exchange';
   try {
@@ -419,9 +441,9 @@ export async function runCalendarJobs(db:DB,target?:string,limit=3) {
     if(target)return;
   }
 }
-export async function calendarAction(db:DB,actor:string,input:any) {
+export async function calendarAction(db:DB,actor:string,input:any,origin:string|null=null) {
   if(input.action==='calendar-status')return calendarStatus(db,actor);
-  if(input.action==='calendar-connect')return startConnection(db,actor,input);
+  if(input.action==='calendar-connect')return startConnection(db,actor,input,origin);
   if(input.action==='calendar-prefer') {
     const c=await checked(db.from('meal_calendar_connections').select('provider').eq('account',actor).eq('provider',input.provider).maybeSingle());
     if(!c)throw Error('Connect this calendar first.');

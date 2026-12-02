@@ -152,14 +152,15 @@ if (openSignIn) {
 const endpoint = new URL('meal-planner', window.POLL_CONFIG.endpoint).href;
 
 async function api(action, payload = {}) {
+  const session = credential;
   const response = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + credential, ...(provider === 'microsoft' ? { 'Authorization-Provider': 'microsoft' } : {}) },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + session, ...(provider === 'microsoft' ? { 'Authorization-Provider': 'microsoft' } : {}) },
     body: JSON.stringify({ action, ...payload }),
   });
   const data = await response.json().catch(() => ({}));
   if (response.ok && action === 'list' && !Array.isArray(data)) throw Error('Could not load your meals.');
-  if (response.status === 401 && action !== 'signout') {
+  if (response.status === 401 && action !== 'signout' && session === credential) {
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
     state.meals = [];
@@ -209,7 +210,7 @@ async function finishSignIn() {
   if(Date.now()-calendarQueueAt>60000){calendarQueueAt=Date.now();api('calendar-refresh').catch(()=>{});}
   if(calendarNotice) {
     const clean=new URL(location.href);clean.searchParams.delete('calendar');history.replaceState(history.state,'',clean);
-    message(calendarNotice==='connected'?'Calendar connected.':calendarNotice==='cancelled'?'Calendar connection cancelled. You can still respond.':calendarNotice==='unavailable'?'Your calendar provider could not be reached. Try connecting again later in Settings. You can still vote and RSVP.':'Calendar connection was not completed. Try again in Settings.');
+    message(calendarNoticeMessage(calendarNotice));
   }
   loadSocialInvitations();
   if (invite) await openInvitation(invite);
@@ -1382,7 +1383,9 @@ async function syncMeal(action, payload, newContacts = [], trigger = null, agent
 }
 
 function inviteUrl(meal) {
-  return EnkaiInvites.url(meal,{base:location.href,theme:document.body.dataset.plannerTheme,venue:meal.restaurant?guideVenue(meal.restaurant,meal.location):null,previewBase:window.POLL_CONFIG.invitePreviewBase});
+  const base = window.EnkaiNativeApp?.native
+    ? 'https://kinhai-collab.github.io/nocturne-sao-paulo/planner.html' : location.href;
+  return EnkaiInvites.url(meal,{base,theme:document.body.dataset.plannerTheme,venue:meal.restaurant?guideVenue(meal.restaurant,meal.location):null,previewBase:window.POLL_CONFIG.invitePreviewBase});
 }
 function invitationMessage(meal) { return EnkaiInvites.message(meal,inviteUrl(meal)); }
 function shareInvitation() {
@@ -1408,7 +1411,11 @@ const initialSignIn=!window.EnkaiNativeApp?.native && sessionStorage.getItem(mic
   if(!credential && invite) loadInvitation();
   else if(openSignIn && !credential) chooseSignIn();
 });
-initialSignIn.finally(()=>{restoringSignIn=false;render();});
+initialSignIn.finally(()=>{
+  restoringSignIn=false;
+  render();
+  if (window.EnkaiNativeApp?.native) window.EnkaiNativeInvites?.onOpen(openInvitation);
+});
 
 function downloadCalendar(meal) {
   if (!meal?.selectedTime || !meal.restaurant || !EnkaiTime.validZone(meal.timeZone)) {

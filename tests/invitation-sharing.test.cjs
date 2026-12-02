@@ -2,6 +2,7 @@ const {strict:assert}=require('node:assert');
 const {test}=require('node:test');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const {section,planner,mobile,baseMeal,escape}=require('./helpers/dinner-render.cjs');
 const window={};
 vm.runInNewContext(fs.readFileSync('invitation-sharing.js','utf8'),{window,URL,btoa,Intl,Date});
 const sharing=window.EnkaiInvites;
@@ -59,5 +60,93 @@ test('Every generated preview has server-rendered metadata, an existing JPEG and
     assert.match(html,/og:title/);assert.match(html,/og:image/);assert.match(html,/image\/jpeg/);assert.match(html,/no-referrer/);
     assert(!html.includes(meal.invite));assert(!html.includes('code='));
     const image=fs.readFileSync('assets/invitations/'+venue.id+'.jpg');assert.equal(image[0],255);assert.equal(image[1],216);
+  }
+});
+
+const publicBase='https://kinhai-collab.github.io/nocturne-sao-paulo/';
+const invitePage=fs.readFileSync('invite.js','utf8');
+const code=Buffer.from(meal.invite.replaceAll('-',''),'hex').toString('base64url');
+const appLink='<a href="enkai://invite?code='+code+'">Have Enkai Beta? Open in the app</a>';
+const safari='Version/18.0 Mobile/15E148 Safari/604.1';
+const platforms=[
+  {ua:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) '+safari,show:true},
+  {ua:'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) '+safari,show:true},
+  {ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Version/18.0 Safari/605.1.15',touches:5,show:true},
+  {ua:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Version/18.0 Safari/605.1.15'},
+  {ua:'Mozilla/5.0 (Linux; Android 14) Chrome/129.0 Mobile Safari/537.36'},
+  ...['CriOS','FxiOS','EdgiOS','OPiOS','OPT','OPR'].map(browser=>({ua:'Mozilla/5.0 (iPhone) '+safari+' '+browser+'/129.0'})),
+  {ua:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'},
+  {ua:'Mozilla/5.0 (iPhone) '+safari,native:true},
+];
+function browserContext({ua,touches=0,native=false}) {
+  return {window:native?{Capacitor:{isNativePlatform:()=>true}}:{},navigator:{userAgent:ua,maxTouchPoints:touches}};
+}
+function invitePageContext(platform,path,query) {
+  const redirects=[], help={textContent:''}, webLink={};
+  const location=new URL(path+query,publicBase);
+  location.replace=destination=>redirects.push(destination);
+  const html=fs.readFileSync(path,'utf8');
+  const script=html.match(/<script src="([^"]*invite\.js[^"]*)"/)[1];
+  const document={querySelector:selector=>{
+    if(selector==='#open-invite')return webLink;
+    if(selector==='#invite-help')return help;
+    if(selector==='script[src*="invite.js"]')return {src:new URL(script,location).href};
+    throw Error('Unexpected selector: '+selector);
+  }};
+  vm.runInNewContext(invitePage,{...browserContext(platform),document,location,URL,URLSearchParams,atob});
+  return {redirects,webLink,help};
+}
+
+test('short and restaurant pages immediately redirect to the planner on every browser',()=>{
+  for(const platform of platforms)for(const path of ['i.html','invite/tuju.html']) {
+    const h=invitePageContext(platform,path,'?code='+code+'&theme=after-hours');
+    const web=publicBase+'planner.html?theme=after-hours#invite='+meal.invite;
+    assert.equal(h.webLink.href,web);
+    assert.deepEqual(h.redirects,[web]);
+  }
+  const legacy=invitePageContext(platforms[0],'i.html','?'+code);
+  assert.deepEqual(legacy.redirects,[publicBase+'planner.html#invite='+meal.invite]);
+  const invalid=invitePageContext(platforms[0],'i.html','?code=invalid&theme=supper-club');
+  assert.deepEqual(invalid.redirects,[]);
+  assert.equal(invalid.webLink.href,publicBase+'planner.html?theme=supper-club');
+  assert.match(invalid.help.textContent,/Use the full invitation link/);
+});
+
+test('only signed-out Safari invitation landings gain the secondary link',()=>{
+  function landing(platform) {
+    const context=vm.createContext({...browserContext(platform),invite:meal.invite,inviteError:'',invitationPreview:baseMeal(),credential:'',
+      escape,EnkaiInvites:sharing,dinnerPhotoMarkup:()=>'',dinnerReportButton:()=>''});
+    vm.runInContext(section(mobile,'function invitationLanding(', '\nfunction pastedInviteCode('),context);
+    return context;
+  }
+  const original=landing({ua:'Desktop'}).invitationLanding();
+  for(const platform of platforms) {
+    const context=landing(platform);
+    const html=context.invitationLanding();
+    assert.equal(html,platform.show?original.replace('</small>','</small><p><small>'+appLink+'</small></p>'):original);
+    context.credential='session';
+    assert.doesNotMatch(context.invitationLanding(),/enkai:\/\/invite|Have Enkai Beta/);
+  }
+  const context=landing(platforms[0]);
+  context.invite='invalid';
+  assert.equal(context.invitationLanding(),original);
+  for(const value of ['',code.slice(1),code+'x','"'+code.slice(1)])assert.equal(context.betaInviteLink(value),'');
+  assert.doesNotMatch(fs.readFileSync('planner.html','utf8'),/<script[^>]+src="[^"]*\binvite\.js\b/);
+});
+
+test('the planner shares public HTTPS links from the app and keeps the current web base and live previews',()=>{
+  for(const native of [true,false]) {
+    const base=native?publicBase:'https://web.example/another-path/';
+    const context=vm.createContext({window:{EnkaiNativeApp:native?{native}:undefined,
+      POLL_CONFIG:{invitePreviewBase:'https://enkai-invites.vercel.app/i'}},EnkaiInvites:sharing,
+      location:{href:native?'capacitor://localhost/index.html':base+'planner.html?view=polls'},
+      document:{body:{dataset:{plannerTheme:'after-hours'}}},guideVenue:()=>({id:'tuju'})});
+    vm.runInContext(section(planner,'function inviteUrl(', '\nfunction invitationMessage('),context);
+    const query='?code='+code+'&theme=after-hours';
+    assert.equal(context.inviteUrl(meal),base+'invite/tuju.html'+query);
+    assert.equal(context.inviteUrl({...meal,restaurant:''}),base+'i.html'+query);
+    context.guideVenue=()=>null;
+    assert.equal(context.inviteUrl({...meal,version:3,venues:[{name:meal.restaurant,placeId:'place'}]}),
+      'https://enkai-invites.vercel.app/i'+query+'&v=3&image=food1');
   }
 });

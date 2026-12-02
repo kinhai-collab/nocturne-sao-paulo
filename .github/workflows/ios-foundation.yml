@@ -7,10 +7,16 @@ on:
       - 'capacitor.config.json'
       - 'native/**'
       - 'native/enkai-auth-plugin/**'
-      - 'tests/native-signin.test.cjs'
+      - 'tests/native-*.test.cjs'
+      - 'tests/invitation-sharing.test.cjs'
       - 'scripts/build-ios.mjs'
       - 'scripts/configure-ios.mjs'
       - 'planner.js'
+      - 'planner.html'
+      - 'planner-mobile.js'
+      - 'planner-calendar.js'
+      - 'invite.js'
+      - 'invitation-sharing.js'
       - 'tests/ios-foundation.test.cjs'
       - '.github/workflows/ios-foundation.yml'
   workflow_dispatch:
@@ -36,13 +42,20 @@ jobs:
           node --check native/ios-config.js
           node --check native/ios-auth.js
           node --check tests/native-signin.test.cjs
+          node --check tests/native-links.test.cjs
+          node --check tests/native-calendar.test.cjs
+          node --check tests/invitation-sharing.test.cjs
+          node --check invite.js
+          node --check invitation-sharing.js
+          node --check planner-mobile.js
+          node --check planner-calendar.js
           node --check planner.js
       - name: Prepare standalone iOS bundle
         run: npm run ios:assets
       - name: Run native safety and packaging tests
         run: |
           npm run ios:check
-          node --test tests/native-signin.test.cjs
+          node --test tests/native-signin.test.cjs tests/native-links.test.cjs tests/native-calendar.test.cjs tests/invitation-sharing.test.cjs
       - name: Resolve pinned Capacitor dependencies
         run: npm install --no-audit --no-fund --ignore-scripts
       - name: Validate Capacitor CLI configuration

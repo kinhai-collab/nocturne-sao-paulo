@@ -356,7 +356,7 @@ async function handleRequest(req: Request): Promise<Response> {
     if (!remembered && verifiedEmail) await saveCalendarEmail(db,canonical,verifiedEmail);
     if (typeof input.action === 'string' && input.action.startsWith('calendar-')) {
       try {
-        const result=await calendarAction(db,canonical,input);
+        const result=await calendarAction(db,canonical,input,req.headers.get('origin'));
         if(input.action==='calendar-refresh')EdgeRuntime.waitUntil(runCalendarJobs(db).catch(()=>{}));
         return reply(result);
       } catch(error) {return reply({error:error instanceof Error?error.message:'Calendar request failed.'},400);}
