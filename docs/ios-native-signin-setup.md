@@ -20,17 +20,34 @@ authorization codes, or the PKCE verifier into a document, screenshot, or log.
    actual Apple registration. Do not substitute Mira's app record.
 6. Choose **Create**, then copy the new **Client ID** ending in
    `.apps.googleusercontent.com`.
-7. Put that ID in `googleIosClientId` in `native/ios-config.js` and rebuild the
-   app assets. Leave the website's Google client ID unchanged.
+7. Done on Dec 2, 2026: `googleIosClientId` in `native/ios-config.js` is
+   `319988943461-aipkjr4r6cspv3fh229vjp6ib9tktmno.apps.googleusercontent.com`
+   (bundle ID `com.kinhai.enkai.beta`, team `SDJ9ABWBH3`). This is a public
+   identifier, not a secret. Leave the website's Google client ID unchanged.
 8. Together with a later, Kin-approved backend deployment, set the Supabase
-   function secret **GOOGLE_IOS_CLIENT_ID** to the exact same ID. In the
+   function secret **GOOGLE_IOS_CLIENT_ID** to that exact same ID. In the
    Supabase project dashboard, open **Edge Functions → Secrets** (check in the
-   console for the current label). This slice does not set it or deploy anything.
-9. Check the OAuth consent screen's publishing status and test-user list in the
-   console. Add Kin as a test user if required by that project's configuration.
+   console for the current label). Do not set it or deploy until Kin approves.
+9. This iOS client lives in a different Google Cloud project (number
+   `319988943461`) from the website client (`701098268942-...`). The backend
+   accepts both: website tokens must still match the website client, and app
+   tokens must match this iOS client. OpenID `sub` is the Google account's
+   stable ID, so the same person should see the same Enkai data in both.
+   OAuth consent, publishing status and test users are per project, so finish
+   the consent screen in project `319988943461` (not only the website project):
+   - APIs & Services → **OAuth consent screen** (or Google Auth Platform →
+     Branding / Audience). Set the app name (Enkai Beta), a support email and
+     a developer contact.
+   - If **Publishing status** is Testing, add Kin's Google account as a test
+     user, and later each family tester, or users outside that list will be
+     blocked. openid/email/profile are non-sensitive scopes; verification is
+     usually not required while the app stays in testing.
+   - Do **not** enable the Google Calendar API or add calendar scopes on this
+     iOS client. Calendar connection still uses the existing calendar OAuth
+     client and `calendar-callback`.
 
 The app/backend derive the Google return address automatically:
-`com.googleusercontent.apps.<client ID without .apps.googleusercontent.com>:/oauth2redirect`.
+`com.googleusercontent.apps.319988943461-aipkjr4r6cspv3fh229vjp6ib9tktmno:/oauth2redirect`.
 No client secret is used. No Google callback URL type is added to Info.plist;
 the system authentication session handles its callback scheme.
 
