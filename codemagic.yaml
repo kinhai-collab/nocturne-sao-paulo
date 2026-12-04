@@ -65,6 +65,8 @@ workflows:
         bundle_identifier: com.kinhai.enkai.beta
       vars:
         ENKAI_APPLE_TEAM_ID: SDJ9ABWBH3
+        ENKAI_APP_STORE_APPLE_ID: "6843089976"
+        ENKAI_ENABLE_TESTFLIGHT_UPLOAD: "true"
     scripts:
       - name: Confirm Kin approved the Enkai TestFlight upload
         script: |

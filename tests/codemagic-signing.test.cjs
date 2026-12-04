@@ -41,13 +41,27 @@ test('both manual workflows sign for the Enkai bundle on the shared team', () =>
     const signing = section(environment, '      ios_signing:');
     assert.match(signing, /^        bundle_identifier: com\.kinhai\.enkai\.beta$/m);
     assert.match(signing, /^        distribution_type: app_store$/m);
-    assert.match(section(environment, '      vars:'), /^        ENKAI_APPLE_TEAM_ID: SDJ9ABWBH3$/m);
+    const vars = section(environment, '      vars:');
+    assert.match(vars, /^        ENKAI_APPLE_TEAM_ID: SDJ9ABWBH3$/m);
+    if (workflow === release) {
+      assert.equal(vars, [
+        '        ENKAI_APPLE_TEAM_ID: SDJ9ABWBH3',
+        '        ENKAI_APP_STORE_APPLE_ID: "6843089976"',
+        '        ENKAI_ENABLE_TESTFLIGHT_UPLOAD: "true"',
+      ].join('\n'));
+    } else {
+      assert.doesNotMatch(vars, /ENKAI_ENABLE_TESTFLIGHT_UPLOAD|ENKAI_APP_STORE_APPLE_ID/);
+      assert.doesNotMatch(environment, /groups:|enkai_testflight|ENKAI_ENABLE_TESTFLIGHT_UPLOAD|ENKAI_APP_STORE_APPLE_ID/);
+    }
     assert.match(workflow, /^ +xcode-project use-profiles /m);
     assert.match(workflow, /^ +xcode-project build-ipa /m);
   }
   assert.doesNotMatch(yaml, /^\s*triggering\s*:/m);
   assert.doesNotMatch(yaml, /com\.miracopilot\.mira\.lab|6837398055|Kin Lab Internal/);
-  assert.doesNotMatch(yaml, /^\s*(?:ENKAI_ENABLE_SIGNED_PREFLIGHT|ENKAI_ENABLE_TESTFLIGHT_UPLOAD|ENKAI_APP_STORE_APPLE_ID)\s*[:=]/m);
+  assert.doesNotMatch(yaml, /^\s*groups\s*:/m);
+  assert.doesNotMatch(yaml, /enkai_testflight/);
+  assert.doesNotMatch(preflight, /ENKAI_ENABLE_TESTFLIGHT_UPLOAD|ENKAI_APP_STORE_APPLE_ID/);
+  assert.doesNotMatch(yaml, /^\s*ENKAI_ENABLE_SIGNED_PREFLIGHT\s*[:=]/m);
 });
 
 test('signing preflight requires its own approval and produces an IPA artifact only', () => {
@@ -122,7 +136,10 @@ test('signing configuration excludes embedded signing credentials', () => {
 test('documentation distinguishes Mira and Enkai app identities', () => {
   assert.match(docs, /Mira bundle ID: com\.miracopilot\.mira\.lab/);
   assert.match(docs, /Mira App Store Connect Apple app ID: 6837398055/);
-  assert.match(docs, /Enkai App Store Connect Apple app ID: \*\*NOT CREATED \/ NOT VERIFIED\*\*/);
+  assert.match(docs, /Enkai App Store Connect Apple app ID: 6843089976/);
+  assert.match(docs, /ENKAI_APP_STORE_APPLE_ID: "6843089976"/);
+  assert.match(docs, /ENKAI_ENABLE_TESTFLIGHT_UPLOAD: "true"/);
+  assert.doesNotMatch(docs, /enkai_testflight/);
   assert.match(docs, /Mira.*group is not a cross-app group/);
   assert.match(docs, /Enkai Kin/);
   assert.match(docs, /No private keys or signing identities/);

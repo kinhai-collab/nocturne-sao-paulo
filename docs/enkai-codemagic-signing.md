@@ -24,8 +24,8 @@ read or moved.
 
 - Proposed distinct bundle ID: com.kinhai.enkai.beta
 - Apple Team ID to use after portal verification: SDJ9ABWBH3
-- Enkai App Store Connect Apple app ID: **NOT CREATED / NOT VERIFIED**
-- Enkai provisioning profile: **NOT VERIFIED**
+- Enkai App Store Connect Apple app ID: 6843089976
+- Enkai provisioning profile: `enkai_beta_app_store` in Codemagic (certificate `mira_kin_lab_distribution`)
 - Enkai Sign in with Apple capability: **NOT ENABLED / NOT VERIFIED**
 - Enkai native Google/Microsoft login: **IMPLEMENTED LOCALLY / DEVICE TEST PENDING**
 - Enkai signed TestFlight build: **NOT UPLOADED**
@@ -41,8 +41,14 @@ read or moved.
    and that the selected profile belongs to Enkai and team `SDJ9ABWBH3`.
    Stop if the team or bundle ID differs.
 3. Keep Apple credentials and provisioning profiles in the approved Apple
-   and Codemagic stores. Set the workflow variables **only on the Enkai
-   Codemagic app**, never on Mira or in a shared team variable group.
+   and Codemagic stores. Codemagic variable groups require a paid team
+   plan, so do not use a `groups:` entry. The `enkai-ios-testflight`
+   workflow sets `ENKAI_APP_STORE_APPLE_ID: "6843089976"` and
+   `ENKAI_ENABLE_TESTFLIGHT_UPLOAD: "true"` in its yaml `vars`. Kin
+   authorized the first TestFlight upload in her own words at 3:08 AM PT
+   on 4 December 2026 and again the same day. `ENKAI_APPLE_TEAM_ID`
+   stays in yaml as `SDJ9ABWBH3`. The signing preflight workflow does not
+   include the upload flag or Apple ID. Never set these on Mira.
 
 ## Signing preflight
 
@@ -53,20 +59,21 @@ It has no publishing section. The preflight flag enables only this workflow.
 
 ## First TestFlight upload for Kin
 
-1. Create **Enkai's own App Store Connect record** for
-   `com.kinhai.enkai.beta` under team `SDJ9ABWBH3`. Open that record's App
-   Information and copy its numeric **Apple ID** into the Enkai app variable
-   `ENKAI_APP_STORE_APPLE_ID`. Refuse Mira's ID (`6837398055`), a blank or
-   nonnumeric value, or a mismatched team. Verify the record's bundle ID
-   before using the number to look up Enkai's builds.
+1. **Enkai's own App Store Connect record** for `com.kinhai.enkai.beta`
+   under team `SDJ9ABWBH3` uses numeric Apple ID `6843089976`, set in the
+   `enkai-ios-testflight` workflow as `ENKAI_APP_STORE_APPLE_ID: "6843089976"`.
+   Refuse Mira's ID (`6837398055`), a blank or nonnumeric value, or a
+   mismatched team. Verify the record's bundle ID before using the number
+   to look up Enkai's builds.
 2. In the **Enkai** record, open **TestFlight → Internal Testing** and create
    the group **Enkai Kin** with that exact spelling. Add only Kin. **Kin Lab
    Internal** belongs to Mira. Mira's group is not a cross-app group.
-3. Obtain **Kin's explicit approval before anyone starts the first upload**.
-   After approval, set `ENKAI_ENABLE_TESTFLIGHT_UPLOAD=true` on Enkai. In the
-   Codemagic UI, select Enkai's `enkai-ios-testflight` workflow and the
-   approved revision, then start it manually. Leave this upload flag unset
-   when only the signing preflight is intended.
+3. Kin authorized the first TestFlight upload in her own words at 3:08 AM
+   PT on 4 December 2026 and again the same day. The `enkai-ios-testflight`
+   yaml therefore sets `ENKAI_ENABLE_TESTFLIGHT_UPLOAD: "true"`, which
+   satisfies the workflow's upload gate. In the Codemagic UI, select that
+   workflow and the approved revision, then start it manually. Do not put
+   the upload flag on the signing preflight workflow.
 4. The workflow queries TestFlight using `ENKAI_APP_STORE_APPLE_ID` and adds
    one to the latest build number. An empty or non-integer result gives a
    starting value of zero and a build number of one. The IPA export uses
