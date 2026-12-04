@@ -80,10 +80,13 @@ It has no publishing section. The preflight flag enables only this workflow.
    `--custom-export-options='{"testFlightInternalTestingOnly": true}'` to
    restrict the binary to internal testing and avoid external beta review.
 5. After upload and processing, confirm the build appears under the Enkai
-   record, then open **Enkai Kin** and verify that Kin can see that build.
-   If **Enkai Kin** does not exist yet, the IPA upload can succeed while
-   group assignment fails. Create the group under Enkai's record and
-   assign the processed build to it in App Store Connect.
+   record. The workflow does not set `beta_groups`; Codemagic's API cannot
+   add a build to an internal group created without automatic distribution,
+   and that assignment was failing post-processing. Kin adds each processed
+   build to **Enkai Kin** by hand in App Store Connect (TestFlight →
+   Internal Testing). To have future uploads assigned automatically, recreate
+   **Enkai Kin** with automatic distribution and restore `beta_groups` later.
+   Verify that Kin can see and install the build.
 
 ## External or family testing
 

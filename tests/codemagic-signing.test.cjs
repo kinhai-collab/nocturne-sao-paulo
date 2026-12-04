@@ -115,15 +115,14 @@ test('release exports for internal testing and increments the Enkai build before
   }
 });
 
-test('publishing uses the integration and assigns only the Enkai Kin TestFlight group', () => {
+test('publishing submits to TestFlight without assigning a beta group', () => {
   assert.equal((yaml.match(/^\s*publishing\s*:/gm) || []).length, 1);
   assert.deepEqual(section(release, '    publishing:').split('\n'), [
     '      app_store_connect:',
     '        auth: integration',
     '        submit_to_testflight: true',
-    '        beta_groups:',
-    '          - Enkai Kin',
   ]);
+  assert.doesNotMatch(yaml, /beta_groups/);
   assert.doesNotMatch(yaml, /^\s*submit_to_app_store\s*:/m);
 });
 
