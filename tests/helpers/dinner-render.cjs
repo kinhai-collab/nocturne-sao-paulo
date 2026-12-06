@@ -66,7 +66,7 @@ function dashboardHarness(meals = [], options = {}) {
     state: { meals }, credential: options.credential ?? 'session',
     socialData: { invitations: options.invitations || [] },
     calendarOnboardingMarkup: () => '', invitationsMarkup: () => '',
-    root: { innerHTML: '' }, document: { querySelector: () => ({}), querySelectorAll: () => [] },
+    root: { innerHTML: '', querySelector: () => null }, document: { querySelector: () => ({}), querySelectorAll: () => [] },
     restoringSignIn: false, invite: null, view: options.view || 'dashboard',
     readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {},
     privateImportMarkup: () => '', discoverView: () => '<p>Discover</p>',

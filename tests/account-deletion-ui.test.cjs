@@ -93,6 +93,8 @@ test('deletion is single-submit and clears both Enkai sessions, drafts, legacy p
     'enkai-private-places-v1':'{"version":1,"importChunks":[{"id":"old-import"}],"lists":[{"places":[{"name":"Old place"}]}]}',
     'nocturne-planner-preview-v1':'{"wishes":[{"name":"Old place"}]}','mesa-favorites':'["old-place"]',
     'nocturne-beyond-saved':'["old-place"]','nocturne-ontario-saved':'["old-place"]',
+    'enkai-guide-imported-v1:account-A':'{"mesa-favorites:old-place":true}',
+    'enkai-guide-imported-v1:account-B':'{"nocturne-beyond-saved:old-place":true}',
     'enkai-planning-preferences-v1':'{}','enkai-recent-connections-v1':'{}','enkai-calendar-offer-seen':'1',
     ...otherStorage})) page.localStorage.setItem(key,value);
   for (const key of ['enkai-tab-session','enkai-plan-draft','enkai-response-draft','nocturne-microsoft-flow']) page.sessionStorage.setItem(key,'saved');

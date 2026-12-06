@@ -4,14 +4,18 @@ const planDraftKey = 'enkai-plan-draft';
 const responseDraftKey = 'enkai-response-draft';
 let wizardStep = 0;
 let responseReceipt = '';
+const guideImportMarkerPrefix = 'enkai-guide-imported-v1:';
+let guideImportInFlight = false;
 function syncGuideSaves() {
-  // Existing device guide hearts are never uploaded on account load. Account
-  // saves use the explicit save control; device lists move only after Move.
-  if (credential) { state.wishes = []; return; }
+  if (credential) {
+    state.wishes = [];
+    if (!accountListsCurrent() || !accountPlaces.loaded || listsReadOnly() || guideImportInFlight) return;
+  }
   const favourites={};
   for(const key of ['mesa-favorites','nocturne-beyond-saved','nocturne-ontario-saved']) {
     try {favourites[key]=new Set(JSON.parse(localStorage.getItem(key)||'[]'));} catch {favourites[key]=new Set();}
   }
+  if (credential) return importAccountGuideSaves(favourites);
   const data=placeLists();
   data.guideSeen ||= {};
   let changed=false;
@@ -27,6 +31,39 @@ function syncGuideSaves() {
   }
   if(changed)try {persistPlaceLists();} catch {message('This browser could not save your changes.');}
   state.wishes=data.lists.flatMap(l=>l.places);
+}
+async function importAccountGuideSaves(favourites) {
+  const owner = accountPlaces, account = owner.account;
+  const stillCurrent = () => owner === accountPlaces && owner.account === account && accountListsCurrent();
+  const markerKey = guideImportMarkerPrefix + account;
+  guideImportInFlight = true;
+  try {
+    for (const venue of window.ENKAI_VENUES || []) {
+      if (!favourites[venue.savedKey]?.has(venue.id)) continue;
+      const key = venue.savedKey + ':' + venue.id;
+      if (readDevice(markerKey, {})[key] === true) continue;
+      const place = {name:venue.name, location:venue.location || ''};
+      if (!findSavedPlace(place)) {
+        let list = owner.data.lists.find(l => l.name.toLowerCase() === 'places to try');
+        if (!list) {
+          list = await createPlaceList('Places to try');
+          if (!stillCurrent()) return;
+        }
+        // Creating a list returns a fresh snapshot, which may include a concurrent save.
+        if (!findSavedPlace(place)) {
+          await accountListWrite('list-save', {id:list.id, version:list.version, place});
+          if (!stillCurrent()) return;
+        }
+      }
+      writeDevice(markerKey, {...readDevice(markerKey, {}), [key]:true});
+    }
+  } catch {
+    // Keep completed receipts. Retry the unmarked hearts on the next list load.
+  } finally {
+    guideImportInFlight = false;
+    // A different session may have finished loading its lists while this write was pending.
+    if (owner !== accountPlaces && accountListsCurrent()) syncGuideSaves();
+  }
 }
 function updateSelectedRestaurants() {
   const input=panel.querySelector('[name=restaurants]'),target=panel.querySelector('[data-selected-restaurants]');

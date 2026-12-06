@@ -60,13 +60,16 @@ async function loadAccountPlaceLists() {
   const epoch = placeListsEpoch;
   accountPlaces.busy = true;
   refreshPrivateSaveControls();
-  try { acceptAccountPlaces(await listRequest('lists-get')); return true; }
+  try { acceptAccountPlaces(await listRequest('lists-get')); }
   catch (error) { if (epoch === placeListsEpoch && error.message !== 'session_changed') accountPlaces.offline = true; return false; }
   finally { if (epoch === placeListsEpoch) { accountPlaces.busy = false; render(); refreshPrivateSaveControls(); } }
+  void syncGuideSaves();
+  return true;
 }
 async function accountListWrite(action, payload) {
   if (listsReadOnly()) throw Error(placeSyncCopy);
   const epoch = placeListsEpoch;
+  let ownsBusy = true;
   accountPlaces.busy = true;
   refreshPrivateSaveControls();
   try {
@@ -77,6 +80,8 @@ async function accountListWrite(action, payload) {
     if (error.message === 'session_changed') throw error;
     if (error.message === 'stale') {
       // Keep the form open; its captured version must never become a fresh write.
+      // The reload releases its own lock and may start a background guide save.
+      ownsBusy = false;
       accountPlaces.busy = false;
       await loadAccountPlaceLists();
       if (epoch !== placeListsEpoch) throw Error('session_changed');
@@ -87,7 +92,7 @@ async function accountListWrite(action, payload) {
       import_limit:'Could not move these lists. Use names up to 60 characters and notes up to 200 characters, including merged notes.',
       unavailable:'This list is unavailable.'};
     throw Error(copy[error.message] || (accountPlaces.offline ? placeSyncCopy : error.message));
-  } finally { if (epoch === placeListsEpoch) { accountPlaces.busy = false; if (typeof view !== 'undefined' && view === 'wishlist') render(); refreshPrivateSaveControls(); } }
+  } finally { if (ownsBusy && epoch === placeListsEpoch) { accountPlaces.busy = false; if (typeof view !== 'undefined' && view === 'wishlist') render(); refreshPrivateSaveControls(); } }
 }
 function deviceImportData() {
   const data = devicePlaceLists();
@@ -213,8 +218,11 @@ function deletePlaceList(id) {
   persistPlaceLists();
 }
 function sameSavedPlace(a, b) {
-  return a.placeId && b.placeId ? a.placeId === b.placeId :
-    a.name.toLocaleLowerCase() === b.name.toLocaleLowerCase() && a.location === b.location;
+  if (a.placeId && b.placeId) return a.placeId === b.placeId;
+  if (a.name.toLocaleLowerCase() !== b.name.toLocaleLowerCase()) return false;
+  // Account list-save matches locations case-insensitively.
+  return a.location === b.location || Boolean(credential &&
+    (a.location || '').toLocaleLowerCase() === (b.location || '').toLocaleLowerCase());
 }
 function findSavedPlace(place) {
   for (const list of placeLists().lists) {
@@ -307,7 +315,7 @@ function emptyPlaceListMarkup() {
   return '<p class="muted">Add a restaurant you’d like to visit. You can also save restaurants from the restaurant shortlist in Discover.</p><button type="button" data-view="discover">Explore restaurants</button>';
 }
 function fromYourListsMarkup() {
-  syncGuideSaves();
+  if (!credential) syncGuideSaves();
   return '<details><summary>From your lists</summary><p>' + placeStorageCopy() + '</p>' + placeSyncMarkup() + privateImportMarkup() + placeLists().lists.map(list => '<div class="stack"><h4>' + escape(list.name) + '</h4>' +
     list.places.map(p => '<button type="button" data-action="private-use-place" data-list="' + escape(list.id) + '" data-id="' + escape(p.id) + '">' + escape(p.name) + '</button>').join('') + '</div>').join('') + '</details>';
 }

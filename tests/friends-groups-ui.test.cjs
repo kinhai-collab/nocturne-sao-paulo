@@ -28,7 +28,7 @@ function harness(responses = {}) {
     pendingMealId:null,activeMeal:null,guideBooking:null,view:'dashboard',lastMealRefresh:0,
     location:{href:'https://synthetic.invalid/planner.html',hash:''},history:{pushState(){},replaceState(){}},
     show(title,html){screens.push({title,html});panel.innerHTML=html;panel.open=true;},
-    message:text=>messages.push(text),render(){},persistOpenDraft(){},loadDinnerPhoto(){},startNotifications(){},
+    message:text=>messages.push(text),render(){},persistOpenDraft(){},loadDinnerPhoto(){},startNotifications(){},syncGuideSaves(){},
     dinnerPhotoMarkup:()=>'',setMealAddress(value){context.pendingMealId=value;},
     mealDetails(meal){screens.push({meal});context.activeMeal=meal;},calendarOnboardingMarkup:()=>'',
     api:async(action,payload={})=>{
@@ -459,9 +459,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261205/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261205/);
-  assert.match(html,/planner-notifications\.js\?v=20261205/);
+  assert.match(html,/planner-social\.js\?v=20261206/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261206/);
+  assert.match(html,/planner-notifications\.js\?v=20261206/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

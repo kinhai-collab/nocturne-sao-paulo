@@ -77,7 +77,7 @@ test('native sign-in uses the common panel and guards all browser-only providers
   assert.match(source,/async function startMicrosoft\(linking\) \{\s+if \(window\.EnkaiNativeApp\?\.native\)/);
   assert.match(source,/async function startSignIn\([^\n]+\) \{\s+if \(window\.EnkaiNativeApp\?\.native\)/);
   assert.match(source,/if \(!window\.EnkaiNativeApp\?\.native && !window\.google\?\.accounts\?\.id\)/);
-  assert.match(source,/if \(!window\.EnkaiNativeApp\?\.native\) startSignIn\(false, false, true\)/);
+  assert.match(source,/if \(!window\.EnkaiNativeApp\?\.native\) startSignIn\(false, rememberSelected\(\), true\)/);
   for(const file of ['ios-shell.js','ios-auth.js','ios-config.js','ios-invites.js']) {
     const native=fs.readFileSync(path.join(root,'native',file),'utf8');
     assert.doesNotMatch(native,/access_token=|id_token=|Bearer/i);

@@ -22,7 +22,7 @@ const rememberedSessionKey = 'nocturne-planner-session';
 const tabSessionKey = 'enkai-tab-session';
 let credential = '';
 let lastMealRefresh = 0;
-let autoRefreshing = false;
+let dashboardRefreshing = false;
 let restoringSignIn = false;
 const agentChecks = new Map();
 const hostChoices = new Map();
@@ -110,6 +110,8 @@ function clearSignedInView() {
 function finishSignOut() {
   forgetSession();
   credential = '';
+  // Discard account reads started while the saved session was being revoked.
+  clearSocialData();
   try { sessionStorage.removeItem(planDraftKey); sessionStorage.removeItem(responseDraftKey); } catch {}
   state.meals = [];
   calendarAccount=null;calendarStatusAt=0;calendarChecks.clear();
@@ -122,7 +124,8 @@ function finishSignOut() {
   render();
 }
 
-const rememberSelected = () => panel.querySelector('[data-remember-me]')?.checked === true;
+const rememberSelected = (fallback = true) =>
+  panel.querySelector('[data-google-remember], [data-remember-me]')?.checked ?? fallback;
 let provider = 'google';
 const microsoftFlowKey = 'nocturne-microsoft-flow';
 let microsoftClient;
@@ -158,6 +161,12 @@ if (openSignIn) {
 const endpoint = new URL('meal-planner', window.POLL_CONFIG.endpoint).href;
 
 async function api(action, payload = {}) {
+  pendingPlannerRequests++;
+  try { return await plannerRequest(action, payload); }
+  finally { pendingPlannerRequests--; }
+}
+let pendingPlannerRequests = 0;
+async function plannerRequest(action, payload) {
   const session = credential;
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -166,7 +175,7 @@ async function api(action, payload = {}) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.ok && action === 'list' && !Array.isArray(data)) throw Error('Could not load your meals.');
-  if (response.status === 401 && !['signout','delete-account'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
+  if (response.status === 401 && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
     state.meals = [];
@@ -187,22 +196,50 @@ async function api(action, payload = {}) {
   }
   return data;
 }
-async function refresh(inBackground = false) {
+async function refresh(inBackground = false, canApply) {
   const currentCredential = credential;
+  const request = ++mealRefreshId;
   const meals = await api('list');
-  if (credential !== currentCredential || (inBackground && requestInFlight)) return;
+  if (credential !== currentCredential || (inBackground && requestInFlight) ||
+      (canApply && (request !== mealRefreshId || !canApply()))) return false;
   state.meals = meals;
   lastMealRefresh = Date.now();
   render();
+  return true;
 }
-async function refreshOnReturn() {
-  if (!credential || document.hidden || panel.open || requestInFlight || autoRefreshing ||
-      !['dashboard', 'polls'].includes(view) || Date.now() - lastMealRefresh < 60_000) return;
-  autoRefreshing = true;
-  try { await refresh(true); loadSocialInvitations(); }
-  catch { /* Keep the current plans visible when a background refresh fails. */ }
-  finally { autoRefreshing = false; }
+let mealRefreshId = 0;
+function dashboardCanRefresh() {
+  return credential && !restoringSignIn && !signingIn && !invite && !document.hidden &&
+    !panel.open && view === 'dashboard' && !document.querySelector('dialog[open], #planner form');
 }
+async function refreshOnReturn(manual = false) {
+  if (!dashboardCanRefresh() || dashboardRefreshing) return;
+  if (requestInFlight || pendingPlannerRequests) {
+    if (manual) message('Finishing another request. Try Refresh again in a moment.');
+    return;
+  }
+  if (!manual && Date.now() - lastMealRefresh < 30_000) return;
+  const session = credential;
+  lastMealRefresh = Date.now();
+  dashboardRefreshing = true;
+  paintDashboardRefresh();
+  try {
+    const canApply = () => session === credential && !requestInFlight && dashboardCanRefresh();
+    if (await refresh(true, canApply) && canApply()) {
+      if (manual) message('Dinners refreshed.');
+      else loadSocialInvitations(canApply);
+    }
+  } catch {
+    if (manual && session === credential && dashboardCanRefresh()) message('Couldn’t refresh dinners. Try again.');
+  } finally {
+    dashboardRefreshing = false;
+    paintDashboardRefresh();
+  }
+}
+// Check for existing requests before the calendar and notification visibility handlers start theirs.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshOnReturn(); }, true);
+window.addEventListener('pageshow', event => { if (event.persisted) refreshOnReturn(); }, true);
+window.Capacitor?.Plugins?.App?.addListener?.('resume', () => refreshOnReturn())?.catch?.(() => {});
 async function finishSignIn() {
   const session = credential;
   if (!session) return;
@@ -307,13 +344,13 @@ function chooseSignIn() {
     ${invite && !invitationPreview?.hostRemoved ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
     ${window.EnkaiNativeApp?.native ? '<button type="button" data-action="signin">Continue with Google</button>' : '<div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>'}
     <button type="button" data-action="microsoft">Continue with Outlook / Microsoft</button><small>Use a personal Outlook, Hotmail or Microsoft account.</small>
-    <label class="option"><input type="checkbox" data-remember-me><span>Keep me signed in for 30 days</span></label>
+    <label class="option"><input type="checkbox" data-remember-me checked><span>Keep me signed in for 30 days</span></label>
     <small>Otherwise, you’ll stay signed in in this tab for up to 24 hours. <a href="privacy.html">Privacy</a></small>
   </div>`);
-  if (!window.EnkaiNativeApp?.native) startSignIn(false, false, true);
+  if (!window.EnkaiNativeApp?.native) startSignIn(false, rememberSelected(), true);
 }
 
-async function startSignIn(linking = false, remember = rememberSelected(), inline = false) {
+async function startSignIn(linking = false, remember = rememberSelected(!linking), inline = false) {
   if (window.EnkaiNativeApp?.native)
     return nativeSignIn(linking ? 'microsoft' : 'google', remember, linking);
   if (signingIn) return;
@@ -347,7 +384,7 @@ async function startSignIn(linking = false, remember = rememberSelected(), inlin
             if (panel.open) panel.close();
             message('Accounts linked. Both sign-in methods now open the same planner.');
           } else {
-            const keepSignedIn = panel.querySelector('[data-google-remember], [data-remember-me]')?.checked === true;
+            const keepSignedIn = rememberSelected(false);
             clearSocialData();
             provider = 'google';
             credential = result.credential;
@@ -447,7 +484,9 @@ function dashboard() {
   if (!credential) return '';
   if (!state.meals.length) return `${invitationsMarkup()}<section class="card stack first-dinner">
     <h2>Your first dinner starts here</h2><p>Choose a place or a date, then share your invitation.</p>
-    <p>Have an invitation link? <button type="button" data-action="open-invite">Open it</button></p></section>`;
+    <p>Have an invitation link? <button type="button" data-action="open-invite">Open it</button></p>
+    <p>Don't see your dinners? If you made them with another sign-in (like Outlook), link that account in Settings → Account to bring them here.</p>
+    <button type="button" data-view="settings">Open Settings</button></section>`;
 
   const now = Date.now();
   const dated = state.meals
@@ -487,16 +526,13 @@ function dashboard() {
     ${past.length ? `<details class="meal-group past-meals"><summary>Past meals</summary><div class="dash-list">${past.map(card).join('')}</div></details>` : ''}</div>`;
 }
 function wishlist() {
-  syncGuideSaves();
+  if (!credential) syncGuideSaves();
   return privateListsMarkup();
 }
 function settings() {
   if (!credential) return '';
-  const link = provider === 'google'
-    ? '<button data-action="link-microsoft">Link Microsoft account</button>'
-    : '<button data-action="link-google">Link Google account</button>';
   return `<div class="stack">
-    <section class="card stack"><h2>Account</h2><div class="row">${link}<button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div></section>
+    <section class="card stack"><h2>Account</h2><div data-account-info>${accountInfoMarkup()}</div><div class="row"><button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div></section>
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
     ${dietCardMarkup()}
@@ -520,6 +556,12 @@ function clearDeletedPlannerData() {
     'enkai-recent-connections-v1', 'mesa-favorites', 'nocturne-beyond-saved', 'nocturne-ontario-saved']) {
     try { localStorage.removeItem(key); } catch {}
   }
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(guideImportMarkerPrefix)) localStorage.removeItem(key);
+    }
+  } catch {}
   try { sessionStorage.removeItem(microsoftFlowKey); } catch {}
   state = structuredClone(blank);
   activeWish = null;
@@ -580,7 +622,8 @@ function render() {
   root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
-    ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}</section>
+    ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
+    ${credential && view==='dashboard' && !invite ? '<button type="button" data-action="refresh-dinners">Refresh</button>' : ''}</section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
       '<div class="dash-list">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
@@ -589,7 +632,18 @@ function render() {
     else button.removeAttribute('aria-current');
   });
   syncPinnedActionLayout();
-  if(view==='settings'&&!invite)loadOwnDiet(root.querySelector('[data-own-diet]'));
+  paintDashboardRefresh();
+  if (view === 'settings' && !invite) {
+    loadAccountInfo(root.querySelector('[data-account-info]'));
+    loadOwnDiet(root.querySelector('[data-own-diet]'));
+  }
+}
+function paintDashboardRefresh() {
+  const button = root.querySelector('[data-action=refresh-dinners]');
+  if (!button) return;
+  button.disabled = dashboardRefreshing;
+  button.setAttribute('aria-busy', String(dashboardRefreshing));
+  button.textContent = dashboardRefreshing ? 'Refreshing…' : 'Refresh';
 }
 
 function timeZoneSelector(selected = '') {
@@ -1220,6 +1274,7 @@ document.addEventListener('click', event=>{
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   if(action?.startsWith('private-')) {try {Promise.resolve(privateAction(action,id,button)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   switch(action) {
+    case 'refresh-dinners': refreshOnReturn(true); break;
     case 'open-invite': openInviteForm(); break;
     case 'close': if (deviceSheet) closeDeviceSheet(); else if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
     case 'retry-invite': loadInvitation(); break;

@@ -22,6 +22,19 @@ test('R1: compact signed-in heading keeps planning beside the title and the draf
   }
 });
 
+test('only an empty signed-in dashboard offers account linking guidance and a Settings button', () => {
+  const hint = "Don't see your dinners? If you made them with another sign-in (like Outlook), link that account in Settings → Account to bring them here.";
+  const button = '<button type="button" data-view="settings">Open Settings</button>';
+  for (const [meals, credential, expected] of [
+    [[], 'session', true], [[], '', false], [[meal('Dinner', null)], 'session', false],
+  ]) {
+    const h = dashboardHarness(meals, {credential});
+    h.render();
+    assert.equal(h.root.innerHTML.includes(hint), expected);
+    assert.equal(h.root.innerHTML.includes(button), expected);
+  }
+});
+
 test('R2/R3: earliest eligible Next up is unique; remaining dinners group and sort with stable undated order', () => {
   const h = dashboardHarness([
     meal('later', '2026-12-10T00:00:00Z'), meal('undated-B', null),
@@ -178,10 +191,10 @@ test('R9: all HTML assets and preview generator use the current cache version', 
   let versions = 0;
   for (const file of [...visit('.'), 'scripts/build_invite_previews.py']) {
     for (const [, version] of fs.readFileSync(file, 'utf8').matchAll(/\bv=(\d+)/g)) {
-      assert.equal(version, '20261205', file);
+      assert.equal(version, '20261206', file);
       versions++;
     }
   }
   assert(versions > 100);
-  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261205/);
+  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261206/);
 });

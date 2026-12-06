@@ -163,8 +163,8 @@ async function checkDinnerCalendar(meal,force=false) {
     calendarChecks.set(key,{at:Date.now(),data});paintCalendarChecks(meal,data);
   }catch {if(session===credential)paintCalendarChecks(meal,{status:'unavailable'});}
 }
-async function refreshCalendars(force=false) {
-  if(!credential||calendarRefreshing||requestInFlight)return;
+async function refreshCalendars(force=false, {calendarOnly=false}={}) {
+  if(!credential||calendarRefreshing||requestInFlight||(calendarOnly&&panel.open))return;
   const session=credential;
   calendarRefreshing=true;
   const previous=[];
@@ -188,6 +188,8 @@ async function refreshCalendars(force=false) {
       if(session!==credential)return;
       calendarQueueAt=Date.now();
     }
+    // The dashboard's foreground listener owns the throttled dinner reload.
+    if(calendarOnly)return;
     await refresh(true);
     if(session!==credential)return;
     if(id&&detail&&panel.open&&activeMeal?.id===id&&panel.querySelector('.dinner-detail')===detail) {
@@ -225,5 +227,5 @@ document.addEventListener('touchend',event=>{
   if(calendarTouchStart!==null&&event.changedTouches[0]?.clientY-calendarTouchStart>100)refreshCalendars(true);
   calendarTouchStart=null;
 },{passive:true});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCalendars();});
-window.addEventListener('pageshow',event=>{if(event.persisted)refreshCalendars();});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCalendars(false,{calendarOnly:true});});
+window.addEventListener('pageshow',event=>{if(event.persisted)refreshCalendars(false,{calendarOnly:true});});

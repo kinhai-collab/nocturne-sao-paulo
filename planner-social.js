@@ -2,6 +2,7 @@
 
 // Social records and selections live only in memory, never in meal details or drafts.
 let socialEpoch = 0;
+let accountInfoCache = null;
 let socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
 let socialPickers = new WeakMap();
 let socialConfirmation = null;
@@ -99,11 +100,41 @@ async function dietSearchPayload(form) {
 function clearSocialData() {
   if(typeof clearNotifications==='function')clearNotifications();
   socialEpoch++;
+  accountInfoCache = null;
   socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
   socialPickers = new WeakMap();
   socialConfirmation = null;
   connectionReceipt = null;
   socialReport = null;
+}
+function accountInfoMarkup(info = null) {
+  const method = (info?.provider || provider) === 'microsoft' ? 'Microsoft' : 'Google';
+  const otherMethod = method === 'Google' ? 'Microsoft' : 'Google';
+  const identity = info?.email ? 'Signed in as ' + escape(info.email) + ' with ' + method : 'Signed in with ' + method;
+  const link = info?.linked ? '<p>Also linked: ' + otherMethod + '</p>' :
+    '<button data-action="link-' + otherMethod.toLowerCase() + '">Link ' + otherMethod + ' account</button>';
+  return '<p>' + identity + '</p>' + link;
+}
+async function loadAccountInfo(container) {
+  const session = credential;
+  if (!container || !session) return;
+  if (accountInfoCache?.session !== session) {
+    accountInfoCache = {session, request: api('account-info')};
+  }
+  const current = accountInfoCache;
+  try {
+    const info = await current.request;
+    if (credential !== session || current !== accountInfoCache) return;
+    if (!['google', 'microsoft'].includes(info?.provider) || typeof info.linked !== 'boolean' ||
+        (info.email !== null && typeof info.email !== 'string')) {
+      accountInfoCache = null;
+      return;
+    }
+    if (container.isConnected) container.innerHTML = accountInfoMarkup(info);
+  } catch {
+    // Keep the provider-only Settings card, and retry on the next visit.
+    if (current === accountInfoCache) accountInfoCache = null;
+  }
 }
 async function socialRequest(action, payload = {}) {
   if(!credential)throw Error('session_changed');
@@ -133,12 +164,12 @@ function invitationsMarkup() {
   return '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item=>
     '<article class="card row spread"><p>'+escape(item.hostName)+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
 }
-async function loadSocialInvitations() {
+async function loadSocialInvitations(canRender) {
   if(!credential)return;
   try {
     const rows=await socialRequest('invitations-list');
     socialData.invitations=(Array.isArray(rows)?rows:[]).filter(row=>socialId(row.invite)).map(row=>({invite:row.invite,hostName:socialName(row.hostName),title:socialName(row.title)}));
-    render();
+    if(!canRender || canRender())render();
   } catch { /* The dinner dashboard still works without invitations. */ }
 }
 function socialButton(action, id, label) {

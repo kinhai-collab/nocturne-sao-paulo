@@ -83,7 +83,7 @@ function homeHarness(meals = []) {
   const settingsButton = {}, storage = new Map();
   const context = vm.createContext({ escape, URL, URLSearchParams, Intl, Date,
     credential: 'session', state: { meals, wishes: [], people: [], busy: [] }, view: 'dashboard',
-    restoringSignIn: false, invite: null, provider: 'google', root: { innerHTML: '' }, panel: { open: false },
+    restoringSignIn: false, invite: null, provider: 'google', root: { innerHTML: '', querySelector: () => null }, panel: { open: false },
     document: { querySelector: () => settingsButton, querySelectorAll: () => [] },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     readPlanDraft: () => null, syncPinnedActionLayout() {}, calendarSettingsMarkup: () => '',

@@ -39,15 +39,20 @@ function harness({native = true, config = {}, plugin, fetcher} = {}) {
 }
 function plannerHarness(h = harness()) {
   const notices = [], effects = [], panel = {open: true, innerHTML: 'sign-in panel', close() {this.open = false;},
-    querySelector: () => ({checked: true})};
-  Object.assign(h.context, {panel, notices, effects, show: (title, html) => {panel.title = title; panel.innerHTML = html;},
+    querySelector: selector => selector.includes('remember') ? panel.remember : null};
+  Object.assign(h.context, {panel, notices, effects, show: (title, html) => {
+    panel.title = title; panel.innerHTML = html;
+    const input = html.match(/<input\b[^>]*data-(?:google-remember|remember-me)\b[^>]*>/)?.[0];
+    panel.remember = input ? {checked: /\bchecked\b/.test(input)} : null;
+  },
     message: text => notices.push(text), clearSocialData: () => effects.push('clearSocialData'),
     clearAccountPlaceLists: () => effects.push('clearAccountPlaceLists'), render: () => effects.push('render'),
     refresh: async () => effects.push('refresh'), loadAccountPlaceLists: async () => effects.push('loadAccountPlaceLists'),
     loadSocialInvitations: () => effects.push('loadSocialInvitations'), startNotifications: () => effects.push('startNotifications'),
-    finishSignIn: async () => effects.push('finishSignIn'), rememberSelected: () => true});
+    finishSignIn: async () => effects.push('finishSignIn')});
   vm.runInContext(`let provider='google', credential='', signingIn=false, invite=null, microsoftClient;
     const rememberedSessionKey='nocturne-planner-session', tabSessionKey='enkai-tab-session';
+    ${planner.slice(planner.indexOf('const rememberSelected'), planner.indexOf('let provider ='))}
     ${planner.slice(planner.indexOf('function savedSession()'), planner.indexOf('async function restoreSession()'))}
     ${planner.slice(planner.indexOf('async function getMicrosoftClient()'), planner.indexOf('const escape ='))}`, h.context);
   return {...h, notices, effects, panel, run: code => vm.runInContext(code, h.context)};
@@ -132,6 +137,41 @@ test('planner stores only the Enkai session with website keys/shape in the selec
     assert.equal(other.values.size, 0); assert.equal(other.writes.length, 0);
     assert.equal(h.run('credential'), token); assert.equal(h.run('provider'), 'microsoft');
     assert.deepEqual(h.effects, ['clearSocialData', 'finishSignIn']);
+  }
+});
+
+test('both native sign-in buttons use the initially checked or manually unchecked remember choice', async () => {
+  for (const start of ['startSignIn()', 'startMicrosoft(false)']) {
+    for (const persistent of [true, false]) {
+      const h = plannerHarness();
+      h.run('chooseSignIn()');
+      assert.equal(h.panel.remember.checked, true);
+      if (!persistent) h.panel.remember.checked = false;
+      await h.run(start);
+      assert.equal(h.requests[0].body.persistent, persistent);
+      assert.equal(h.run('savedSession().persistent'), persistent);
+    }
+  }
+});
+
+test('both web Google checkboxes default to checked and use the selection at sign-in', async () => {
+  for (const start of ['chooseSignIn()', 'startSignIn()']) {
+    for (const persistent of [true, false]) {
+      const h = plannerHarness(harness({native: false}));
+      let callback;
+      h.window.google = {accounts: {id: {initialize: config => {callback = config.callback;}, renderButton() {}}}};
+      Object.assign(h.context, {google: h.window.google, document: {querySelector: () => null},
+        api: async (action, payload) => {
+          assert.equal(action, 'remember');
+          assert.equal(payload.persistent, persistent);
+          return {token};
+        }});
+      await h.run(start);
+      assert.equal(h.panel.remember.checked, true);
+      if (!persistent) h.panel.remember.checked = false;
+      await callback({credential: 'provider-token'});
+      assert.equal(h.run('savedSession().persistent'), persistent);
+    }
   }
 });
 

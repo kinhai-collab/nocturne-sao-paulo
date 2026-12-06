@@ -31,7 +31,7 @@ function harness({storage=new Map(),signedIn=true}={}) {
   });
   const responses={};
   vm.runInContext(source,context);
-  vm.runInContext(section(mobile,'function syncGuideSaves(', '\nfunction updateSelectedRestaurants('),context);
+  vm.runInContext(section(mobile,'const guideImportMarkerPrefix', '\nfunction updateSelectedRestaurants('),context);
   const control=()=>{
     const followup={innerHTML:'',replaceChildren(){this.innerHTML='';}};
     const button={dataset:{place:JSON.stringify({name:'New Cedar',location:'Toronto',placeId:'new-cedar'})},
@@ -51,7 +51,7 @@ test('PL1/PL3: signed-out lists and long device notes stay synchronous and never
   assert.equal(h.calls.length,0);
 });
 
-test('PL2/PL3: account load never imports; Not now leaves the copy byte-for-byte and asks on next sign-in',async()=>{
+test('PL2/PL3: account load offers to move private device lists; Not now retains the copy and asks on next sign-in',async()=>{
   const data=JSON.stringify(localData()),h=harness({storage:new Map([[deviceKey,data]])});
   await h.context.loadAccountPlaceLists();
   assert.match(h.context.privateImportMarkup(),/Move 1 places from this device to your account\?[\s\S]*>Move<[\s\S]*>Not now</);
@@ -278,17 +278,123 @@ test('PL6: expired identity clears account cache and private editor DOM through 
   assert.equal(h.panel.innerHTML,'');assert.equal(h.context.credential,'');
 });
 
-test('PL5/PL6: guide hearts and legacy save cannot upload or persist account list data',async()=>{
-  const h=harness();await h.context.loadAccountPlaceLists();
-  h.context.window.ENKAI_VENUES=[{name:'Guide secret',location:'City',savedKey:'mesa-favorites',id:'guide'}];
-  h.storage.set('mesa-favorites','["guide"]');
-  h.context.syncGuideSaves();
+const guideMarker='enkai-guide-imported-v1:';
+const settleImports=()=>new Promise(resolve=>setImmediate(resolve));
+function guideAccount(h, account='canonical-A', lists=snapshot().lists) {
+  const data={account,lists:plain(lists)};
+  h.responses['lists-get']=()=>plain(data);
+  h.responses['list-create']=({name})=>{
+    const list={id:id(91),version:1,name,places:[]};
+    data.lists.push(list);
+    return {...plain(data),id:list.id};
+  };
+  h.responses['list-save']=({id:listId,version,place})=>{
+    const list=data.lists.find(l=>l.id===listId);
+    assert.equal(version,list.version);
+    list.places.push({id:id(92+list.places.length),...place});
+    list.version++;
+    return {...plain(data),id:listId};
+  };
+  return data;
+}
+
+test('PL5/PL6: list loads import all three guides once per account, preserving notes, removals and local hearts',async()=>{
+  const h=harness(), data=guideAccount(h);
+  const venues=[
+    {savedKey:'mesa-favorites',id:'cedar',name:'ACCOUNT CEDAR',location:'TORONTO'},
+    {savedKey:'nocturne-beyond-saved',id:'cedar',name:'Account Cedar',location:'Another city'},
+    {savedKey:'nocturne-ontario-saved',id:'patio',name:'Guide patio',location:'City'},
+  ];
+  h.context.window.ENKAI_VENUES=venues;
+  for (const v of venues) h.storage.set(v.savedKey,JSON.stringify([v.id,'unknown']));
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(h.calls.map(c=>c.action),['lists-get','list-create','list-save','list-save']);
+  assert.equal(h.calls[1].payload.name,'Places to try');
+  assert.deepEqual(h.calls.slice(2).map(c=>c.payload.place),venues.slice(1).map(({name,location})=>({name,location})));
+  const marker=Object.fromEntries(venues.map(v=>[v.savedKey+':'+v.id,true]));
+  assert.deepEqual(JSON.parse(h.storage.get(guideMarker+data.account)),marker);
+  assert.equal(h.context.lastPlaceList().id,id(1),'Background imports preserve the last used list');
+  assert.equal(h.context.placeLists().lists[0].places[0].note,'Private account note');
+  for (const v of venues) assert.deepEqual(JSON.parse(h.storage.get(v.savedKey)),[v.id,'unknown']);
+
+  data.lists[1].places.shift(); // Removed from the account, still hearted on the guide.
+  h.storage.set(venues[2].savedKey,'[]'); // Unhearted on the guide, still in the account.
+  h.context.clearAccountPlaceLists();
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.equal(h.calls.length,5);assert.equal(data.lists[1].places[0].name,'Guide patio');
+  const later={savedKey:'mesa-favorites',id:'later',name:'Later place',location:'City'};
+  venues.push(later);h.storage.set(later.savedKey,'["cedar","later"]');
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(h.calls.slice(5).map(c=>c.action),['lists-get','list-save']);
+  assert.equal(h.calls.at(-1).payload.id,data.lists[1].id);
+
   assert.deepEqual(plain(h.context.state.wishes),[]);
-  assert.equal(h.calls.length,1);
   h.context.storageKey='nocturne-planner-preview-v1';
   vm.runInContext(section(planner,'function save(', '\nfunction message('),h.context);
   h.context.save();
-  assert.doesNotMatch(h.storage.get('nocturne-planner-preview-v1'),/Account Cedar|Private account note|Guide secret/);
+  assert.doesNotMatch(JSON.stringify([...h.storage]),/Account patios|Account Cedar|Private account note|Guide patio|Later place/i);
+});
+
+test('PL5: unavailable lists, failed creates and partial saves retry only unmarked guide hearts',async()=>{
+  const h=harness(), data=guideAccount(h);
+  const get=h.responses['lists-get'],create=h.responses['list-create'],save=h.responses['list-save'];
+  const marker=guideMarker+data.account;
+  h.context.window.ENKAI_VENUES=['one','two'].map(id=>({savedKey:'mesa-favorites',id,name:id,location:'Toronto'}));
+  h.storage.set('mesa-favorites','["one","two"]');
+  h.responses['lists-get']=()=>{throw Error('Offline');};
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(h.calls.map(c=>c.action),['lists-get']);assert(!h.storage.has(marker));
+  h.responses['lists-get']=get;
+  h.responses['list-create']=()=>{throw failure('list_limit');};
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert(!h.storage.has(marker));assert.equal(h.calls.at(-1).action,'list-create');
+  h.responses['list-create']=create;
+  h.responses['list-save']=p=>{if(p.place.name==='two')throw Error('Offline');return save(p);};
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(JSON.parse(h.storage.get(marker)),{'mesa-favorites:one':true});
+  h.responses['list-save']=save;
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(JSON.parse(h.storage.get(marker)),{'mesa-favorites:one':true,'mesa-favorites:two':true});
+  assert.deepEqual(h.calls.filter(c=>c.action==='list-save').map(c=>c.payload.place.name),['one','two','two']);
+  assert.equal(h.storage.get('mesa-favorites'),'["one","two"]');
+});
+
+test('PL6: pending guide writes leave list loads nonblocking and cannot mark another session',async()=>{
+  const h=harness();guideAccount(h);
+  h.context.window.ENKAI_VENUES=[{savedKey:'mesa-favorites',id:'new',name:'Guide place',location:'City'}];
+  h.storage.set('mesa-favorites','["new"]');
+  let finish;
+  h.responses['list-create']=()=>new Promise(resolve=>{finish=resolve;});
+  assert(await h.context.loadAccountPlaceLists());
+  h.context.syncGuideSaves();await h.context.loadAccountPlaceLists();
+  assert.deepEqual(h.calls.map(c=>c.action),['lists-get','list-create']);
+  h.context.credential='session-B';
+  const data=guideAccount(h,'canonical-B',[]);
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(h.calls.map(c=>c.action),['lists-get','list-create','lists-get']);
+  assert(!h.storage.has(guideMarker+data.account),'The new account waits for the old write to finish');
+  finish(snapshot());await settleImports();
+  assert(!h.storage.has(guideMarker+'canonical-A'));
+  assert.deepEqual(JSON.parse(h.storage.get(guideMarker+data.account)),{'mesa-favorites:new':true});
+  assert.equal(h.context.placeLists().lists[0].places[0].name,'Guide place');
+  h.context.credential='session-A';guideAccount(h);
+  await h.context.loadAccountPlaceLists();await settleImports();
+  assert.deepEqual(JSON.parse(h.storage.get(guideMarker+'canonical-A')),{'mesa-favorites:new':true});
+});
+
+test('PL5: a stale user edit cannot unlock a guide import launched by the conflict reload',async()=>{
+  const h=harness();guideAccount(h);
+  await h.context.loadAccountPlaceLists();
+  h.context.window.ENKAI_VENUES=[{savedKey:'mesa-favorites',id:'new',name:'Guide place',location:'City'}];
+  h.storage.set('mesa-favorites','["new"]');
+  h.responses['list-rename']=()=>{throw failure('stale');};
+  const create=h.responses['list-create'];let finish;
+  h.responses['list-create']=p=>new Promise(resolve=>{finish=()=>resolve(create(p));});
+  await assert.rejects(h.context.renamePlaceList(id(1),'Updated name'),/changed on another device/);
+  assert(h.context.listsReadOnly());assert.equal(h.calls.at(-1).action,'list-create');
+  finish();await settleImports();
+  assert(!h.context.listsReadOnly());
+  assert.deepEqual(JSON.parse(h.storage.get(guideMarker+'canonical-A')),{'mesa-favorites:new':true});
 });
 
 test('PL5: synced From your lists chooses only venue fields and supports confirmed host/guest save controls',async()=>{

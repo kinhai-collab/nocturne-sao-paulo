@@ -206,6 +206,20 @@ async function handleRequest(req: Request): Promise<Response> {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    if (input.action === 'account-info') {
+      let linked: boolean;
+      if (microsoft) {
+        // canonicalAccount already looked up this Microsoft subject in meal_microsoft_links.
+        linked = canonical !== 'microsoft:' + actor;
+      } else {
+        const {data, error} = await db.from('meal_microsoft_links').select('google_sub').eq('google_sub', actor).maybeSingle();
+        if (error) return reply({error: 'Could not load account information.'}, 503);
+        linked = Boolean(data);
+      }
+      const {data: profile, error} = await db.from('meal_calendar_profiles').select('email').eq('account', canonical).maybeSingle();
+      if (error) return reply({error: 'Could not load account information.'}, 503);
+      return reply({provider: microsoft ? 'microsoft' : 'google', email: profile?.email ?? null, linked});
+    }
     if (['agent-preferences-get','agent-preferences-set','agent-preferences-clear','agent-tries','agent-try-select'].includes(input.action)) {
       if(typeof input.id!=='string'||!uuid.test(input.id))return reply({error:'unavailable'},409);
       let operation=input.action, payload:Record<string,unknown>={id:input.id}, unknown:string[]=[];

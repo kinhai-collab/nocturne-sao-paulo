@@ -40,7 +40,7 @@ function harness(storage = new Map()) {
   vm.runInContext(fs.readFileSync('meal-time.js','utf8')+'\nvar EnkaiTime=window.EnkaiTime;',context);
   vm.runInContext(privateSource,context);
   vm.runInContext(social,context);
-  vm.runInContext(section(mobile,'function syncGuideSaves(', '\nfunction updateSelectedRestaurants('),context);
+  vm.runInContext(section(mobile,'const guideImportMarkerPrefix', '\nfunction updateSelectedRestaurants('),context);
   vm.runInContext(section(planner,'async function api(', '\nasync function refresh('),context);
   vm.runInContext(section(planner,"panel.addEventListener('submit',event=>{",'\nasync function syncMeal('),context);
   context.syncMeal=(action,payload)=>context.api(action,payload);
@@ -139,7 +139,7 @@ test('PL3/PL5: rendered group shortlist uses the same private save and note flow
   assert.deepEqual(h.requests,[{action:'places',city:'Toronto',food:''}]);
 });
 
-test('PL4/PL5: From your lists selects only place fields; guide hearts still import without overwriting last list or notes',()=>{
+test('PL4/PL5: signed-out guide hearts import locally and From your lists selects only place fields',()=>{
   const h=harness(), list=h.context.createPlaceList('Private list');
   const p=h.context.savePrivatePlace({name:'Cedar',location:'Toronto',placeId:'cedar'},list.id,'Secret note');
   h.context.window.ENKAI_VENUES=[{name:'Guide place',location:'Toronto',id:'guide',savedKey:'nocturne-beyond-saved'}];
@@ -151,7 +151,9 @@ test('PL4/PL5: From your lists selects only place fields; guide hearts still imp
   h.context.privateAction('private-use-place',p.id,{dataset:{list:list.id}});
   assert.equal(input.value,'Cedar');assert.deepEqual(JSON.parse(venues.value),[{name:'Cedar',placeId:'cedar'}]);
   assert.doesNotMatch(venues.value,/Secret note|Private list/);
+  h.storage.set('nocturne-beyond-saved','[]');
   h.context.syncGuideSaves();assert.equal(h.context.findSavedPlace({name:'Cedar',location:'Toronto'}).place.note,'Secret note');
+  assert(h.context.findSavedPlace({name:'Guide place',location:'Toronto'}));assert.deepEqual(h.requests,[]);
 });
 
 test('PR1/PR3: set, edit and clear preferences; limits and stale groups are enforced locally',async()=>{
