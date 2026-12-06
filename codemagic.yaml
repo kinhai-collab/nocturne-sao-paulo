@@ -120,7 +120,7 @@ workflows:
         auth: integration
         submit_to_testflight: true
 
-  enkai-recreate-testflight-group:
+  enkai-recreate-testflight-group: &enkai-recreate-testflight-group
     name: Enkai ops — recreate TestFlight group (manual one-off)
     max_build_duration: 30
     instance_type: mac_mini_m2
@@ -140,3 +140,12 @@ workflows:
           /tmp/enkai-ops-venv/bin/python scripts/ops-recreate-enkai-kin-group.py
     artifacts:
       - enkai-recreate-group-summary.json
+
+  enkai-recreate-testflight-group-dryrun:
+    <<: *enkai-recreate-testflight-group
+    name: Enkai ops — recreate TestFlight group (DRY RUN)
+    environment:
+      vars:
+        DRY_RUN: "true"
+        DELETE_OLD_GROUP: "true"
+        VERIFY_TIMEOUT_SECONDS: "900"
