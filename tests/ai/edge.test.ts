@@ -1,6 +1,59 @@
 import assert from 'node:assert/strict';
 import {flagNames} from '../../supabase/functions/_shared/ai/flags.ts';
-import {fixtureDb, meal, mockOpenAI, rpcNames} from './harness.mjs';
+import {explain, fixtureDb, meal, mockOpenAI, recommend, rpcNames} from './harness.mjs';
+
+Deno.test('Recommendation v2 uses structured citations in the provider request, returned cards and cache', async () => {
+  const db = fixtureDb();
+  const env:Record<string,string> = {AI_MODEL:'fixture-model', OPENAI_API_KEY:'test-openai-key'};
+  const mock = mockOpenAI(input => {
+    const payload = explain(input);
+    const first = payload.options[0];
+    first.why += ` [${first.citations[0]}]`;
+    return payload;
+  });
+  const deps = {env:(key:string) => env[key], fetch:mock.fetch};
+  const result = await recommend(db, deps);
+  assert.equal(mock.requests.length, 1);
+  const [request] = mock.requests;
+  assert.match(request.instructions, /IDs only in the citations array/i);
+  assert.match(request.instructions, /never put IDs, \[f1\.1\] markers or citation tokens in why or tradeoffs/i);
+  assert.equal(request.model, 'fixture-model');
+  assert.equal(request.store, false);
+  assert.deepEqual(request.reasoning, {effort:'none'});
+  assert.equal(request.max_output_tokens, 400);
+  assert.equal(request.tools, undefined);
+  const stringField = {type:'string'};
+  assert.deepEqual(request.text.format, {
+    type:'json_schema', name:'recommend_explain_v1', strict:true,
+    schema:{
+      type:'object', additionalProperties:false, required:['options'],
+      properties:{options:{type:'array', items:{
+        type:'object', additionalProperties:false, required:['name','why','tradeoffs','citations'],
+        properties:{name:stringField, why:stringField, tradeoffs:stringField,
+          citations:{type:'array', items:stringField}},
+      }}},
+    },
+  });
+
+  const expected = explain(JSON.parse(request.input));
+  assert.equal(result.mode, 'ai');
+  for (const [index, row] of expected.options.entries()) {
+    const {name, why, tradeoffs, citations, aiWritten} = result.options[index];
+    assert.equal(aiWritten, true);
+    assert.deepEqual({name, why, tradeoffs, citations}, row);
+  }
+  assert.equal(db.cache.size, 1);
+  assert.deepEqual([...db.cache.values()][0], expected);
+  assert.deepEqual(await recommend(db, deps), result);
+  assert.equal(mock.requests.length, 1);
+  assert.equal(db.calls.filter(c => c.name === 'ai_budget_reserve').length, 1);
+  const logs = db.calls.filter(c => c.name === 'ai_budget_finish' || c.name === 'ai_log');
+  assert.deepEqual(logs.map(c => c.args.metadata.status), ['success','cache_hit']);
+  for (const {args} of logs) {
+    assert.equal(args.metadata.promptVersion, 'recommend_explain.v2');
+    assert.equal(args.metadata.schemaVersion, '1');
+  }
+});
 
 Deno.test('Meal-planner AI dispatch verifies the owner, enforces capability flags and cannot call dinner write paths', async () => {
   const prior = {fetch:globalThis.fetch, serve:Deno.serve, get:Deno.env.get, runtime:(globalThis as any).EdgeRuntime};

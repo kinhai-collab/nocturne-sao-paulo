@@ -86,6 +86,20 @@ const object = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
 const fields = (v: Record<string, unknown>, names: string[]) =>
   Object.keys(v).length === names.length && names.every((n) => Object.hasOwn(v, n));
+function stripFactIds(value: unknown) {
+  if (typeof value !== 'string') return value;
+  const parts = value.split(/\[\s*f[1-9]\d*\.[1-9]\d*\s*\]/);
+  if (parts.length === 1) return value;
+  // Tidy only the joins left by markers. Preserve other spacing for validation.
+  const cleaned = parts.reduce((left, right) => {
+    const before = left.trimEnd(), after = right.trimStart();
+    if (before.endsWith('.') && after.startsWith('.')) return before + after.slice(1);
+    const space = before && after && !/^[.,;!?]/.test(after) ? ' ' : '';
+    return before + space + after;
+  });
+  // A marker followed only by clause separators supplies no explanation.
+  return /^[\s.;·]*$/.test(cleaned) ? '' : cleaned;
+}
 function validRewrite(v: unknown): v is Rewrite {
   return object(v) && fields(v, ['name', 'why', 'tradeoffs', 'citations']) && typeof v.name === 'string' &&
     typeof v.why === 'string' && !!v.why.trim() && v.why.length <= 160 &&
@@ -151,7 +165,8 @@ export function applyRewrites(
     return templates;
   }
   return templates.map((card, i) => {
-    const row = rows[i];
+    const raw = rows[i];
+    const row = { ...raw, why: stripFactIds(raw.why), tradeoffs: stripFactIds(raw.tradeoffs) };
     if (!validRewrite(row) || !guards.post.every((check) => check(row, input.options[i]))) return card;
     return {
       ...card,

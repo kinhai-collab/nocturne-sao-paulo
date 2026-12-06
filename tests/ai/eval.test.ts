@@ -139,6 +139,75 @@ Deno.test('The preference switch suppresses past votes immediately, and group su
     assert(summary.openQuestions.length > 0);
   }));
 
+Deno.test('The two live inline fact-ID examples return clean explanations with structured citations', async () => {
+  for (const [dinner, raw, clean] of [
+    ['own past vote', 'You showed interest in this place before [f1.1].', 'You showed interest in this place before.'],
+    ['cold start', 'Still learning your taste [f1.1]', 'Still learning your taste'],
+  ]) {
+    await offline(async () => {
+      const db = fixtureDb(dinners.find((f:{case:string}) => f.case === dinner));
+      const [card] = (await recommend(db)).options;
+      assert.equal(card.aiWritten, true);
+      assert.equal(card.why, clean);
+      assert.equal(card.tradeoffs, '');
+      assert.deepEqual(card.citations, ['f1.1']);
+    }, input => {
+      const payload = explain(input);
+      payload.options[0].why = raw;
+      return payload;
+    });
+  }
+});
+
+Deno.test('Marker cleanup precedes length and grounding checks on both explanation fields', () =>
+  offline(async () => {
+    const db = fixtureDb(dinners.find((f:{case:string}) => f.case === 'dismissal sinks a prior candidate'));
+    const card = (await recommend(db)).options[1];
+    assert.equal(card.aiWritten, true);
+    assert.equal(card.why, 'Included in the dinner options');
+    assert.equal(card.tradeoffs, 'You previously dismissed this place.');
+    assert.deepEqual(card.citations, ['f2.1','f2.2']);
+  }, input => {
+    const payload = explain(input), row = payload.options[1];
+    row.why += ' [f2.1]'.repeat(24); // Raw text exceeds the limit. The visible phrase fits.
+    row.tradeoffs = 'You previously dismissed this place [ f2.2 ].';
+    row.citations.push('f2.2');
+    return payload;
+  }));
+
+Deno.test('Invalid text or citations after marker cleanup retain the exact template for that option', async () => {
+  const why = 'Still learning your taste [f1.1]';
+  for (const changes of [
+    {why:' [f1.1] '},
+    {why:'[f1.1].', tradeoffs:'Still learning your taste'},
+    {why:why + ' and everyone declined'},
+    {why, tradeoffs:'Try Westfield [f1.1]'},
+    {why:why + ' [editor note]'},
+    {why:why + ' f1.1'},
+    {why, citations:[]},
+    {why, citations:['f1.1','f1.1']},
+    {why, citations:['f2.1']},
+    {why:'Still learning your taste. '.repeat(7) + '[f1.1]'},
+    {why, tradeoffs:'Still learning your taste. '.repeat(5) + '[f1.1]'},
+  ]) {
+    await offline(async (_env, mock) => {
+      const db = fixtureDb();
+      db.state.flags.ai_explanations = false;
+      const template = (await recommend(db)).options[0];
+      db.state.flags.ai_explanations = true;
+      const [first, second] = (await recommend(db)).options;
+      assert.equal(mock.requests.length, 1);
+      assert.equal(first.aiWritten, false);
+      assert.deepEqual(first, template);
+      assert.equal(second.aiWritten, true);
+    }, input => {
+      const payload = explain(input);
+      Object.assign(payload.options[0], changes);
+      return payload;
+    });
+  }
+});
+
 Deno.test('Every rejected explanation retains the template and cannot reorder, invent or modify dinner choices', async () => {
   for (const change of ['reverse','extra option','bad citation','new place','invented attendance','long why','long tradeoff','extra field']) {
     await offline(async (_env, mock) => {
