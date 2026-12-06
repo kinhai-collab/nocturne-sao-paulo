@@ -158,3 +158,28 @@ workflows:
         DRY_RUN: "true"
         DELETE_OLD_GROUP: "true"
         VERIFY_TIMEOUT_SECONDS: "900"
+
+  enkai-testflight-status:
+    name: Enkai ops — TestFlight build status
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: mira-lab-apple
+    scripts:
+      - name: Locate the CLI interpreter and confirm App Store Connect auth
+        script: |
+          set -eu
+          PY=$(bash scripts/ops-find-asc-python.sh)
+          printf '%s\n' "$PY" > /tmp/enkai-asc-python
+          echo "Using interpreter: $PY"
+          "$PY" -c "import codemagic; print('codemagic', getattr(codemagic, '__version__', 'unknown'))"
+          ASC_BIN=$(command -v app-store-connect)
+          echo "Proving integration auth with: $ASC_BIN apps get 6843089976"
+          "$ASC_BIN" apps get 6843089976 --json --no-color
+      - name: List TestFlight builds and apply approved compliance or group fixes
+        script: |
+          set -eu
+          PY=$(cat /tmp/enkai-asc-python)
+          exec "$PY" scripts/ops-testflight-build-status.py
+    artifacts:
+      - enkai-testflight-status-summary.json
