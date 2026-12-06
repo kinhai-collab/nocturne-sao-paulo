@@ -20,6 +20,16 @@ For the Enkai Beta app record (`com.kinhai.enkai.beta`), open **App Store Connec
 
 Optional calendar access reads free/busy intervals and the user’s own busy or response status. Enkai does not read provider event titles, descriptions, locations or other attendees. The conflict lookup runs for the requested operation and does not persist the provider’s busy intervals. Manually entered calendar blocks stay on the device. Calendar invitation creation and RSVP use separate, explicit actions. Account-linked collection above includes the connection and sync records these features keep. The privacy page describes calendar use, retention and deletion. [Enkai privacy page](../privacy.html)
 
+## Optional restaurant suggestions and taste profile
+
+These features are off unless enabled for the account. When available, Enkai ranks places from the dinner and the user’s private lists. Before any request to OpenAI, the app explains the transfer and asks for permission. **Not now** keeps suggestions available with Enkai’s standard explanations. The user can change their choice in Settings.
+
+OpenAI can receive restaurant names, option sources, short facts supporting the ranking, the dinner destination and an optional one-line result such as “Fri 7 PM works for the group.” Enkai never sends calendar events, titles, locations of calendar events, attendees, availability intervals, access tokens, emails, phone numbers, contacts or diet notes to OpenAI. Responses are requested with storage disabled. Enkai keeps request metadata and caches explanations for reuse for up to seven days.
+
+When the taste profile is available, learning starts on. The private account record includes interactions such as voting, suggesting, saving, responding to a dinner and dismissing a suggestion, with the relevant place, dinner and date. In **Settings → Your taste profile**, the user can inspect dated items, remove one, delete all or turn learning off. Deleting the account removes its taste history, learning setting, OpenAI permission, recommendation records and AI request metadata.
+
+For a release that enables these features, account-linked restaurant interactions and their use for personalization should be reflected in the release’s App Privacy answers and privacy manifest.
+
 ## App privacy manifest
 
 The App target includes Enkai’s own `PrivacyInfo.xcprivacy` as a bundle resource. It lists the seven types above with `NSPrivacyCollectedDataTypeLinked` true, tracking false and the sole purpose `NSPrivacyCollectedDataTypePurposeAppFunctionality`. `NSPrivacyTracking` is false and the tracking domains array is empty. [Enkai privacy manifest](../native/ios-privacy/PrivacyInfo.xcprivacy)

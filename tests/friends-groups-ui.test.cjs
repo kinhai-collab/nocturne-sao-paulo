@@ -459,9 +459,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261206/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261206/);
-  assert.match(html,/planner-notifications\.js\?v=20261206/);
+  assert.match(html,/planner-social\.js\?v=20261207/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261207/);
+  assert.match(html,/planner-notifications\.js\?v=20261207/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

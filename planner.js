@@ -203,6 +203,7 @@ async function refresh(inBackground = false, canApply) {
   if (credential !== currentCredential || (inBackground && requestInFlight) ||
       (canApply && (request !== mealRefreshId || !canApply()))) return false;
   state.meals = meals;
+  if (typeof plannerAi !== 'undefined') plannerAi.refreshDinner();
   lastMealRefresh = Date.now();
   render();
   return true;
@@ -1172,6 +1173,7 @@ function mealDetails(meal) {
     </div>`);
   if(meal.organizer)loadAgentConversation(meal);
   guardDinnerPrimaryAction(dinner);
+  if (typeof plannerAi !== 'undefined') plannerAi.dinner(meal, panel.querySelector('#dinner-where'));
   restoreResponseDraft(meal);
   const manageForm=panel.querySelector('[data-form=manage]');
   if(manageForm) updateTimeInputs(manageForm);

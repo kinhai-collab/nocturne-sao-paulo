@@ -337,6 +337,9 @@ body:has(.invite-response-action) .dock{display:none}
 .next-up img{width:96px;height:96px;object-fit:cover;border-radius:.7rem}
 .next-up-copy{display:grid;gap:.2rem;justify-self:start;min-width:0;overflow-wrap:anywhere}
 .next-up .pill{justify-self:start;min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-section, .ai-section .stack { min-width:0; overflow-wrap:anywhere; }
+.ai-section ul { list-style:none; padding-inline-start:0; }
+.ai-section [role=status]:empty { display:none; }
 .next-up .when{font-size:1.05rem;font-weight:650}
 .compact-hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;padding-block:.6rem .2rem}
 .compact-hero h1{font-size:1.6rem;margin:0}

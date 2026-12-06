@@ -1,6 +1,8 @@
 import {isAllowedOrigin,reflectOrigin,NATIVE_ORIGIN,exchangeNativeSignIn,NativeAuthError,verifyGoogleIdentity} from '../_shared/native-auth.ts';
 import {timePreferences} from '../_shared/time-preferences.ts';
 import {agentCheck} from '../_shared/agent-check.ts';
+import {aiAction, aiDiscovery, markChosen, recordSignals} from '../_shared/ai/index.ts';
+import type {Signal} from '../_shared/ai/index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@6.2.12';
 import {calendarAction,canonicalAccount,saveCalendarEmail,runCalendarJobs} from '../_shared/calendar.ts';
@@ -206,6 +208,10 @@ async function handleRequest(req: Request): Promise<Response> {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    if (typeof input.action === 'string' && input.action.startsWith('ai-')) {
+      const result = await aiAction(db, canonical, input, {verifiedSessionDigest: remembered ? tokenHash : undefined});
+      return reply(result, 'error' in result ? 409 : 200);
+    }
     if (input.action === 'account-info') {
       let linked: boolean;
       if (microsoft) {
@@ -218,7 +224,9 @@ async function handleRequest(req: Request): Promise<Response> {
       }
       const {data: profile, error} = await db.from('meal_calendar_profiles').select('email').eq('account', canonical).maybeSingle();
       if (error) return reply({error: 'Could not load account information.'}, 503);
-      return reply({provider: microsoft ? 'microsoft' : 'google', email: profile?.email ?? null, linked});
+      const capabilities = input.includeAiCapabilities === true ? await aiDiscovery(db, canonical) : null;
+      return reply({provider: microsoft ? 'microsoft' : 'google', email: profile?.email ?? null, linked,
+        ...(capabilities ? {aiCapabilities: capabilities} : {})});
     }
     if (['agent-preferences-get','agent-preferences-set','agent-preferences-clear','agent-tries','agent-try-select'].includes(input.action)) {
       if(typeof input.id!=='string'||!uuid.test(input.id))return reply({error:'unavailable'},409);
@@ -289,7 +297,8 @@ async function handleRequest(req: Request): Promise<Response> {
           if(input.action==='list-remove') {valid=valid&&validId(input.itemId);payload.itemId=input.itemId;}
           if(input.action==='list-save') {
             valid=valid&&!!validPlace(input.place)&&(input.itemId===undefined||validId(input.itemId));
-            if(valid)payload={...payload,place:projectPlace(input.place),...(input.itemId===undefined?{}:{itemId:input.itemId})};
+            if(valid)payload={...payload,place:projectPlace(input.place),...(input.itemId===undefined?{}:{itemId:input.itemId}),
+              ...(input.guideHeart === true ? {guideHeart:true} : {})};
             if(['sourceId','sourceVersion','sourceItemId'].some(key=>input[key]!==undefined)) {
               valid=valid&&validId(input.sourceId)&&validVersion(input.sourceVersion)&&validId(input.sourceItemId);
               payload={...payload,sourceId:input.sourceId,sourceVersion:input.sourceVersion,sourceItemId:input.sourceItemId};
@@ -454,6 +463,7 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     let payload;
     let linkedGoogle = null;
+    let chosen: {name:string; placeId?:string} | undefined;
     if (action === 'link' && microsoft && !remembered && typeof googleCredential === 'string' && googleCredential.length <= 10000) {
       try { linkedGoogle = (await verifyGoogle(googleCredential)).sub; }
       catch { return reply({ error: 'Google account could not be verified. Try signing in again.' }, 400); }
@@ -501,6 +511,9 @@ async function handleRequest(req: Request): Promise<Response> {
         timeZone ??= existing?.details?.timeZone;
         hostName = existing?.details?.hostName || 'Your host';
         venues ??= existing?.details?.venues || [];
+        if (restaurant && restaurant !== existing?.details?.restaurant) {
+          chosen = {name:restaurant, placeId:venues.find((v:{name:string}) => v.name === restaurant)?.placeId};
+        }
       }
       payload = { id, version, details: {
         title, location, duration, times, restaurants, guests, attending, status, selectedTime, restaurant,
@@ -523,6 +536,16 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     if(!data?.error&&['create','manage','respond','rsvp','join'].includes(action)) {
       EdgeRuntime.waitUntil(runCalendarJobs(db,data.id,1).catch(()=>{}));
+    }
+    // Observe only successful existing operations. Pass restaurant choices, never time votes or RSVP answers.
+    if (!data?.error && data?.id === id && id) {
+      if (action === 'suggest') await recordSignals(db, canonical, id, [{kind:'suggest', name:restaurant, placeId}]);
+      if (action === 'vote' || action === 'respond' || action === 'rsvp') {
+        const events: Signal[] = (action === 'rsvp' ? [] : vote.restaurants).map((name:string) => ({kind:'vote', name}));
+        if (action === 'rsvp' || (action === 'respond' && attendance)) events.push({kind:'rsvp'});
+        await recordSignals(db, canonical, id, events);
+      }
+      if (chosen) await markChosen(db, canonical, id, chosen.name, chosen.placeId);
     }
     return reply(data, data?.error ? 409 : 200);
   } catch {

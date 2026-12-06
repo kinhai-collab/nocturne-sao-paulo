@@ -98,6 +98,7 @@ async function dietSearchPayload(form) {
 }
 
 function clearSocialData() {
+  if (typeof plannerAi !== 'undefined') plannerAi.clear();
   if(typeof clearNotifications==='function')clearNotifications();
   socialEpoch++;
   accountInfoCache = null;
@@ -115,11 +116,11 @@ function accountInfoMarkup(info = null) {
     '<button data-action="link-' + otherMethod.toLowerCase() + '">Link ' + otherMethod + ' account</button>';
   return '<p>' + identity + '</p>' + link;
 }
-async function loadAccountInfo(container) {
+async function readAccountInfo() {
   const session = credential;
-  if (!container || !session) return;
+  if (!session) return;
   if (accountInfoCache?.session !== session) {
-    accountInfoCache = {session, request: api('account-info')};
+    accountInfoCache = {session, request: api('account-info', {includeAiCapabilities: true})};
   }
   const current = accountInfoCache;
   try {
@@ -130,11 +131,19 @@ async function loadAccountInfo(container) {
       accountInfoCache = null;
       return;
     }
-    if (container.isConnected) container.innerHTML = accountInfoMarkup(info);
+    return info;
   } catch {
     // Keep the provider-only Settings card, and retry on the next visit.
     if (current === accountInfoCache) accountInfoCache = null;
   }
+}
+async function loadAccountInfo(container) {
+  if (!container) return;
+  const session = credential, epoch = socialEpoch;
+  const info = await readAccountInfo();
+  if (!info || session !== credential || epoch !== socialEpoch || !container.isConnected) return;
+  container.innerHTML = accountInfoMarkup(info);
+  if (info.aiCapabilities) plannerAi.settings(container, info.aiCapabilities);
 }
 async function socialRequest(action, payload = {}) {
   if(!credential)throw Error('session_changed');

@@ -40,7 +40,7 @@ test('Settings loads account information once per credential and refreshes it af
   assert.doesNotMatch(second.container.innerHTML, /data-action="link-/);
   const cached = page.mount();
   await cached.loaded;
-  assert.deepEqual(page.calls, [{body: {action: 'account-info'}, authorization: 'Bearer session-A'}]);
+  assert.deepEqual(page.calls, [{body: {action: 'account-info', includeAiCapabilities: true}, authorization: 'Bearer session-A'}]);
 
   page.context.clearSocialData();
   info = {provider: 'microsoft', email: null, linked: false};

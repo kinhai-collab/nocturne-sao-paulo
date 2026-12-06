@@ -51,7 +51,7 @@ async function importAccountGuideSaves(favourites) {
         }
         // Creating a list returns a fresh snapshot, which may include a concurrent save.
         if (!findSavedPlace(place)) {
-          await accountListWrite('list-save', {id:list.id, version:list.version, place});
+          await accountListWrite('list-save', {id:list.id, version:list.version, place, guideHeart:true});
           if (!stillCurrent()) return;
         }
       }
