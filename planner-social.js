@@ -15,6 +15,51 @@ const socialId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}
 const socialName = value => typeof value === 'string' ? value.slice(0,100) : '';
 const socialPeople = rows => (Array.isArray(rows)?rows:[]).filter(row=>socialId(row.id)).map(row=>({id:row.id,name:socialName(row.name)})).sort((a,b)=>a.name.localeCompare(b.name));
 
+// Only handles issued for this viewer can identify people. Typed names and
+// anonymous invitation previews get an initials badge without a profile lookup.
+function socialPersonLabel(name, handle, {inviteCode, showBio = false, preserveLabel = false} = {}) {
+  if (typeof plannerProfile === 'undefined') return escape(name);
+  name = plannerProfile.label(name, null);
+  const label = plannerProfile.person(name, null);
+  if (!credential) return label;
+  const reference = socialId(handle) || handle === 'self' ? 'data-profile-handle="'+handle+'"' :
+    socialId(inviteCode) ? 'data-profile-invite="'+inviteCode+'"' : '';
+  return reference ? '<span '+reference+' data-profile-label="'+escape(name)+'"'+
+    (showBio ? ' data-include-bio' : '')+(preserveLabel ? ' data-preserve-label' : '')+'>'+label+'</span>' : label;
+}
+
+async function loadSocialProfiles(container) {
+  if (!credential || typeof plannerProfile === 'undefined' || !container) return;
+  const slots = [...container.querySelectorAll('[data-profile-handle], [data-profile-invite]')];
+  if (!slots.length) return;
+  const epoch = socialEpoch, session = credential;
+  const handles = new Map(slots.map(slot=>[slot, slot.dataset.profileHandle]));
+  const invites = [...new Set(slots.map(slot=>slot.dataset.profileInvite).filter(socialId))];
+  const profiles = new Map();
+  try {
+    for (let offset = 0; offset < invites.length; offset += 50) {
+      const {handles: byInvite} = await socialRequest('profile-invite-handles', {invites: invites.slice(offset, offset + 50)});
+      for (const slot of slots) {
+        const handle = byInvite[slot.dataset.profileInvite];
+        if (handle === 'self' || socialId(handle)) handles.set(slot, handle);
+      }
+    }
+    const ids = [...new Set(handles.values())].filter(socialId);
+    if ([...handles.values()].includes('self')) profiles.set('self', (await socialRequest('profile-get')).profile);
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const batch = await socialRequest('profile-list', {connectionIds: ids.slice(offset, offset + 50)});
+      for (const [id, profile] of Object.entries(batch.profiles)) profiles.set(id, profile);
+    }
+  } catch { /* Render legacy labels for unavailable profiles, including previously hydrated slots. */ }
+  if (epoch !== socialEpoch || session !== credential) return;
+  for (const [slot, handle] of handles) {
+    if (slot.isConnected) {
+      slot.innerHTML = plannerProfile.person(slot.dataset.profileLabel, profiles.get(handle),
+        {showBio: slot.hasAttribute('data-include-bio'), preserveLabel: slot.hasAttribute('data-preserve-label')});
+    }
+  }
+}
+
 // Diet data is fetched for the current view only, never attached to meals,
 // drafts, social choices or persistent browser storage.
 const dietTypes = ['vegetarian','vegan','pescatarian','halal','kosher','gluten-free','dairy-free'];
@@ -68,9 +113,10 @@ async function loadDinnerDiets(meal, container) {
     const rows=await socialRequest('dinner-diets',{mealId:meal.id});
     if(!container.isConnected||!Array.isArray(rows)||!rows.length)return;
     container.innerHTML='<h3>Diets</h3><p>Confirm allergies directly with the restaurant.</p>'+rows.map(row=>
-      '<article><h4>'+escape(row.name)+'</h4><p>'+escape((row.tags||[]).map(tag=>dietLabels[tag]||'').filter(Boolean).join(', '))+'</p>'+
+      '<article><h4>'+socialPersonLabel(row.name,row.profileHandle)+'</h4><p>'+escape((row.tags||[]).map(tag=>dietLabels[tag]||'').filter(Boolean).join(', '))+'</p>'+
       (row.note?'<p>'+escape(row.note)+'</p>':'')+'</article>').join('');
     container.hidden=false;
+    loadSocialProfiles(container);
   } catch { /* A denied or failed lookup never exposes roster information. */ }
 }
 function mountDietSearch(container, meal) {
@@ -98,6 +144,7 @@ async function dietSearchPayload(form) {
 }
 
 function clearSocialData() {
+  if (typeof plannerProfile !== 'undefined') plannerProfile.clear();
   if (typeof plannerAi !== 'undefined') plannerAi.clear();
   if(typeof clearNotifications==='function')clearNotifications();
   socialEpoch++;
@@ -171,7 +218,7 @@ async function loadSocialChoices(force = false) {
 function invitationsMarkup() {
   if(!credential||!socialData.invitations.length)return '';
   return '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item=>
-    '<article class="card row spread"><p>'+escape(item.hostName)+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
+    '<article class="card row spread"><p>'+socialPersonLabel(item.hostName,null,{inviteCode:item.invite})+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
 }
 async function loadSocialInvitations(canRender) {
   if(!credential)return;
@@ -186,20 +233,20 @@ function socialButton(action, id, label) {
 }
 function friendsGroupsMarkup() {
   return '<div class="stack social-screen">'+suggestionsMarkup()+'<section class="stack"><h3>My connections</h3><p>'+socialConnectionCopy+'</p>'+socialData.connections.map(person=>
-    '<details class="social-person"><summary>'+escape(person.name)+'</summary><div class="row">'+
+    '<details class="social-person"><summary>'+socialPersonLabel(person.name,person.id,{showBio:true})+'</summary><div class="row">'+
     socialButton('connection-remove',person.id,'Remove')+socialButton('block',person.id,'Block')+socialButton('report',person.id,'Report')+
     socialButton('stop-inclusion',person.id,"Stop inclusion in "+person.name+"'s saved groups")+socialButton('allow-inclusion',person.id,'Allow again')+'</div><small>They won’t be notified.</small></details>').join('')+
     (!socialData.connections.length?'<p class="muted">No dinner connections yet.</p>'+(!socialData.suggestions.length||socialData.optedOut?'<button type="button" data-action="new">Plan a dinner</button>':''):'')+'</section><section class="stack"><h3>Saved groups</h3><p>'+socialGroupCopy+' Groups are made from your connections.</p>'+
     socialData.groups.map(group=>'<div class="social-group stack"><h4>'+escape(group.title)+'</h4><div class="row">'+socialButton('group-members',group.id,'Edit people')+socialButton('group-rename',group.id,'Rename')+socialButton('group-delete',group.id,'Delete')+'</div></div>').join('')+
     (!socialData.groups.length?'<p class="muted">Save a group to invite the same people again.</p>':'')+(!socialData.groups.length&&!socialData.connections.length?'<button type="button" data-action="new">Plan a dinner</button>':socialButton('group-create','','New group'))+'</section><section class="stack"><h3>Blocked</h3><p>Unblocking does not restore the connection.</p>'+
-    socialData.blocks.map(person=>'<div class="row spread"><span>'+escape(person.name)+'</span>'+socialButton('unblock',person.id,'Unblock')+'</div>').join('')+
+    socialData.blocks.map(person=>'<div class="row spread"><span>'+socialPersonLabel(person.name)+'</span>'+socialButton('unblock',person.id,'Unblock')+'</div>').join('')+
     (!socialData.blocks.length?'<p class="muted">No blocked connections.</p>':'')+'</section><section class="stack"><button type="button" data-action="people">Names on this device</button><small>These names stay on this device and are not accounts.</small></section></div>';
 }
 function suggestionsMarkup() {
   const setting='<section class="stack"><button type="button" role="switch" aria-checked="'+(!socialData.optedOut)+'" data-action="social-suggestions-toggle" '+(!socialData.suggestionStatusLoaded?'disabled':'')+'>Suggest people from my past dinners <span aria-hidden="true">· '+(socialData.suggestionStatusLoaded?(socialData.optedOut?'Off':'On'):'Unavailable')+'</span></button></section>';
   if(!socialData.suggestions.length||socialData.optedOut)return setting;
   return setting+'<section class="stack"><h3>People from your past dinners</h3><p>People you\'ve had dinner with on Enkai. You\'ll be connected only if you both confirm. They aren\'t notified, and suggestions expire after 90 days.</p>'+socialData.suggestions.map(person=>
-    '<div class="row spread"><span>'+escape(person.name)+'</span><div class="row">'+socialButton('suggestion-confirm',person.id,'Confirm')+socialButton('suggestion-dismiss',person.id,'Not now')+'</div></div>').join('')+'</section>';
+    '<div class="row spread"><span>'+socialPersonLabel(person.name)+'</span><div class="row">'+socialButton('suggestion-confirm',person.id,'Confirm')+socialButton('suggestion-dismiss',person.id,'Not now')+'</div></div>').join('')+'</section>';
 }
 async function loadSocialSuggestions() {
   const epoch=socialEpoch;
@@ -237,7 +284,7 @@ function recentSocialConnections() {
     .sort((a,b) => recent[b.id] - recent[a.id] || a.name.localeCompare(b.name)).slice(0,6);
 }
 function socialChip(action, id, title, selected) {
-  return '<button type="button" class="chip" data-action="social-'+action+'" data-id="'+escape(id)+'" aria-pressed="'+selected+'">'+escape(title)+'</button>';
+  return '<button type="button" class="chip" data-action="social-'+action+'" data-id="'+escape(id)+'" aria-pressed="'+selected+'">'+(action==='pick-person'?socialPersonLabel(title,id):escape(title))+'</button>';
 }
 function paintSocialPicker(container) {
   const picker=socialPickers.get(container);
@@ -249,12 +296,13 @@ function paintSocialPicker(container) {
   container.innerHTML='<h3>'+(groups?'From friends and groups':'Choose connections')+'</h3><p>Up to 11 people · <strong>'+selected.size+' of 11</strong></p><p class="muted">'+(groups?'Selected people receive an invitation in Enkai. No messages are sent.':'Only active dinner connections can be added.')+'</p>'+
     (groups?'<div class="row filter-chips" aria-label="Your saved groups">'+socialData.groups.map(group=>socialChip('pick-group',group.id,group.title,group.members.length>0&&group.members.every(p=>selected.has(p.id)))).join('')+'</div>'+
       '<div class="row filter-chips" aria-label="Recent connections on this device">'+recentSocialConnections().map(person=>socialChip('pick-person',person.id,person.name,selected.has(person.id))).join('')+'</div>':'')+
-    '<div class="stack">'+people.map(person=>'<label class="option"><input type="checkbox" data-social-person="'+escape(person.id)+'" '+(selected.has(person.id)?'checked':selected.size>=11?'disabled':'')+'><span>'+escape(person.name)+'</span></label>').join('')+'</div>'+
+    '<div class="stack">'+people.map(person=>'<label class="option"><input type="checkbox" data-social-person="'+escape(person.id)+'" '+(selected.has(person.id)?'checked':selected.size>=11?'disabled':'')+'><span>'+socialPersonLabel(person.name,person.id)+'</span></label>').join('')+'</div>'+
     (!socialData.connections.length?'<p>'+socialConnectionCopy+'</p>':'')+
     (selected.size?socialButton('clear-picker','','Clear selection'):'')+
     '<p data-social-picker-message role="status">'+escape(picker.message || (selected.size>=11?'11 people selected. Remove someone before adding another person.':''))+'</p>';
   if(focusId)container.querySelector('[data-social-person="'+focusId+'"]')?.focus();
   else if(focusGroup)container.querySelector('[data-id="'+focusGroup+'"]')?.focus();
+  loadSocialProfiles(container);
 }
 async function mountSocialPicker(container, ids = [], groups = true, previous = [], defaultGroup = '') {
   if(!container||!credential)return;
@@ -299,7 +347,7 @@ function groupMembersForm(group) {
 }
 function socialReceiptMarkup(meal) {
   if(meal.hostRemoved)return '';
-  return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+escape(connectionReceipt.host)+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
+  return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
 function targetsMarkup(meal) {
   return meal.organizer?'<section class="stack invited-enkai" data-social-targets><h3>Invited in Enkai</h3><p role="status">Opening invitations…</p></section>':'';
@@ -312,7 +360,8 @@ async function loadDinnerTargets(meal) {
     const rows=await socialRequest('targets-list',{mealId:meal.id});
     if(!slot.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
     const targets=socialPeople(rows);
-    slot.innerHTML='<h3>Invited in Enkai</h3>'+targets.map(person=>'<p>'+escape(person.name)+' · '+((rows.find(row=>row.id===person.id)?.state==='joined')?'Joined':'Invited')+'</p>').join('')+(!targets.length?'<p>No invitations in Enkai yet.</p>':'')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
+    slot.innerHTML='<h3>Invited in Enkai</h3>'+targets.map(person=>'<p>'+socialPersonLabel(person.name,person.id)+' · '+((rows.find(row=>row.id===person.id)?.state==='joined')?'Joined':'Invited')+'</p>').join('')+(!targets.length?'<p>No invitations in Enkai yet.</p>':'')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
+    loadSocialProfiles(slot);
     slot.socialTargets=targets;
   } catch {
     if(slot.isConnected)slot.innerHTML='<h3>Invited in Enkai</h3><p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');

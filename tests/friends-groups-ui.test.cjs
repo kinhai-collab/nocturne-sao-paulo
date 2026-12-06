@@ -64,6 +64,42 @@ function createForm(h) {
   return form;
 }
 
+test('profile badges resolve invite and connection handles, never typed names, and ignore stale reads', async () => {
+  const connection = id(7), inviteCode = id(8), name = 'Same Name';
+  let finish;
+  const profile = {name, initials:'SN', color:'#445566', url:'https://images.invalid/face', bio:'I like ramen.'};
+  const h = harness({'profile-invite-handles':{handles:{[inviteCode]:connection}},
+    'profile-list':() => new Promise(resolve=>{finish=()=>resolve({profiles:{[connection]:profile}});})});
+  h.context.document = {addEventListener(){}};
+  vm.runInContext(fs.readFileSync('planner-profile.js','utf8'),h.context);
+  const markup = h.context.socialPersonLabel(name,connection,{showBio:true});
+  assert.match(markup,/data-profile-handle=.*data-include-bio/);
+  assert.doesNotMatch(h.context.socialPersonLabel(name),/data-profile-handle|data-profile-invite/);
+  h.context.credential='';
+  assert.doesNotMatch(h.context.socialPersonLabel(name,null,{inviteCode}),/data-profile-invite/);
+  h.context.credential='session-A';
+  const slots = [
+    {dataset:{profileHandle:connection,profileLabel:name},isConnected:true,hasAttribute:()=>true},
+    {dataset:{profileInvite:inviteCode,profileLabel:name},isConnected:true,hasAttribute:()=>false},
+  ];
+  const container = {querySelectorAll:()=>slots};
+  const pending = h.context.loadSocialProfiles(container);
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls,[{action:'profile-invite-handles',payload:{invites:[inviteCode]}},
+    {action:'profile-list',payload:{connectionIds:[connection]}}]);
+  finish(); await pending;
+  assert.match(slots[0].innerHTML,/width="36" height="36" alt="Profile photo of Same Name"/);
+  assert.match(slots[0].innerHTML,/I like ramen/);
+  assert.match(slots[1].innerHTML,/images\.invalid/);
+  assert.doesNotMatch(slots[1].innerHTML,/I like ramen/);
+  const stale = h.context.loadSocialProfiles(container);
+  await new Promise(setImmediate);
+  slots[0].innerHTML = 'Signed out';
+  h.context.credential='session-B';
+  finish(); await stale;
+  assert.equal(slots[0].innerHTML,'Signed out');
+});
+
 test('Settings offers Friends & groups, with accurate separate device names', () => {
   const h=harness();
   h.context.calendarSettingsMarkup=()=>'';
@@ -459,9 +495,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261207/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261207/);
-  assert.match(html,/planner-notifications\.js\?v=20261207/);
+  assert.match(html,/planner-social\.js\?v=20261208/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261208/);
+  assert.match(html,/planner-notifications\.js\?v=20261208/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

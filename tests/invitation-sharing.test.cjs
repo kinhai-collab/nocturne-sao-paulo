@@ -115,7 +115,7 @@ test('short and restaurant pages immediately redirect to the planner on every br
 test('only signed-out Safari invitation landings gain the secondary link',()=>{
   function landing(platform) {
     const context=vm.createContext({...browserContext(platform),invite:meal.invite,inviteError:'',invitationPreview:baseMeal(),credential:'',
-      escape,EnkaiInvites:sharing,dinnerPhotoMarkup:()=>'',dinnerReportButton:()=>''});
+      escape,socialPersonLabel:escape,EnkaiInvites:sharing,dinnerPhotoMarkup:()=>'',dinnerReportButton:()=>''});
     vm.runInContext(section(mobile,'function invitationLanding(', '\nfunction pastedInviteCode('),context);
     return context;
   }

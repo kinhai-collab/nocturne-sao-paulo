@@ -2,6 +2,7 @@ import {isAllowedOrigin,reflectOrigin,NATIVE_ORIGIN,exchangeNativeSignIn,NativeA
 import {timePreferences} from '../_shared/time-preferences.ts';
 import {agentCheck} from '../_shared/agent-check.ts';
 import {aiAction, aiDiscovery, markChosen, recordSignals} from '../_shared/ai/index.ts';
+import {captureProfileIdentity, drainAvatarCleanup, profileAction, type ProfileCaptureProof} from '../_shared/profile.ts';
 import type {Signal} from '../_shared/ai/index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@6.2.12';
@@ -57,13 +58,21 @@ const sessionHash = async (token: string) => {
 
 async function createRememberedSession(actor: string, name: string, microsoft: boolean, persistent: unknown) {
   const token = 'nocturne_' + (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', '');
+  const digest = await sessionHash(token);
   const { error } = await db.from(sessions).insert({
-    token_hash: await sessionHash(token), account: actor, display_name: name, microsoft,
+    token_hash: digest, account: actor, display_name: name, microsoft,
     expires_at: new Date(Date.now() + (persistent === false ? 1 : 30) * 86400000).toISOString(),
   });
   if (error) throw Error('Could not save your sign-in on this browser.');
   await db.from(sessions).delete().lt('expires_at', new Date().toISOString());
-  return token;
+  return {token, digest};
+}
+
+function refreshProfileIdentity(account: string, picture: unknown, email: unknown, proof: ProfileCaptureProof) {
+  const task = captureProfileIdentity(db, account, picture, email, proof);
+  try {
+    if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(task);
+  } catch { /* A runtime closing the request can drop this best-effort refresh. */ }
 }
 
 async function nativeSignIn(input: unknown) {
@@ -88,7 +97,11 @@ async function nativeSignIn(input: unknown) {
       }
       if (data?.error) return reply(data, 409);
     }
-    const token = await createRememberedSession(actor, name, microsoft, identity.persistent);
+    const signInEmail = identity.googleSub ? identity.googleEmail :
+      !microsoft || canonical === 'microsoft:'+actor ? identity.email : undefined;
+    const picture = !microsoft || identity.googleSub ? identity.picture ?? null : undefined;
+    const {token, digest} = await createRememberedSession(actor, name, microsoft, identity.persistent);
+    refreshProfileIdentity(identity.googleSub || canonical, picture, signInEmail, {sessionDigest: digest});
     return reply({token, provider: identity.provider});
   } catch (error) {
     return error instanceof NativeAuthError ? reply({error: error.message}, error.status)
@@ -131,7 +144,8 @@ async function handleRequest(req: Request): Promise<Response> {
     raw += decoder.decode();
     input = JSON.parse(raw);
     if (!input || typeof input !== 'object' || Array.isArray(input)) return reply({error:'Invalid planner request.'},400);
-    if (bytes > 24000 && input.action !== 'lists-import') return reply({ error: 'Request is too large.' }, 413);
+    const limit = input.action === 'lists-import' ? 512000 : input.action === 'profile-upload' ? 206000 : 24000;
+    if (bytes > limit) return reply({ error: 'Request is too large.' }, 413);
   } catch { return reply({ error: 'Could not read the planner request.' }, 400); }
   if (input.action === 'native-signin') {
     if (req.headers.get('origin') !== NATIVE_ORIGIN) return reply({error: 'Origin not allowed.'}, 403);
@@ -148,7 +162,7 @@ async function handleRequest(req: Request): Promise<Response> {
     return reply({ title: d.title, location: d.location, restaurant: d.restaurant,
       cancelled: d.cancelled === true, hasPhoto:Boolean(selectedPlaceId(d)),
       ...(d.hostRemoved === true ? {hostRemoved: true, hostName: 'Your host'} :
-        {hostName: typeof d.hostName === 'string' ? d.hostName.trim().split(/\s+/)[0] || 'Your host' : 'Your host'}) });
+        {hostName: typeof d.hostName === 'string' && !d.hostName.includes('@') ? d.hostName.trim().split(/\s+/)[0] || 'Your host' : 'Your host'}) });
   }
   const credential = req.headers.get('authorization')?.match(/^Bearer ([\w.-]+)$/)?.[1];
   if (!credential || credential.length > 10000) return reply({ error: 'Sign in with Google or Microsoft to continue.' }, 401);
@@ -158,6 +172,7 @@ async function handleRequest(req: Request): Promise<Response> {
   let actor: string;
   let name: string;
   let verifiedEmail: unknown;
+  let googlePicture: unknown;
   try {
     if (remembered) {
       tokenHash = await sessionHash(credential);
@@ -182,6 +197,7 @@ async function handleRequest(req: Request): Promise<Response> {
       actor = google.sub!;
       name = displayName(google.name, 'Google guest');
       verifiedEmail = google.email;
+      googlePicture = google.picture ?? null;
     }
   } catch {
     return reply({ error: 'Sign-in expired or could not be verified. Sign in again.' }, 401);
@@ -200,6 +216,7 @@ async function handleRequest(req: Request): Promise<Response> {
         console.error('Account deletion failed', code);
         return reply({error: 'Could not delete your account. Please try again.'}, 503);
       }
+      if (data.avatarCleanup?.length) await drainAvatarCleanup(db, data.avatarCleanup);
       return reply({ok: true});
     }
     if (input.action === 'signout') {
@@ -208,6 +225,15 @@ async function handleRequest(req: Request): Promise<Response> {
       return error ? reply({ error: 'Could not revoke the saved sign-in.' }, 503) : reply({ ok: true });
     }
     const canonical = await canonicalAccount(db,actor,microsoft);
+    if (input.action === 'profile-invite-handles') {
+      if (!list(input.invites,50,id=>uuid.test(id))) return reply({error:'invalid_request'},400);
+      const {data,error} = await db.rpc('meal_profile_invite_handles',{actor:canonical,invites:input.invites});
+      return error ? reply({error:'unavailable'},503) : reply({handles:data});
+    }
+    if (typeof input.action === 'string' && input.action.startsWith('profile-')) {
+      const result = await profileAction(db,canonical,name,input,remembered ? tokenHash : undefined);
+      return reply(result,'error' in result ? 409 : 200);
+    }
     if (typeof input.action === 'string' && input.action.startsWith('ai-')) {
       const result = await aiAction(db, canonical, input, {verifiedSessionDigest: remembered ? tokenHash : undefined});
       return reply(result, 'error' in result ? 409 : 200);
@@ -252,6 +278,12 @@ async function handleRequest(req: Request): Promise<Response> {
       if(input.action==='notifications-list') {
         if(input.offset!==undefined&&(!Number.isSafeInteger(input.offset)||input.offset<0||input.offset>2147483617))return reply({error:'unavailable'},409);
         payload={offset:input.offset??0};
+        try {
+          const {data,error}=await db.rpc('meal_notifications_list',{actor:canonical,actor_name:name,payload});
+          if(!error && data != null && !data.error)return reply(data);
+        } catch {
+          // The legacy inbox below also works before the profile migration is applied.
+        }
       } else if(input.action==='notifications-read') {
         if(!list(input.ids,30,v=>uuid.test(v)))return reply({error:'unavailable'},409);
         payload={ids:input.ids};
@@ -261,6 +293,13 @@ async function handleRequest(req: Request): Promise<Response> {
       }
       const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload});
       if(error)return reply({error:'The request is unavailable. Please retry.'},503);
+      if(input.action==='notifications-list' && Array.isArray(data?.items)) {
+        for(const item of data.items) {
+          if(typeof item?.snapshot?.hostFirstName==='string' && item.snapshot.hostFirstName.includes('@')) {
+            delete item.snapshot.hostFirstName;
+          }
+        }
+      }
       return reply(data,data?.error?409:200);
     }
     if(typeof input.action==='string'&&input.action.startsWith('notification'))return reply({error:'unavailable'},409);
@@ -455,7 +494,9 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     if (action === 'remember' && !remembered) {
       try {
-        const token = await createRememberedSession(actor, name, microsoft, persistent);
+        const signInEmail = !microsoft || canonical === 'microsoft:'+actor ? verifiedEmail : undefined;
+        const {token, digest} = await createRememberedSession(actor, name, microsoft, persistent);
+        refreshProfileIdentity(canonical, googlePicture, signInEmail, {sessionDigest: digest});
         return reply({ token });
       } catch {
         return reply({ error: 'Could not save your sign-in on this browser.' }, 503);
@@ -465,7 +506,12 @@ async function handleRequest(req: Request): Promise<Response> {
     let linkedGoogle = null;
     let chosen: {name:string; placeId?:string} | undefined;
     if (action === 'link' && microsoft && !remembered && typeof googleCredential === 'string' && googleCredential.length <= 10000) {
-      try { linkedGoogle = (await verifyGoogle(googleCredential)).sub; }
+      try {
+        const verified = await verifyGoogle(googleCredential);
+        linkedGoogle = verified.sub;
+        googlePicture = verified.picture ?? null;
+        verifiedEmail = verified.email;
+      }
       catch { return reply({ error: 'Google account could not be verified. Try signing in again.' }, 400); }
       payload = {};
     } else if (action === 'list') payload = {};
@@ -533,6 +579,9 @@ async function handleRequest(req: Request): Promise<Response> {
     if (error) {
       console.error('Planner database operation failed', action, error.code);
       return reply({ error: 'The meal planner could not save or load this request. Please retry.' }, 503);
+    }
+    if (action === 'link' && linkedGoogle && !data?.error) {
+      refreshProfileIdentity(linkedGoogle, googlePicture, verifiedEmail, {linkedMicrosoft: actor});
     }
     if(!data?.error&&['create','manage','respond','rsvp','join'].includes(action)) {
       EdgeRuntime.waitUntil(runCalendarJobs(db,data.id,1).catch(()=>{}));

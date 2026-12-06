@@ -62,7 +62,9 @@ begin
       assert r->'restaurantTallies'='[]'::jsonb, 'Closed restaurant poll has no totals';
       assert r->'hasOtherResponses'=to_jsonb(peer in ('privacy-host','microsoft:privacy-host-ms')),
         'Only the organizer sees whether others responded after finalization';
-      assert r->'attendanceResponses'='[{"name":"Guest A","attendance":"going"}]'::jsonb,
+      assert r->'attendanceResponses'=case when peer='privacy-a'
+        then '[{"name":"Guest A","attendance":"going","profileHandle":"self"}]'::jsonb
+        else '[{"name":"Guest A","attendance":"going"}]'::jsonb end,
         'Only affirmative final attendance is disclosed';
       assert position('Guest B' in (r-'myVote')::text)=0, 'No named negative or tentative attendance';
     end loop;

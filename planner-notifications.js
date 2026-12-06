@@ -10,6 +10,10 @@ let notificationHasMore = false;
 let notificationScreen = false;
 let notificationListRequest = 0;
 
+function notificationHost(snapshot) {
+  const name = snapshot?.hostFirstName;
+  return typeof name === 'string' && name.trim() && !name.includes('@') ? name.trim() : 'Your host';
+}
 function notificationCopy(kind, snapshot = {}) {
   const title=String(snapshot.title||''), restaurant=String(snapshot.restaurant||'');
   let date='', time='';
@@ -21,16 +25,22 @@ function notificationCopy(kind, snapshot = {}) {
     } catch { /* Invalid legacy times never display raw data. */ }
   }
   switch(kind) {
-    case 'invited': return String(snapshot.hostFirstName||'Your host')+' invited you to '+title;
+    case 'invited': return notificationHost(snapshot)+' invited you to '+title;
     case 'plan_set': return title+' is set: '+date+' at '+restaurant+'. RSVP is open.';
     case 'time_changed': return title+' moved to '+date;
     case 'place_changed': return title+' is now at '+restaurant;
-    case 'cancelled': return String(snapshot.hostFirstName||'Your host')+' cancelled '+title;
+    case 'cancelled': return notificationHost(snapshot)+' cancelled '+title;
     case 'reminder': return 'Tomorrow: '+title+' at '+time+', '+restaurant;
     case 'suggestions': return 'You have new connection suggestions from past dinners';
     case 'suggestions_expiring': return 'Some connection suggestions expire next week';
     default: return '';
   }
+}
+function notificationLabel(item) {
+  const copy = notificationCopy(item.kind,item.snapshot);
+  const host = notificationHost(item.snapshot);
+  if (!['invited','cancelled'].includes(item.kind) || host === 'Your host') return escape(copy);
+  return socialPersonLabel(host,item.hostProfile,{preserveLabel:true}) + escape(copy.slice(host.length));
 }
 function paintNotificationBell() {
   const bell=document.querySelector('[data-notification-bell]');
@@ -68,7 +78,7 @@ async function fetchNotifications() {
 function notificationListMarkup() {
   return '<div class="stack" data-notification-list><button data-action="notifications-read-all">Mark all read</button>'+
     (notificationItems.length?notificationItems.map(item=>'<button class="card notification-item" data-action="notification-open" data-id="'+escape(item.id)+'">'+
-      escape(notificationCopy(item.kind,item.snapshot))+'</button>').join(''):'<p>No notifications yet.</p>')+
+      notificationLabel(item)+'</button>').join(''):'<p>No notifications yet.</p>')+
     (notificationHasMore?'<button data-action="notifications-more">Show more</button>':'')+'</div>';
 }
 async function openNotifications(more = false) {

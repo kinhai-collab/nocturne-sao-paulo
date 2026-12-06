@@ -183,9 +183,10 @@ function invitationLanding() {
     '</p><button data-action="retry-invite">Try again</button>' + appLink + '</section>';
   if (!info) return '<section class="card" role="status">Opening your invitation…' + appLink + '</section>';
   const removedNote = '<p>The host has removed the app.</p>';
+  const host = info.hostRemoved ? '' : socialPersonLabel(info.hostName,null,{inviteCode:credential ? invite : undefined,preserveLabel:true});
   if (info.cancelled) return '<section class="invite-summary card stack"><h2>This dinner was cancelled</h2><p>' +
-    escape(info.title) + '</p>' + (info.hostRemoved ? removedNote : '<p>'+escape(info.hostName)+' cancelled this dinner.</p>')+appLink+dinnerReportButton(info,true)+'</section>';
-  return '<section class="invite-summary card stack">' + (info.hostRemoved ? removedNote : '<p class="eyebrow">An invitation from '+escape(info.hostName)+'</p>') +
+    escape(info.title) + '</p>' + (info.hostRemoved ? removedNote : '<p>'+host+' cancelled this dinner.</p>')+appLink+dinnerReportButton(info,true)+'</section>';
+  return '<section class="invite-summary card stack">' + (info.hostRemoved ? removedNote : '<p class="eyebrow">An invitation from '+host+'</p>') +
     '<h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
     '</p><p>' + escape(info.location) + '</p><p>' +
     (credential?'Join to see the dinner details.':'Sign in with Google or Microsoft to join.') +

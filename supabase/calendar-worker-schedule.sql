@@ -1,4 +1,4 @@
--- Apply after the calendar migration and after provisioning the matching
+-- Apply after the calendar/profile migrations and provisioning the matching
 -- CALENDAR_WORKER_SECRET in Supabase Vault as enkai_calendar_worker.
 -- The job definition contains no credential. pg_net responses are diagnostic
 -- only; calendar job leases and generation numbers provide retry safety.
@@ -17,6 +17,5 @@ select cron.schedule('enkai-calendar-sync', '* * * * *', $job$
   )
   from vault.decrypted_secrets secret
   where secret.name = 'enkai_calendar_worker'
-    and exists (select 1 from public.meal_calendar_jobs
-      where run_after <= now() and (leased_until is null or leased_until < now()));
+    and public.meal_worker_due();
 $job$);

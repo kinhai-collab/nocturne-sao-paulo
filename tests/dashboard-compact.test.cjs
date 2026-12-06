@@ -144,7 +144,8 @@ test('R6/R7: Polls renders the same rows; CSS provides two columns, touch sizes 
   const dinner = meal('poll', null, { restaurant: '' });
   const h = dashboardHarness([dinner], { view: 'polls' });
   h.render();
-  assert(h.root.innerHTML.includes(h.card(dinner)));
+  assert(h.root.innerHTML.includes(h.card(dinner,'poll')));
+  assert.match(h.root.innerHTML, /Hosted by/);
   assert.match(h.root.innerHTML, /<div class="dash-list"><button type="button" data-action="meal" data-id="poll"/);
   assert.doesNotMatch(h.root.innerHTML, /dinner-card|next-up/);
   const css = fs.readFileSync('planner.css', 'utf8');
@@ -191,10 +192,10 @@ test('R9: all HTML assets and preview generator use the current cache version', 
   let versions = 0;
   for (const file of [...visit('.'), 'scripts/build_invite_previews.py']) {
     for (const [, version] of fs.readFileSync(file, 'utf8').matchAll(/\bv=(\d+)/g)) {
-      assert.equal(version, '20261207', file);
+      assert.equal(version, '20261208', file);
       versions++;
     }
   }
   assert(versions > 100);
-  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261207/);
+  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261208/);
 });

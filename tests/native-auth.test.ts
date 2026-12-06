@@ -132,7 +132,7 @@ Deno.test('linking verifies Microsoft then Google with distinct proofs and retur
   const result = await exchangeNativeSignIn({...input('microsoft'), link}, d);
   assert.deepEqual(providers, ['microsoft', 'google']);
   assert.deepEqual(result, {provider: 'microsoft', persistent: false, sub: microsoft.sub,
-    name: microsoft.name, email: microsoft.email, googleSub: google.sub});
+    name: microsoft.name, email: microsoft.email, googleSub: google.sub, googleEmail: google.email});
   await rejectsAuth(() => exchangeNativeSignIn({...input('microsoft'), link: {...link, nonce: 'bad'.repeat(8)}}, d));
 });
 
@@ -172,17 +172,24 @@ Deno.test('signature verifier receives RS256 and all required claims; signature 
   await rejectsAuth(() => exchangeNativeSignIn(input(), d));
 });
 
-Deno.test('meal-planner handler: exact CORS on all paths, native-only action, session hashes/expiry and existing link RPC', async () => {
+Deno.test('meal-planner handler: exact CORS on all paths, native-only action, session hashes/expiry and existing link RPC', async t => {
   const originalFetch = globalThis.fetch, originalServe = Deno.serve, originalEnv = Deno.env.get;
+  const host = globalThis as typeof globalThis & {EdgeRuntime?: {waitUntil(task: Promise<unknown>): void}};
+  const originalRuntime = host.EdgeRuntime;
+  const background: Promise<unknown>[] = [];
+  let profileOutage: Promise<void> | undefined;
   const originalConsole = {log: console.log, warn: console.warn, error: console.error, debug: console.debug};
   const env: Record<string, string> = {SUPABASE_URL: 'https://synthetic.invalid', SUPABASE_SERVICE_ROLE_KEY: 'synthetic-service-key',
     GOOGLE_IOS_CLIENT_ID: iosId};
   const inserts: Record<string, unknown>[] = [], profiles: Record<string, unknown>[] = [], rpcs: Record<string, unknown>[] = [];
+  const identityUpdates: {actor:string; session_digest?:string; payload: {hash?:string; url?:string; linkedMicrosoft?:string}}[] = [];
+  const verifiedPicture = 'https://lh3.googleusercontent.com/test-picture';
   const deletions: URL[] = [], logs: unknown[][] = [], exchanges: string[] = [];
   let handler: (req: Request) => Promise<Response>, linked = false, badIdentity = false, endpointFailure = false;
   let linkFailure: 'conflict' | 'rpc' | null = null, insertFailure = false;
   const conflict = 'That Google account is already linked elsewhere.';
   const jwk = {...await exportJWK(publicKey), alg: 'RS256', use: 'sig'};
+  host.EdgeRuntime = {waitUntil(task) { background.push(task); }};
   Deno.env.get = key => env[key];
   Deno.serve = ((h: typeof handler) => {handler = h; return {};}) as typeof Deno.serve;
   for (const key of ['log', 'warn', 'error', 'debug'] as const) console[key] = (...args) => {logs.push(args);};
@@ -192,7 +199,7 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
       exchanges.push(url.hostname);
       if (endpointFailure) return Response.json({error_description: 'private-provider-error'}, {status: 400});
       const ms = url.hostname === 'login.microsoftonline.com';
-      const claims = ms ? microsoft : google;
+      const claims = ms ? microsoft : {...google, picture: verifiedPicture};
       return Response.json({id_token: await sign({...claims, ...(badIdentity ? {nonce: 'wrong'} : {})}),
         access_token: 'private-provider-access', refresh_token: 'private-provider-refresh'});
     }
@@ -211,6 +218,14 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
     }
     if (url.pathname.endsWith('/meal_calendar_profiles')) {profiles.push(JSON.parse(init.body as string)); return Response.json(null);}
     if (url.pathname.endsWith('/meal_microsoft_links')) return Response.json(linked ? {google_sub: google.sub} : null);
+    if (url.pathname.endsWith('/rpc/meal_profile_action')) {
+      identityUpdates.push(JSON.parse(init.body as string));
+      if (profileOutage) {
+        await profileOutage;
+        return Response.json({code:'42501', message:'private-database-detail'}, {status:403});
+      }
+      return Response.json({ok:true});
+    }
     if (url.pathname.endsWith('/rpc/meal_microsoft_action')) {
       rpcs.push(JSON.parse(init.body as string));
       if (linkFailure === 'conflict') return Response.json({error: conflict});
@@ -220,9 +235,10 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
     }
     throw Error('Unexpected synthetic database call');
   }) as typeof fetch;
-  async function call(body: unknown, origin: string | null = NATIVE_ORIGIN, method = 'POST', credential = '') {
+  async function call(body: unknown, origin: string | null = NATIVE_ORIGIN, method = 'POST', credential = '', provider = '') {
     const response = await handler(new Request('https://synthetic.invalid/functions/v1/meal-planner', {
-      method, headers: {...(origin === null ? {} : {origin}), ...(credential ? {authorization: 'Bearer ' + credential} : {})},
+      method, headers: {...(origin === null ? {} : {origin}), ...(credential ? {authorization: 'Bearer ' + credential} : {}),
+        ...(provider ? {'authorization-provider': provider} : {})},
       ...(['POST'].includes(method) ? {body: typeof body === 'string' ? body : JSON.stringify(body)} : {}),
     }));
     assert.equal(response.headers.get('Access-Control-Allow-Origin'), isAllowedOrigin(origin) ? origin : null);
@@ -272,6 +288,11 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
       const expiry = Date.parse(saved.expires_at as string), duration = (persistent ? 30 : 1) * 86400000;
       assert.ok(expiry >= start + duration && expiry <= Date.now() + duration);
       assert.equal(profiles.at(-1)!.account, google.sub); assert.equal(profiles.at(-1)!.email, google.email);
+      await Promise.all(background.splice(0));
+      assert.equal(identityUpdates.at(-1)?.actor, google.sub);
+      assert.equal(identityUpdates.at(-1)?.session_digest, hash);
+      assert.equal(identityUpdates.at(-1)?.payload.url, verifiedPicture);
+      assert.match(identityUpdates.at(-1)!.payload.hash!, /^[a-f0-9]{64}$/);
       assert.ok(deletions.at(-1)!.searchParams.get('expires_at')?.startsWith('lt.'));
       assert.deepEqual(await call({action: 'signout'}, NATIVE_ORIGIN, 'POST', result.body.token), {status: 200, body: {ok: true}});
       assert.equal(deletions.at(-1)!.searchParams.get('token_hash'), 'eq.' + hash);
@@ -309,6 +330,8 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
       const saved = inserts.at(-1)!;
       assert.deepEqual(Object.keys(saved).sort(), ['account', 'display_name', 'expires_at', 'microsoft', 'token_hash']);
       assert.equal(saved.token_hash, hash); assert.equal(saved.account, google.sub);
+      await Promise.all(background.splice(0));
+      assert.equal(identityUpdates.at(-1)?.session_digest, hash);
       assert.equal(saved.display_name, google.name); assert.equal(saved.microsoft, false);
       const expiry = Date.parse(saved.expires_at as string), duration = (persistent === false ? 1 : 30) * 86400000;
       assert.ok(expiry >= start + duration && expiry <= Date.now() + duration);
@@ -317,6 +340,34 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
       assert.ok(cutoff.startsWith('lt.'));
       assert.ok(Date.parse(cutoff.slice(3)) >= start && Date.parse(cutoff.slice(3)) <= Date.now());
     }
+    await t.step('sign-in, remember and link finish while the profile RPC is stalled and later returns an error', async () => {
+      await Promise.all(background.splice(0));
+      const before = identityUpdates.length, held = Promise.withResolvers<void>();
+      profileOutage = held.promise;
+      let timedOut = false;
+      const watchdog = setTimeout(() => { timedOut = true; held.resolve(); }, 5000);
+      try {
+        const native = await call(input());
+        assert.equal(native.status, 200);
+        assert.match(native.body.token, /^nocturne_[a-f0-9]{64}$/);
+        const remembered = await call({action:'remember'}, WEB_ORIGIN, 'POST', web);
+        assert.equal(remembered.status, 200);
+        assert.match(remembered.body.token, /^nocturne_[a-f0-9]{64}$/);
+        const linked = await call({action:'link', googleCredential:web}, WEB_ORIGIN, 'POST', await sign(microsoft), 'microsoft');
+        assert.deepEqual(linked, {status:200, body:{ok:true}});
+        assert.equal(timedOut, false, 'Authentication waited for the held profile RPC');
+        assert.equal(background.length, 3);
+      } finally {
+        clearTimeout(watchdog);
+        held.resolve();
+        await Promise.all(background.splice(0));
+        profileOutage = undefined;
+      }
+      assert.equal(identityUpdates.length - before, 3);
+      const capture = identityUpdates.slice(before).find(update => update.payload.linkedMicrosoft === microsoft.sub);
+      assert.equal(capture?.actor, google.sub);
+      assert.equal(capture?.session_digest, undefined);
+    });
     insertFailure = true;
     const beforeCleanup = deletions.length;
     assert.deepEqual(await call({action: 'remember'}, WEB_ORIGIN, 'POST', web),
@@ -324,6 +375,8 @@ Deno.test('meal-planner handler: exact CORS on all paths, native-only action, se
     assert.equal(deletions.length, beforeCleanup, 'Failed session insertion must not run cleanup');
     assert.deepEqual(logs, [['Planner database operation failed', 'native-link', 'XX000']]);
   } finally {
+    if (originalRuntime) host.EdgeRuntime = originalRuntime;
+    else delete host.EdgeRuntime;
     globalThis.fetch = originalFetch; Deno.serve = originalServe; Deno.env.get = originalEnv;
     Object.assign(console, originalConsole);
   }

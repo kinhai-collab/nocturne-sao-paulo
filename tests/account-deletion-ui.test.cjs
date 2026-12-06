@@ -47,7 +47,7 @@ async function plannerPage(reply = async () => Response.json({ok:true})) {
       return reply(body);
     }});
   for (const file of ['planner-calendar.js','planner-mobile.js','planner-social.js','planner-notifications.js',
-    'planner-private.js','planner.js','group-finder.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context,{filename:file});
+    'planner-private.js','planner-profile.js','planner.js','group-finder.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context,{filename:file});
   const run = code => vm.runInContext(code, context);
   await run('initialSignIn');
   function click(action) {

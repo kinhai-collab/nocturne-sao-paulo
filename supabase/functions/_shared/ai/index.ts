@@ -3,6 +3,7 @@ import type { ContextProviders, Projection } from './context.ts';
 import { createGuards } from './guardrails.ts';
 import type { Guards } from './guardrails.ts';
 import { readState } from './flags.ts';
+import { draftBio } from './bio.ts';
 import type { Database } from './flags.ts';
 import type { Dependencies } from './explain.ts';
 import { createSkills } from './registry.ts';
@@ -40,6 +41,9 @@ export async function aiAction(
     const owners = ['actor', 'account', 'owner', 'targetAccount', 'ownerAccount', 'accountId'];
     if (!actor || owners.some((key) => input[key] !== undefined && input[key] !== actor)) return unavailable;
     const state = await readState(db, actor);
+    if (input.action === 'ai-bio-draft') {
+      return {draft: state ? await draftBio(db, actor, state, deps, deps.guards || createGuards()) : null};
+    }
     if (!state || !Object.values(state.flags).some(Boolean)) return unavailable;
     const action = input.action;
     if (controls.has(action)) {
@@ -107,6 +111,7 @@ export async function aiAction(
     });
     return { ...result, ...(matcherSummary ? { matcherSummary } : {}) };
   } catch {
+    if (input.action === 'ai-bio-draft') return {draft: null};
     return unavailable;
   }
 }

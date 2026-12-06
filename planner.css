@@ -346,6 +346,14 @@ body:has(.invite-response-action) .dock{display:none}
 .compact-hero .primary{min-height:44px;font-size:.9rem;padding-inline:.6rem}
 .compact-hero [data-action=resume-plan]{flex-basis:100%;text-align:left}
 .dash-row:focus-visible,.next-up:focus-visible{position:relative;z-index:1;outline:2px solid var(--accent);outline-offset:-3px}
+.profile-person{display:inline-flex;align-items:center;gap:.55rem;vertical-align:middle;max-width:100%;text-align:start}
+.profile-person>span:last-child{min-width:0;overflow-wrap:anywhere}
+.profile-avatar{display:inline-grid;place-items:center;position:relative;flex:none;width:36px;height:36px;overflow:hidden;border-radius:50%;vertical-align:middle;color:white;font:600 .86rem/1 system-ui,sans-serif}
+.profile-person>.profile-avatar{flex:0 0 36px}
+.profile-avatar img{position:absolute;inset:0;display:block;width:36px;height:36px;object-fit:cover}
+.profile-bio{display:block;white-space:pre-line;font-weight:400}
+[data-account-profile] input[type=file]{min-width:0;max-width:100%}
+[data-account-profile] [role=status]:empty{display:none}
 @media(min-width:900px){
   .dash-list{grid-template-columns:repeat(2,minmax(0,1fr))}
   .dash-row:nth-child(2){border-top:0}

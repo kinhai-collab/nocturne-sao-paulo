@@ -1,11 +1,11 @@
 import type { ModelProvider, ModelResult } from './model.ts';
-import { format, instructions, outputLimit } from './prompts/recommend_explain.v1.ts';
+import * as recommendation from './prompts/recommend_explain.v1.ts';
 
 function tokens(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 export const openai: ModelProvider = {
-  async generate(config, input, transport) {
+  async generate(config, input, transport, prompt = recommendation) {
     const signal = AbortSignal.timeout(8000);
     try {
       const response = await transport('https://api.openai.com/v1/responses', {
@@ -15,12 +15,12 @@ export const openai: ModelProvider = {
         headers: { Authorization: 'Bearer ' + config.key, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: config.model,
-          instructions,
+          instructions: prompt.instructions,
           input,
           reasoning: { effort: 'none' },
           store: false,
-          text: { format },
-          max_output_tokens: outputLimit,
+          text: { format: prompt.format },
+          max_output_tokens: prompt.outputLimit,
         }),
       });
       if (!response.ok) {

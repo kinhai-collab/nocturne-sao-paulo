@@ -6,7 +6,7 @@ export const dinners = JSON.parse(readFileSync(new URL('./dinners.json', import.
 export const meal = '11111111-1111-4111-8111-111111111111';
 export const flags = {ai_signals:true, ai_recommend:true, ai_group_summary:true, ai_explanations:true};
 export const rpcNames = new Set(['ai_state','ai_context','ai_profile','ai_log','ai_signal','ai_cards',
-  'ai_cache_get','ai_cache_put','ai_budget_reserve','ai_budget_finish','ai_signals_append']);
+  'ai_cache_get','ai_cache_put','ai_budget_reserve','ai_budget_finish','ai_signals_append','ai_bio_tastes']);
 
 // Replace only storage. Both the offline suite and the opt-in provider eval use the shipped orchestrator.
 export function fixtureDb(fixture = dinners[0], reservations = new Map()) {

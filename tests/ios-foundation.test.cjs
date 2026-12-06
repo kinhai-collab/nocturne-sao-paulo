@@ -50,9 +50,10 @@ test('iOS static bundle has an index and never includes server files or credenti
   assert.ok(html.indexOf('ios-config.js')<html.indexOf('ios-auth.js'));
   assert.ok(html.indexOf('ios-auth.js')<html.indexOf('ios-shell.js'));
   assert.ok(html.indexOf('ios-shell.js')<html.indexOf('planner.js'));
+  assert.match(html,/<script src="planner-profile\.js\?v=\d+" defer><\/script>/);
   for(const file of [
     'index.html','planner.html','planner.js','planner-calendar.js','native-no','ios-shell.js',
-    'ios-invites.js','ios-config.js','ios-auth.js','config.js','group-finder.js','group-shortlist.js','privacy.html',
+    'ios-invites.js','ios-config.js','ios-auth.js','config.js','group-finder.js','group-shortlist.js','planner-profile.js','privacy.html',
   ]) {
     if(file==='native-no')continue;
     assert.ok(fs.existsSync(path.join(out,file)),file+' must be packaged');

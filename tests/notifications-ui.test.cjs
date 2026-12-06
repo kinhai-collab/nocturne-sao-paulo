@@ -9,11 +9,12 @@ const id=n=>String(n).padStart(8,'0')+'-1111-4111-8111-111111111111';
 const row=n=>({id:id(n),kind:'invited',snapshot:{title:'Supper',hostFirstName:'Chloe'},createdAt:'2026-12-01',readAt:null});
 const plain=v=>JSON.parse(JSON.stringify(v));
 function harness(responses={}) {
-  const calls=[],screens=[],events={},intervals=new Map(),messages=[];
+  const calls=[],screens=[],events={},intervals=new Map(),messages=[],profileLabels=[];
   let nextTimer=0;
   const badge={hidden:true,textContent:''},bell={hidden:true,querySelector:()=>badge};
   const panel={open:false};
   const ctx=vm.createContext({Intl,Date,escape,credential:'session-A',
+    socialPersonLabel:(name,handle,options)=>{profileLabels.push({name,handle,options:plain(options)});return '<span>'+escape(name)+'</span>';},
     socialId:v=>typeof v==='string'&&/^[a-f0-9-]{36}$/.test(v),state:{meals:[]},panel,
     document:{hidden:false,querySelector:()=>bell,addEventListener:(n,f)=>events[n]=f},
     window:{addEventListener:(n,f)=>events[n]=f},
@@ -35,9 +36,20 @@ function harness(responses={}) {
     },
   });
   vm.runInContext(source,ctx);
-  return {ctx,calls,screens,events,intervals,messages,badge,bell,read:code=>vm.runInContext(code,ctx)};
+  return {ctx,calls,screens,events,intervals,messages,badge,bell,profileLabels,read:code=>vm.runInContext(code,ctx)};
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('invitation and cancellation rows pair the existing first name with its authorized photo',async()=>{
+  const items=[{...row(1),hostProfile:id(80)}, {...row(2),kind:'cancelled',hostProfile:id(80)},
+    {...row(3),kind:'cancelled',snapshot:{title:'Removed host'}},
+    {...row(4),snapshot:{title:'Legacy',hostFirstName:'person@example.test'}}, {...row(5),kind:'reminder'}];
+  const h=harness({'notifications-list':{items}});
+  await h.ctx.openNotifications();
+  assert.deepEqual(h.profileLabels,Array.from({length:2},()=>({name:'Chloe',handle:id(80),options:{preserveLabel:true}})));
+  assert.match(h.screens.at(-1).html,/Your host cancelled Removed host/);
+  assert.doesNotMatch(h.screens.at(-1).html,/@|example.test/);
+});
 
 test('NT1/NT2: every kind has exactly the approved copy and no private fields',()=>{
   const h=harness();
@@ -140,8 +152,8 @@ test('DI6/cache: privacy covers each change and every versioned HTML asset uses 
     /Signed-out lists stay on the device/,/only hosts of upcoming dinners you have joined.*by name/,
     /kept until you remove them/,/never names, allergies or notes/])assert.match(privacy,pattern);
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/time-preferences\.js\?v=20261207/);assert.match(html,/planner-notifications\.js\?v=20261207/);
+  assert.match(html,/time-preferences\.js\?v=20261208/);assert.match(html,/planner-notifications\.js\?v=20261208/);
   const files=fs.readdirSync('.').filter(f=>f.endsWith('.html')).concat(fs.readdirSync('invite').filter(f=>f.endsWith('.html')).map(f=>'invite/'+f));
-  for(const file of files)for(const [,version] of fs.readFileSync(file,'utf8').matchAll(/\?v=(\d+)/g))assert.equal(version,'20261207',file);
-  assert.match(fs.readFileSync('scripts/build_invite_previews.py','utf8'),/v=20261207/);
+  for(const file of files)for(const [,version] of fs.readFileSync(file,'utf8').matchAll(/\?v=(\d+)/g))assert.equal(version,'20261208',file);
+  assert.match(fs.readFileSync('scripts/build_invite_previews.py','utf8'),/v=20261208/);
 });

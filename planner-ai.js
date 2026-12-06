@@ -4,6 +4,10 @@ const plannerAi = (() => {
   let profileWrite;
   let recommendationRead;
 
+  function updateBioPreferences(caps) {
+    if (typeof plannerProfile !== 'undefined') plannerProfile.preferences(caps);
+  }
+
   function clear() {
     document.querySelectorAll('[data-ai-ui]').forEach(element => element.remove());
     profileWrite = null;
@@ -49,6 +53,7 @@ const plannerAi = (() => {
     dialog.setAttribute('aria-labelledby', 'ai-consent-title');
     dialog.innerHTML = `<div class="stack"><h2 id="ai-consent-title">Restaurant explanations</h2>
       <p>Enkai can use <strong>OpenAI</strong> to write short explanations for restaurant suggestions. We send the restaurant names, your dinner's options and a one-line summary such as 'Fri 7 PM works for the group'. We never send your calendar events, email, phone number or contacts.</p>
+      <p>If you ask for a food bio draft, Enkai sends food categories from your taste profile to OpenAI.</p>
       <div class="row"><button type="button" data-consent="granted">Allow</button><button type="button" data-consent="declined">Not now</button></div>
       <p role="status"></p></div>`;
     section.append(dialog);
@@ -66,6 +71,7 @@ const plannerAi = (() => {
         if (result?.ok !== true) throw Error();
         caps.consent = choice;
         if (!current()) return;
+        updateBioPreferences(caps);
         dialog.close();
         onSaved();
       } catch {
@@ -182,7 +188,7 @@ const plannerAi = (() => {
       <button type="button" data-remove="${escape(item.id)}" aria-label="Remove ${escape(label)}">Remove</button></div></li>`;
   }
 
-  async function profile(section, current) {
+  async function profile(section, current, caps) {
     const body = addBody(section);
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
@@ -197,6 +203,8 @@ const plannerAi = (() => {
         const data = await socialRequest('ai-profile-get');
         if (!current()) return;
         if (typeof data?.learningEnabled !== 'boolean' || !Array.isArray(data.items)) throw Error();
+        caps.learningEnabled = data.learningEnabled;
+        updateBioPreferences(caps);
         status.textContent = notice;
         body.innerHTML = `<label class="option"><input type="checkbox" role="switch" data-learning ${data.learningEnabled ? 'checked' : ''}>
           <span>Learn from my restaurant choices</span></label>
@@ -229,6 +237,10 @@ const plannerAi = (() => {
     body.onchange = event => {
       if (!event.target.matches('[data-learning]')) return;
       const learningEnabled = event.target.checked;
+      if (!learningEnabled && current()) {
+        caps.learningEnabled = false;
+        updateBioPreferences(caps);
+      }
       save('ai-profile-set', {learningEnabled}, learningEnabled ? 'Learning is on.' : 'Learning is off. You can delete existing items below.');
     };
     body.onclick = event => {
@@ -245,7 +257,8 @@ const plannerAi = (() => {
     const current = viewGuard(container);
     if (!current()) return;
     const anchor = container.closest('section');
-    if (caps.flags?.ai_signals === true) profile(addSection(anchor, 'Your taste profile', 'h2'), current);
+    updateBioPreferences(caps);
+    if (caps.flags?.ai_signals === true) profile(addSection(anchor, 'Your taste profile', 'h2'), current, caps);
     if (caps.flags?.ai_explanations !== true) return;
     const section = addSection(anchor, 'Restaurant explanations', 'h2');
     const body = addBody(section);

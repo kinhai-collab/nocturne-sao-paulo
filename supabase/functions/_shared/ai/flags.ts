@@ -28,5 +28,5 @@ export async function readState(db: Database, actor: string): Promise<State | nu
 export async function aiDiscovery(db: Database, actor: string) {
   const state = await readState(db, actor);
   if (!state || !Object.values(state.flags).some(Boolean)) return null;
-  return { flags: state.flags, consent: state.consent };
+  return state;
 }

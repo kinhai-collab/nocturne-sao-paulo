@@ -1,4 +1,5 @@
 import { placeKey, publishedSummary } from './context.ts';
+import type { State } from './flags.ts';
 import type { Source } from './context.ts';
 import type { Card, RankedOption, Reason } from './ranking.ts';
 import { format, instructions } from './prompts/recommend_explain.v1.ts';
@@ -20,16 +21,32 @@ export interface Rewrite {
   tradeoffs: string;
   citations: string[];
 }
-export interface Gates {
+type Generation = {skill: 'ai-recommend'; count: number} | {skill: 'ai-bio-draft'};
+export type Gates = Generation & {
   capability: boolean;
   explanations: boolean;
   consent: boolean;
   configured: boolean;
-  count: number;
-}
+};
 export interface Guards {
   pre: ((g: Gates) => string | null)[];
   post: ((row: Rewrite, option: ModelOption) => boolean)[];
+}
+
+export function preflight(guards: Guards, state: State, configured: boolean, generation: Generation) {
+  const gate: Gates = {
+    ...generation,
+    capability: state.flags.ai_recommend && (generation.skill !== 'ai-bio-draft' ||
+      state.flags.ai_signals && state.learningEnabled),
+    explanations: state.flags.ai_explanations,
+    consent: state.consent === 'granted',
+    configured,
+  };
+  for (const check of guards.pre) {
+    const reason = check(gate);
+    if (reason) return reason;
+  }
+  return null;
 }
 
 // Only these fields leave the process. A place label can itself contain pasted
@@ -145,7 +162,7 @@ export function createGuards(): Guards {
   return {
     pre: [
       (g) => g.capability && g.explanations ? null : 'flag_off',
-      (g) => g.count >= 2 ? null : 'too_few_options',
+      (g) => g.skill === 'ai-recommend' && g.count < 2 ? 'too_few_options' : null,
       (g) => g.consent ? null : 'consent',
       (g) => g.configured ? null : 'configuration',
     ],

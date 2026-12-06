@@ -7,8 +7,10 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
   const env:Record<string,string>={SUPABASE_URL:'https://synthetic.invalid',SUPABASE_SERVICE_ROLE_KEY:'synthetic-service-key',GOOGLE_PLACES_API_KEY:'synthetic-places-key'};
   Deno.env.get=key=>env[key];
   let handler:any, rememberedMicrosoft=false, rpcResult:any={ok:true}, failRPC=false, responseText='';
+  let notificationListFailure:'missing'|'transport'|'application'|'null-page'|null=null;
   const calls:{rpc:string;body:any}[]=[],logs:unknown[][]=[],jobs:Promise<unknown>[]=[];
   const methods:string[]=[];
+  const removedAvatars: string[][] = [];
   const placesQueries:any[]=[];
   let lookupPlan:any={id:'11111111-1111-4111-8111-111111111111',owner:'someone-else'},lookupMember=false;
   let previewDetails:any={title:'Invitation',hostName:'Host',location:'Toronto'};
@@ -37,6 +39,10 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     }
     assert.equal(url.origin,'https://synthetic.invalid','No real network requests');
     methods.push(init.method||'GET');
+    if(url.pathname==='/storage/v1/object/avatars' && init.method==='DELETE') {
+      removedAvatars.push(JSON.parse(init.body).prefixes);
+      return Response.json([]);
+    }
     if(url.pathname.endsWith('/meal_remembered_sessions'))return Response.json({account:rememberedMicrosoft?'raw-microsoft-sub':'remembered-google',display_name:'Remembered Name',microsoft:rememberedMicrosoft});
     if(url.pathname.endsWith('/meal_microsoft_links'))return Response.json({google_sub:'canonical-google'});
     if(url.pathname.endsWith('/meal_plans')) {
@@ -56,6 +62,12 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       const rpc=url.pathname.split('/').at(-1)!;
       if(rpc==='meal_calendar_claim')return Response.json([]);
       calls.push({rpc,body:JSON.parse(init.body)});
+      if(rpc==='meal_notifications_list') {
+        if(notificationListFailure==='missing')return Response.json({code:'PGRST202'},{status:404});
+        if(notificationListFailure==='transport')throw new Error('Notification RPC request failed');
+        if(notificationListFailure==='application')return Response.json({error:'profile enrichment unavailable'});
+        if(notificationListFailure==='null-page')return Response.json(null);
+      }
       return failRPC?Response.json({code:'synthetic_failure'},{status:500}):Response.json(rpcResult);
     }
     throw Error('Unexpected synthetic request '+url.pathname);
@@ -120,6 +132,22 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       assert.deepEqual(calls.at(-1),{rpc:'meal_delete_account',body:{actor:subject,microsoft:isMicrosoft,
         ...(credential===token?{session_digest:digest}:{})}});
     }
+    const ownedAvatar=id+'/'+id2+'.webp';
+    rpcResult={ok:true,avatarCleanup:[ownedAvatar]};
+    assert.deepEqual(await call({...deletion,avatarCleanup:['spoof.jpg']}),{status:200,body:{ok:true}});
+    assert.deepEqual(removedAvatars,[[ownedAvatar]]);
+    assert.deepEqual(calls.at(-1),{rpc:'meal_avatar_cleanup',body:{removed_paths:[ownedAvatar]}});
+    rpcResult={profile:{name:'Remembered Name',colorIndex:0,path:null,provider:null,gravatarHash:null,
+      bio:'',gravatarEnabled:false,showBio:false,gravatarReady:false}};
+    const profileStart=calls.length;
+    const profileRead=await call({action:'profile-get',actor:'spoof',session_digest:'spoof',path:'other/avatar.webp'});
+    assert.equal(profileRead.status,200);
+    assert.equal(profileRead.body.profile.source,'initials');
+    assert.deepEqual(calls[profileStart],{rpc:'meal_profile_action',body:{
+      actor:'remembered-google',actor_name:'Remembered Name',operation:'get',payload:{},session_digest:digest}});
+    assert.equal((await call({action:'profile-upload',mime:'image/webp',data:'A'.repeat(25000)})).status,409,
+      'The upload-specific envelope reaches image validation');
+    assert.equal((await call({action:'profile-upload',mime:'image/webp',data:'A'.repeat(206001)})).status,413);
     rpcResult={ok:true};
     const cases:[string,any,any][]=[
       ['notifications-list',{}, {offset:0}],['notifications-list',{offset:30},{offset:30}],
@@ -157,11 +185,33 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     ];
     for(const [action,input,payload] of cases) {
       assert.equal((await call({action,...input,account:'SPOOF',owner:'SPOOF',unknown:'ignored'})).status,200);
-      assert.deepEqual(calls.at(-1),{rpc:'meal_social_action',body:{actor:'remembered-google',actor_name:'Remembered Name',operation:action,payload}});
+      const expected = action === 'notifications-list' ? {rpc:'meal_notifications_list',body:{actor:'remembered-google',actor_name:'Remembered Name',payload}} :
+        {rpc:'meal_social_action',body:{actor:'remembered-google',actor_name:'Remembered Name',operation:action,payload}};
+      assert.deepEqual(calls.at(-1),expected);
     }
     rememberedMicrosoft=true;
     await call({action:'notifications-list'});
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
+    const pageArgs={actor:'canonical-google',actor_name:'Remembered Name',payload:{offset:30}};
+    const dinner={id,kind:'invited',snapshot:{title:'Dinner',hostFirstName:'Ari'}};
+    rpcResult={items:[dinner,{...dinner,id:id2,snapshot:{title:'Lunch',hostFirstName:'private@example.invalid'}}],hasMore:true,unread:2};
+    for(const failure of ['missing','transport','application','null-page'] as const) {
+      notificationListFailure=failure;
+      const start=calls.length;
+      const page=await call({action:'notifications-list',offset:30,recipient:'SPOOF'});
+      assert.deepEqual(page,{status:200,body:{items:[dinner,{...dinner,id:id2,snapshot:{title:'Lunch'}}],hasMore:true,unread:2}});
+      assert.deepEqual(calls.slice(start),[
+        {rpc:'meal_notifications_list',body:pageArgs},
+        {rpc:'meal_social_action',body:{...pageArgs,operation:'notifications-list'}},
+      ]);
+    }
+    notificationListFailure='application';
+    rpcResult={error:'unavailable'};
+    const beforeConflict=calls.length;
+    assert.deepEqual(await call({action:'notifications-list'}),{status:409,body:rpcResult});
+    assert.deepEqual(calls.slice(beforeConflict).map(call=>call.rpc),['meal_notifications_list','meal_social_action']);
+    notificationListFailure=null;
+    rpcResult={ok:true};
     await call({action:'lists-get'});
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     rememberedMicrosoft=false;
@@ -191,7 +241,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       {action:'lists-import',importId:'bad',versions:[],lists:[]},
     ];
     for(const input of invalidLists) {
-      const count=calls.length;
+      const count:number=calls.length;
       assert.deepEqual(await call(input),{status:409,body:{error:'unavailable'}},JSON.stringify(input));
       assert.equal(calls.length,count);
     }
@@ -267,7 +317,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       {action:'diet-save',tags:[],note:''},{action:'diet-save',tags:[],note:'',consentVersion:2},
       {action:'diet-get-other',account:'SPOOF'}];
     for(const input of invalidDiets) {
-      const before=calls.length;
+      const before:number=calls.length;
       assert.deepEqual(await call(input),{status:409,body:{error:'unavailable'}});
       assert.equal(calls.length,before);
     }
@@ -286,6 +336,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.equal(calls.length,beforeRPC,'Invalid terms do not consume quota');
     assert.equal(placesQueries.length,beforeQueries,'Invalid terms never reach Google');
     failRPC=true;
+    assert.deepEqual(await call({action:'notifications-list'}),{status:503,body:{error:'The request is unavailable. Please retry.'}});
     assert.equal((await call({action:'connections-list'})).status,503);
     assert.deepEqual(logs,[]);
     const failedDeletion=await call(deletion);

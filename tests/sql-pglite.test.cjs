@@ -17,6 +17,10 @@ test('SQL migrations and transactional fixtures in offline PGlite', { skip: PGli
   const root = path.resolve(__dirname, '..');
   try {
     await db.exec('create role anon; create role authenticated; create role service_role;');
+    // Minimal Storage catalogue for the private avatars bucket migration.
+    // The edge tests exercise object operations against the Storage API contract.
+    await db.exec('create schema storage; create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); ' +
+      'create table storage.objects(bucket_id text); alter table storage.objects enable row level security;');
     const migrations = path.join(root, 'supabase/migrations');
     for (const name of fs.readdirSync(migrations).filter(name => name.endsWith('.sql') && !name.includes('_mdm_')).sort() /* MDM migrations belong to a separate backend and need Supabase's auth schema */) {
       try { await db.exec(fs.readFileSync(path.join(migrations, name), 'utf8')); }
@@ -29,6 +33,37 @@ test('SQL migrations and transactional fixtures in offline PGlite', { skip: PGli
         finally { await db.exec('rollback;'); }
       });
     }
+    await t.test('avatar migration updates only the original calendar worker command', async () => {
+      const assert = require('node:assert/strict');
+      const setup = fs.readFileSync(path.join(root, 'supabase/calendar-worker-schedule.sql'), 'utf8');
+      const command = setup.split('$job$')[1].replaceAll('\r\n', '\n').trim();
+      const original = command.replace('public.meal_worker_due()',
+        'exists (select 1 from public.meal_calendar_jobs\n      where run_after <= now() and (leased_until is null or leased_until < now()))');
+      assert.notEqual(command, original);
+      const migration = fs.readFileSync(path.join(migrations, '20261206100009_avatar_cleanup_schedule.sql'), 'utf8');
+      await db.exec('begin;');
+      try {
+        // Mock only the pg_cron catalogue and alter_job command. Never schedule
+        // a real job or invoke the net or Vault extensions.
+        await db.exec(`create schema cron;
+          create table cron.job(jobid bigint primary key,jobname text,command text,active boolean default false,
+            schedule text default '*/3 * * * *',database text default current_database(),username text default current_user);
+          create function cron.alter_job(job_id bigint,command text) returns void language sql as
+            'update cron.job set command=$2 where jobid=$1';`);
+        await db.query("insert into cron.job(jobid,jobname,command) values(1,'enkai-calendar-sync',$1),(2,'other-worker',$1)",
+          [original.replaceAll('\n', '\r\n')]);
+        await db.exec(migration);
+        const {rows} = await db.query('select * from cron.job order by jobid');
+        assert.equal(rows[0].command.trim().replaceAll('\r\n', '\n'), command);
+        assert.equal(rows[0].active, false);
+        assert.equal(rows[0].schedule, '*/3 * * * *');
+        assert.equal(rows[1].command, original.replaceAll('\n', '\r\n'));
+        const customized = original.replace('120000', '60000');
+        await db.query('update cron.job set command=$1 where jobid=1', [customized]);
+        await db.exec(migration);
+        assert.equal((await db.query('select command from cron.job where jobid=1')).rows[0].command, customized);
+      } finally { await db.exec('rollback;'); }
+    });
     await t.test('competing AI budget reservations stop at the shared caps', async () => {
       // PGlite queues concurrent callers on a single backend. This exercises
       // the real RPC under a burst; the PostgreSQL migration also takes the

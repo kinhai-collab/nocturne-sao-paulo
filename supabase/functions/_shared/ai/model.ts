@@ -20,7 +20,12 @@ export interface ModelResult {
   retryable?: boolean;
 }
 export interface ModelProvider {
-  generate(config: ModelConfig, input: string, transport: typeof fetch): Promise<ModelResult>;
+  generate(config: ModelConfig, input: string, transport: typeof fetch, prompt?: ModelPrompt): Promise<ModelResult>;
+}
+export interface ModelPrompt {
+  instructions: string;
+  format: Record<string, unknown>;
+  outputLimit: number;
 }
 export { outputLimit } from './prompts/recommend_explain.v1.ts';
 export function readConfig(env: Environment): ModelConfig {

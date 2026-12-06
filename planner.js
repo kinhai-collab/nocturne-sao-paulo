@@ -175,7 +175,7 @@ async function plannerRequest(action, payload) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.ok && action === 'list' && !Array.isArray(data)) throw Error('Could not load your meals.');
-  if (response.status === 401 && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
+  if (response.status === 401 && !action.startsWith('profile-') && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
     state.meals = [];
@@ -445,6 +445,7 @@ function show(title, body, preserveDeviceSheet = false) {
   if (!panel.open) panel.showModal();
   panel.scrollTop = 0;
   syncPinnedActionLayout();
+  loadSocialProfiles(panel);
 }
 function statusPill(text) { return `<span class="pill">${escape(text)}</span>`; }
 
@@ -478,8 +479,10 @@ function card(meal, variant = 'row') {
   const chip = meal.selectedTime
     ? `${escape(date({ weekday: 'short' }))}<b>${escape(date({ day: 'numeric' }))}</b>${escape(date({ month: 'short' }))}`
     : 'TBD';
+  const pollHost = variant === 'poll' && !meal.hostRemoved ? '<span class="s">Hosted by '+
+    socialPersonLabel(String(meal.hostName || 'Host').trim().split(/\s+/)[0],meal.hostProfile,{preserveLabel:true})+'</span>' : '';
   return `<button ${action} class="dash-row"><span class="date-chip" aria-hidden="true">${chip}</span>
-    <span class="dash-row-copy"><span class="t">${escape(meal.title)}</span><span class="s">${escape([time, restaurant].filter(Boolean).join(' · '))}</span></span>${statusPill(dinner.statusLabel)}</button>`;
+    <span class="dash-row-copy"><span class="t">${escape(meal.title)}</span><span class="s">${escape([time, restaurant].filter(Boolean).join(' · '))}</span>${pollHost}</span>${statusPill(dinner.statusLabel)}</button>`;
 }
 function dashboard() {
   if (!credential) return '';
@@ -533,7 +536,7 @@ function wishlist() {
 function settings() {
   if (!credential) return '';
   return `<div class="stack">
-    <section class="card stack"><h2>Account</h2><div data-account-info>${accountInfoMarkup()}</div><div class="row"><button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div></section>
+    <section class="card stack"><h2>Account</h2><div class="stack" data-account-profile></div><div data-account-info>${accountInfoMarkup()}</div><div class="row"><button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div></section>
     <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
     ${calendarSettingsMarkup()}
     ${dietCardMarkup()}
@@ -626,7 +629,7 @@ function render() {
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
     ${credential && view==='dashboard' && !invite ? '<button type="button" data-action="refresh-dinners">Refresh</button>' : ''}</section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
-      '<div class="dash-list">'+(state.meals.filter(isPolling).map(card).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
+      '<div class="dash-list">'+(state.meals.filter(isPolling).map(meal=>card(meal,'poll')).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
   document.querySelectorAll('[data-view]').forEach(button=>{
     if(button.dataset.view===view) button.setAttribute('aria-current','page');
@@ -634,8 +637,10 @@ function render() {
   });
   syncPinnedActionLayout();
   paintDashboardRefresh();
+  if (typeof loadSocialProfiles === 'function') loadSocialProfiles(root);
   if (view === 'settings' && !invite) {
     loadAccountInfo(root.querySelector('[data-account-info]'));
+    plannerProfile.settings(root.querySelector('[data-account-profile]'));
     loadOwnDiet(root.querySelector('[data-own-diet]'));
   }
 }
@@ -892,7 +897,7 @@ function choices(values, name, selected, label) {
 }
 function mealPlanDetails(meal) {
   const details={...meal};
-  for (const key of ['id','version','invite','myVote','responses','organizer','joinedCount','hasOtherResponses','restaurantTallies','attendanceResponses','calendarSync','myCalendar','suggested','agentResult','targets','groups','connections','invitations']) delete details[key];
+  for (const key of ['id','version','invite','myVote','responses','organizer','hostProfile','joinedCount','hasOtherResponses','restaurantTallies','attendanceResponses','calendarSync','myCalendar','suggested','agentResult','targets','groups','connections','invitations']) delete details[key];
   return details;
 }
 const agentConversations = new Map();
@@ -1098,7 +1103,7 @@ function guardDinnerPrimaryAction(dinner) {
 function dinnerFactRow(meal) {
   const host = String(meal.hostName || '').trim().split(/\s+/)[0] || 'Your host';
   const plannedCount = meal.organizer ? new Set(meal.guests || []).size : 0;
-  return `<div class="dinner-fact-row" aria-label="Dinner facts"><span>${meal.hostRemoved ? 'The host has removed the app.' : 'Hosted by '+escape(host)}</span>
+  return `<div class="dinner-fact-row" aria-label="Dinner facts"><span>${meal.hostRemoved ? 'The host has removed the app.' : 'Hosted by '+socialPersonLabel(host,meal.hostProfile,{preserveLabel:true})}</span>
     <span data-dinner-date>${meal.selectedTime ? escape(mealDateTime(meal.selectedTime, meal)) : 'Date to be decided'}</span>
     ${meal.restaurant || meal.location ? '<span>'+escape(meal.restaurant || meal.location)+'</span>' : ''}
     ${plannedCount ? '<span>'+plannedCount+' planned '+(plannedCount === 1 ? 'guest' : 'guests')+'</span>' : ''}</div>`;
@@ -1131,8 +1136,8 @@ function mealDetails(meal) {
     <nav class="dinner-jumps row" aria-label="Dinner sections"><a href="#dinner-who">Who</a><a href="#dinner-when">When</a><a href="#dinner-where">Where</a></nav>
     ${socialReceiptMarkup(meal)}
     <section id="dinner-who" class="stack guest-details" tabindex="-1"><h3>Who</h3>
-      ${meal.organizer?'<h4>Your planned guests</h4>'+((meal.guests || []).map(name=>'<p>'+escape(name)+'</p>').join('') || '<p>No names added.</p>'):
-        '<h4>Going</h4>'+((finalPlan(meal)?responses:[]).map(r=>'<p>'+escape(r.name)+'</p>').join('') || '<p>Names appear here when people choose Going.</p>')}
+      ${meal.organizer?'<h4>Your planned guests</h4>'+((meal.guests || []).map(name=>'<p>'+socialPersonLabel(name)+'</p>').join('') || '<p>No names added.</p>'):
+        '<h4>Going</h4>'+((finalPlan(meal)?responses:[]).map(r=>'<p>'+socialPersonLabel(r.name,r.profileHandle)+'</p>').join('') || '<p>Names appear here when people choose Going.</p>')}
     </section>
     <section id="dinner-when" class="stack" tabindex="-1"><h3>When</h3>
       <p>${meal.selectedTime?escape(mealDateTime(meal.selectedTime,meal)):'Date to be decided'}</p>

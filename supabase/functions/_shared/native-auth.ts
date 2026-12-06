@@ -95,8 +95,10 @@ export async function exchangeNativeSignIn(input: unknown, deps: Dependencies) {
     const identity = await exchange(input.provider, input, deps);
     const linkedGoogle = input.link ? await exchange('google', input.link, deps) : undefined;
     // Project only the identity fields used by the existing account/session path.
+    const picture = input.provider === 'google' ? identity.picture : linkedGoogle?.picture;
     return {provider: input.provider, persistent: input.persistent, sub: identity.sub!, name: identity.name,
-      email: identity.email, ...(linkedGoogle ? {googleSub: linkedGoogle.sub!} : {})};
+      email: identity.email, ...(linkedGoogle ? {googleSub: linkedGoogle.sub!, googleEmail: linkedGoogle.email} : {}),
+      ...(typeof picture === 'string' ? {picture} : {})};
   } catch (error) {
     if (error instanceof NativeAuthError) throw error;
     throw new NativeAuthError();
