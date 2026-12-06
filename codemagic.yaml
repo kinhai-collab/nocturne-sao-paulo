@@ -132,13 +132,21 @@ workflows:
         DELETE_OLD_GROUP: "true"
         VERIFY_TIMEOUT_SECONDS: "900"
     scripts:
+      - name: Locate the CLI interpreter and confirm App Store Connect auth
+        script: |
+          set -eu
+          PY=$(bash scripts/ops-find-asc-python.sh)
+          printf '%s\n' "$PY" > /tmp/enkai-asc-python
+          echo "Using interpreter: $PY"
+          "$PY" -c "import codemagic; print('codemagic', getattr(codemagic, '__version__', 'unknown'))"
+          ASC_BIN=$(command -v app-store-connect)
+          echo "Proving integration auth with: $ASC_BIN apps get 6843089976"
+          "$ASC_BIN" apps get 6843089976 --json --no-color
       - name: Recreate Enkai Kin as an automatic-distribution internal group
         script: |
           set -eu
-          if ! python3 -c "import codemagic.apple.app_store_connect"; then
-            python3 -m pip install --user --quiet 'codemagic-cli-tools'
-          fi
-          python3 scripts/ops-recreate-enkai-kin-group.py
+          PY=$(cat /tmp/enkai-asc-python)
+          exec "$PY" scripts/ops-recreate-enkai-kin-group.py
     artifacts:
       - enkai-recreate-group-summary.json
 

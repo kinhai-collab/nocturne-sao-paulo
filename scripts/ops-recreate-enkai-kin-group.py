@@ -4,9 +4,9 @@ with automatic distribution (hasAccessToAllBuilds) via the App Store Connect API
 
 Runs inside Codemagic using the team integration `mira-lab-apple`, which injects
 APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER and
-APP_STORE_CONNECT_PRIVATE_KEY. The key is normalized (escaped newlines,
-quotes, file path, base64, missing PEM framing) and signed with
-codemagic.apple.AppStoreConnectApiClient when available. Key material is never printed.
+APP_STORE_CONNECT_PRIVATE_KEY. Credentials are resolved with codemagic-cli-tools argument types
+(the same @env:/@file: and AuthKey_*.p8 lookup as the CLI), then signed with
+AppStoreConnectApiClient. Key material is never printed.
 
 Steps (idempotent; safe to re-run):
   1. Guard: app id/bundle id must be Enkai's. Snapshot old group testers and build state.
@@ -86,8 +86,9 @@ def write_summary(ok, error=None):
 
 
 # ---------------------------------------------------------------- auth
-# Prefer the preinstalled codemagic-cli-tools client (same JWT path as the
-# working TestFlight upload). Fall back to PyJWT with the same normalized key.
+# Prefer the preinstalled codemagic-cli-tools client and its argument types
+# (the same resolution path as `app-store-connect`). Fall back to PyJWT with a
+# normalized key only after that resolution has been tried.
 try:
     from codemagic.apple.app_store_connect import AppStoreConnectApiClient
     from codemagic.apple.app_store_connect import IssuerId
@@ -97,6 +98,14 @@ except ImportError:
     AppStoreConnectApiClient = IssuerId = KeyIdentifier = None
     HAS_CODEMAGIC_CLIENT = False
 
+KNOWN_KEY_PREFIXES = ("@env:", "@file:")
+CLI_KEY_LOCATIONS = (
+    "./private_keys",
+    "~/private_keys",
+    "~/.private_keys",
+    "~/.appstoreconnect/private_keys",
+)
+
 _client = None
 _cached_token = {"value": None, "exp": 0}
 
@@ -104,6 +113,14 @@ _cached_token = {"value": None, "exp": 0}
 def _env(name):
     value = os.environ.get(name)
     return value.strip() if value else ""
+
+
+def _known_prefix(raw):
+    s = (raw or "").lstrip()
+    for prefix in KNOWN_KEY_PREFIXES:
+        if s.startswith(prefix):
+            return prefix
+    return None
 
 
 def _key_shape(label, raw):
@@ -120,7 +137,15 @@ def _key_shape(label, raw):
         "quoted": quoted,
         "looks_like_path": bool(path_candidate) and os.path.isfile(path_candidate),
     }
+    prefix = _known_prefix(s)
+    if prefix:
+        info["prefix"] = prefix
     log("key_shape " + json.dumps(info, sort_keys=True))
+
+
+def _log_env_names():
+    names = sorted(k for k in os.environ if k.startswith("APP_STORE_CONNECT_"))
+    log("env_names " + json.dumps(names))
 
 
 def _pem_wrap(body):
@@ -141,10 +166,7 @@ def _try_b64(text):
 
 
 def normalize_private_key(raw):
-    """Turn the many shapes Codemagic may inject into a PEM private key.
-
-    Never logs or returns mixed with other secrets beyond the PEM itself.
-    """
+    """Turn common injected shapes into a PEM private key. Never logs key material."""
     if not raw or not str(raw).strip():
         raise ValueError("private key is empty")
     key = str(raw).strip()
@@ -181,26 +203,177 @@ def _validate_pem(pem):
         raise ValueError(f"normalized private key is not a valid PEM ({type(e).__name__})") from None
 
 
-def _load_normalized_key():
-    raw = _env("APP_STORE_CONNECT_PRIVATE_KEY")
-    if not raw:
-        raw = _env("APP_STORE_CONNECT_PRIVATE_KEY_PATH")
-    if not raw:
-        fail("APP_STORE_CONNECT_PRIVATE_KEY is not set; the workflow must use integrations.app_store_connect")
-    _key_shape("raw", raw)
+def _introspect_codemagic():
+    if not HAS_CODEMAGIC_CLIENT:
+        log("codemagic_package: missing (not importable in this interpreter)")
+        return
     try:
-        pem = normalize_private_key(raw)
-        _validate_pem(pem)
-    except ValueError as e:
-        fail(f"could not load the App Store Connect private key: {e}")
+        import codemagic
+        log("codemagic_package " + json.dumps({
+            "version": getattr(codemagic, "__version__", "unknown"),
+            "file": getattr(codemagic, "__file__", None),
+        }, sort_keys=True))
+    except Exception as e:
+        log(f"codemagic_package: introspect failed ({type(e).__name__})")
+
+
+def _discover_cli_arg_class(env_key):
+    """Return (class, qualified_name) for the CLI argument type bound to env_key."""
+    tried = []
+    try:
+        from codemagic.tools.app_store_connect.arguments import Types
+        for name in dir(Types):
+            obj = getattr(Types, name)
+            if getattr(obj, "environment_variable_key", None) == env_key:
+                return obj, f"codemagic.tools.app_store_connect.arguments.Types.{name}"
+        tried.append("Types.* (no match)")
+    except Exception as e:
+        tried.append(f"Types: {type(e).__name__}")
+    # Walk the installed package for a class with this environment_variable_key
+    # and from_environment_variable_default (version-safe).
+    try:
+        import codemagic
+        import pkgutil
+        import inspect
+        import importlib
+        for modinfo in pkgutil.walk_packages(codemagic.__path__, "codemagic."):
+            name = modinfo.name
+            if "test" in name or "google" in name or "firebase" in name or "android" in name:
+                continue
+            if "app_store_connect" not in name and "argument" not in name:
+                continue
+            try:
+                mod = importlib.import_module(name)
+            except Exception:
+                continue
+            for cls_name, obj in inspect.getmembers(mod, inspect.isclass):
+                if getattr(obj, "environment_variable_key", None) == env_key and hasattr(
+                    obj, "from_environment_variable_default"
+                ):
+                    return obj, f"{obj.__module__}.{obj.__qualname__}"
+    except Exception as e:
+        tried.append(f"walk: {type(e).__name__}")
+    log("cli_type_lookup_failed " + json.dumps({"env_key": env_key, "tried": tried}))
+    return None, None
+
+
+def _resolve_via_cli_type(env_key):
+    cls, qname = _discover_cli_arg_class(env_key)
+    if cls is None:
+        return None, "no_cli_type"
+    log(f"cli_type {env_key} -> {qname}")
+    try:
+        inst = cls.from_environment_variable_default()
+    except Exception as e:
+        # Do not include the exception message; it may echo the raw value.
+        log(f"cli_type {env_key} from_environment_variable_default raised {type(e).__name__}")
+        return None, f"{qname} raised {type(e).__name__}"
+    if inst is None:
+        return None, f"{qname}.from_environment_variable_default() returned None"
+    value = inst.value if hasattr(inst, "value") else inst
+    return value, qname
+
+
+def _authkey_paths(key_id):
+    locations = list(CLI_KEY_LOCATIONS)
+    try:
+        from codemagic.tools.app_store_connect.arguments import Types
+        locations = [str(p) for p in Types.PrivateKeyArgument.PRIVATE_KEY_LOCATIONS]
+    except Exception:
+        pass
+    name = f"AuthKey_{key_id}.p8"
+    out = []
+    for loc in locations:
+        out.append(os.path.join(os.path.expanduser(loc), name))
+    return out
+
+
+def _resolve_from_authkey_file(key_id):
+    if not key_id:
+        return None
+    for path in _authkey_paths(key_id):
+        if os.path.isfile(path):
+            log(f"authkey_file_found: yes (path omitted)")
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+    log("authkey_file_found: no")
+    return None
+
+
+def _as_issuer(value):
+    text = str(value).strip()
+    return IssuerId(text) if HAS_CODEMAGIC_CLIENT else text
+
+
+def _as_key_id(value):
+    text = str(value).strip()
+    return KeyIdentifier(text) if HAS_CODEMAGIC_CLIENT else text
+
+
+def _load_credentials():
+    _log_env_names()
+    _introspect_codemagic()
+    raw = _env("APP_STORE_CONNECT_PRIVATE_KEY") or _env("APP_STORE_CONNECT_PRIVATE_KEY_PATH")
+    if raw:
+        _key_shape("raw", raw)
+    elif "APP_STORE_CONNECT_PRIVATE_KEY" not in os.environ and "APP_STORE_CONNECT_PRIVATE_KEY_PATH" not in os.environ:
+        log("key_shape omitted: no APP_STORE_CONNECT_PRIVATE_KEY or _PATH in the environment")
+
+    issuer_val, issuer_src = _resolve_via_cli_type("APP_STORE_CONNECT_ISSUER_ID")
+    key_id_val, key_id_src = _resolve_via_cli_type("APP_STORE_CONNECT_KEY_IDENTIFIER")
+    if issuer_val is None:
+        issuer_val = _env("APP_STORE_CONNECT_ISSUER_ID") or None
+        issuer_src = "env_plaintext" if issuer_val else "missing"
+    if key_id_val is None:
+        key_id_val = _env("APP_STORE_CONNECT_KEY_IDENTIFIER") or None
+        key_id_src = "env_plaintext" if key_id_val else "missing"
+    if not issuer_val:
+        fail("APP_STORE_CONNECT_ISSUER_ID is not set; the workflow must use integrations.app_store_connect")
+    if not key_id_val:
+        fail("APP_STORE_CONNECT_KEY_IDENTIFIER is not set; the workflow must use integrations.app_store_connect")
+    log("credential_sources " + json.dumps({"issuer": issuer_src, "key_id": key_id_src}))
+
+    pem = None
+    pem_src = None
+    key_val, key_src = _resolve_via_cli_type("APP_STORE_CONNECT_PRIVATE_KEY")
+    if key_val:
+        try:
+            pem = normalize_private_key(str(key_val))
+            _validate_pem(pem)
+            pem_src = f"cli_type:{key_src}"
+        except ValueError:
+            log("cli_type private key did not become a valid PEM; trying other sources")
+            pem = None
+    if pem is None:
+        file_raw = _resolve_from_authkey_file(str(key_id_val))
+        if file_raw:
+            try:
+                pem = normalize_private_key(file_raw)
+                _validate_pem(pem)
+                pem_src = "authkey_file"
+            except ValueError:
+                pem = None
+    if pem is None and raw:
+        try:
+            pem = normalize_private_key(raw)
+            _validate_pem(pem)
+            pem_src = "normalized_env"
+        except ValueError as e:
+            fail(
+                "could not load the App Store Connect private key via CLI argument types, "
+                f"AuthKey file locations, or local normalization ({e})"
+            )
+    if pem is None:
+        fail("APP_STORE_CONNECT_PRIVATE_KEY is not set and no AuthKey file was found")
     _key_shape("normalized", pem)
-    return pem
+    log(f"private_key_source: {pem_src}")
+    return _as_issuer(issuer_val), _as_key_id(key_id_val), pem
 
 
 def _make_token_with_client(issuer, key_id, pem):
     client = AppStoreConnectApiClient(
-        KeyIdentifier(key_id),
-        IssuerId(issuer),
+        key_id,
+        issuer,
         pem,
         enable_jwt_cache=False,
     )
@@ -211,10 +384,10 @@ def _make_token_with_pyjwt(issuer, key_id, pem):
     import jwt
     exp = int(time.time()) + 15 * 60
     value = jwt.encode(
-        {"iss": issuer, "iat": int(time.time()), "exp": exp, "aud": "appstoreconnect-v1"},
+        {"iss": str(issuer), "iat": int(time.time()), "exp": exp, "aud": "appstoreconnect-v1"},
         pem,
         algorithm="ES256",
-        headers={"kid": key_id, "typ": "JWT"},
+        headers={"kid": str(key_id), "typ": "JWT"},
     )
     if isinstance(value, bytes):
         value = value.decode()
@@ -225,13 +398,7 @@ def token():
     now = int(time.time())
     if _cached_token["value"] and _cached_token["exp"] - now > 90:
         return _cached_token["value"]
-    issuer = _env("APP_STORE_CONNECT_ISSUER_ID")
-    key_id = _env("APP_STORE_CONNECT_KEY_IDENTIFIER")
-    if not issuer:
-        fail("APP_STORE_CONNECT_ISSUER_ID is not set; the workflow must use integrations.app_store_connect")
-    if not key_id:
-        fail("APP_STORE_CONNECT_KEY_IDENTIFIER is not set; the workflow must use integrations.app_store_connect")
-    pem = _load_normalized_key()
+    issuer, key_id, pem = _load_credentials()
     global _client
     if HAS_CODEMAGIC_CLIENT:
         _client, value = _make_token_with_client(issuer, key_id, pem)
