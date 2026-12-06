@@ -119,3 +119,24 @@ workflows:
       app_store_connect:
         auth: integration
         submit_to_testflight: true
+
+  enkai-recreate-testflight-group:
+    name: Enkai ops — recreate TestFlight group (manual one-off)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: mira-lab-apple
+    environment:
+      vars:
+        DRY_RUN: "false"
+        DELETE_OLD_GROUP: "true"
+        VERIFY_TIMEOUT_SECONDS: "900"
+    scripts:
+      - name: Recreate Enkai Kin as an automatic-distribution internal group
+        script: |
+          set -eu
+          python3 -m venv /tmp/enkai-ops-venv
+          /tmp/enkai-ops-venv/bin/pip install --quiet pyjwt cryptography
+          /tmp/enkai-ops-venv/bin/python scripts/ops-recreate-enkai-kin-group.py
+    artifacts:
+      - enkai-recreate-group-summary.json
