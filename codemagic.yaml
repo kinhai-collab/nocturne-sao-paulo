@@ -135,9 +135,10 @@ workflows:
       - name: Recreate Enkai Kin as an automatic-distribution internal group
         script: |
           set -eu
-          python3 -m venv /tmp/enkai-ops-venv
-          /tmp/enkai-ops-venv/bin/pip install --quiet pyjwt cryptography
-          /tmp/enkai-ops-venv/bin/python scripts/ops-recreate-enkai-kin-group.py
+          if ! python3 -c "import codemagic.apple.app_store_connect"; then
+            python3 -m pip install --user --quiet 'codemagic-cli-tools'
+          fi
+          python3 scripts/ops-recreate-enkai-kin-group.py
     artifacts:
       - enkai-recreate-group-summary.json
 

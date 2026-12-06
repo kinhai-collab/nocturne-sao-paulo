@@ -4,7 +4,9 @@ with automatic distribution (hasAccessToAllBuilds) via the App Store Connect API
 
 Runs inside Codemagic using the team integration `mira-lab-apple`, which injects
 APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_IDENTIFIER and
-APP_STORE_CONNECT_PRIVATE_KEY. Key material is never printed.
+APP_STORE_CONNECT_PRIVATE_KEY. The key is normalized (escaped newlines,
+quotes, file path, base64, missing PEM framing) and signed with
+codemagic.apple.AppStoreConnectApiClient when available. Key material is never printed.
 
 Steps (idempotent; safe to re-run):
   1. Guard: app id/bundle id must be Enkai's. Snapshot old group testers and build state.
@@ -18,8 +20,10 @@ Steps (idempotent; safe to re-run):
 DRY_RUN=true performs reads only and logs the writes it would make.
 Any failure exits non-zero before the old group is deleted.
 """
+import base64
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -82,32 +86,161 @@ def write_summary(ok, error=None):
 
 
 # ---------------------------------------------------------------- auth
-_token = {"value": None, "exp": 0}
+# Prefer the preinstalled codemagic-cli-tools client (same JWT path as the
+# working TestFlight upload). Fall back to PyJWT with the same normalized key.
+try:
+    from codemagic.apple.app_store_connect import AppStoreConnectApiClient
+    from codemagic.apple.app_store_connect import IssuerId
+    from codemagic.apple.app_store_connect import KeyIdentifier
+    HAS_CODEMAGIC_CLIENT = True
+except ImportError:
+    AppStoreConnectApiClient = IssuerId = KeyIdentifier = None
+    HAS_CODEMAGIC_CLIENT = False
+
+_client = None
+_cached_token = {"value": None, "exp": 0}
 
 
-def _private_key():
-    key = os.environ.get("APP_STORE_CONNECT_PRIVATE_KEY", "")
-    if "BEGIN" in key and "\n" not in key.strip():
-        key = key.replace("\\n", "\n")
-    return key
+def _env(name):
+    value = os.environ.get(name)
+    return value.strip() if value else ""
+
+
+def _key_shape(label, raw):
+    s = raw or ""
+    stripped = s.strip()
+    quoted = len(stripped) >= 2 and stripped[0] == stripped[-1] and stripped[0] in "'\""
+    path_candidate = os.path.expanduser(stripped.strip("'\"").strip())
+    info = {
+        "label": label,
+        "length": len(s),
+        "has_begin": "BEGIN" in s,
+        "literal_backslash_n": "\\n" in s,
+        "line_count": len(s.splitlines()) if s else 0,
+        "quoted": quoted,
+        "looks_like_path": bool(path_candidate) and os.path.isfile(path_candidate),
+    }
+    log("key_shape " + json.dumps(info, sort_keys=True))
+
+
+def _pem_wrap(body):
+    body = re.sub(r"\s+", "", body)
+    lines = [body[i:i + 64] for i in range(0, len(body), 64)]
+    return "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----"
+
+
+def _try_b64(text):
+    compact = re.sub(r"\s+", "", text)
+    if not compact or not re.fullmatch(r"[A-Za-z0-9+/_-]+=*", compact) or len(compact) < 64:
+        return None
+    pad = "=" * ((4 - len(compact) % 4) % 4)
+    try:
+        return base64.b64decode(compact + pad)
+    except Exception:
+        return None
+
+
+def normalize_private_key(raw):
+    """Turn the many shapes Codemagic may inject into a PEM private key.
+
+    Never logs or returns mixed with other secrets beyond the PEM itself.
+    """
+    if not raw or not str(raw).strip():
+        raise ValueError("private key is empty")
+    key = str(raw).strip()
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
+        key = key[1:-1].strip()
+    path_candidate = os.path.expanduser(key)
+    if os.path.isfile(path_candidate):
+        with open(path_candidate, "r", encoding="utf-8") as f:
+            key = f.read().strip()
+        if len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'":
+            key = key[1:-1].strip()
+    key = key.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    key = key.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if "BEGIN" in key:
+        return key
+    decoded = _try_b64(key)
+    if decoded:
+        try:
+            as_text = decoded.decode("ascii")
+        except UnicodeDecodeError:
+            as_text = None
+        if as_text and "BEGIN" in as_text:
+            return as_text.replace("\r\n", "\n").strip()
+        if decoded.startswith(b"\x30"):
+            return _pem_wrap(base64.b64encode(decoded).decode("ascii"))
+    return _pem_wrap(key)
+
+
+def _validate_pem(pem):
+    try:
+        from cryptography.hazmat.primitives.serialization import load_pem_private_key
+        load_pem_private_key(pem.encode(), None)
+    except Exception as e:
+        raise ValueError(f"normalized private key is not a valid PEM ({type(e).__name__})") from None
+
+
+def _load_normalized_key():
+    raw = _env("APP_STORE_CONNECT_PRIVATE_KEY")
+    if not raw:
+        raw = _env("APP_STORE_CONNECT_PRIVATE_KEY_PATH")
+    if not raw:
+        fail("APP_STORE_CONNECT_PRIVATE_KEY is not set; the workflow must use integrations.app_store_connect")
+    _key_shape("raw", raw)
+    try:
+        pem = normalize_private_key(raw)
+        _validate_pem(pem)
+    except ValueError as e:
+        fail(f"could not load the App Store Connect private key: {e}")
+    _key_shape("normalized", pem)
+    return pem
+
+
+def _make_token_with_client(issuer, key_id, pem):
+    client = AppStoreConnectApiClient(
+        KeyIdentifier(key_id),
+        IssuerId(issuer),
+        pem,
+        enable_jwt_cache=False,
+    )
+    return client, client.jwt
+
+
+def _make_token_with_pyjwt(issuer, key_id, pem):
+    import jwt
+    exp = int(time.time()) + 15 * 60
+    value = jwt.encode(
+        {"iss": issuer, "iat": int(time.time()), "exp": exp, "aud": "appstoreconnect-v1"},
+        pem,
+        algorithm="ES256",
+        headers={"kid": key_id, "typ": "JWT"},
+    )
+    if isinstance(value, bytes):
+        value = value.decode()
+    return value, exp
 
 
 def token():
     now = int(time.time())
-    if _token["value"] and _token["exp"] - now > 90:
-        return _token["value"]
-    import jwt  # PyJWT, installed by the workflow
-    for var in ("APP_STORE_CONNECT_ISSUER_ID", "APP_STORE_CONNECT_KEY_IDENTIFIER", "APP_STORE_CONNECT_PRIVATE_KEY"):
-        if not os.environ.get(var):
-            fail(f"{var} is not set; the workflow must use integrations.app_store_connect")
-    exp = now + 15 * 60
-    value = jwt.encode(
-        {"iss": os.environ["APP_STORE_CONNECT_ISSUER_ID"], "iat": now, "exp": exp, "aud": "appstoreconnect-v1"},
-        _private_key(),
-        algorithm="ES256",
-        headers={"kid": os.environ["APP_STORE_CONNECT_KEY_IDENTIFIER"], "typ": "JWT"},
-    )
-    _token.update(value=value, exp=exp)
+    if _cached_token["value"] and _cached_token["exp"] - now > 90:
+        return _cached_token["value"]
+    issuer = _env("APP_STORE_CONNECT_ISSUER_ID")
+    key_id = _env("APP_STORE_CONNECT_KEY_IDENTIFIER")
+    if not issuer:
+        fail("APP_STORE_CONNECT_ISSUER_ID is not set; the workflow must use integrations.app_store_connect")
+    if not key_id:
+        fail("APP_STORE_CONNECT_KEY_IDENTIFIER is not set; the workflow must use integrations.app_store_connect")
+    pem = _load_normalized_key()
+    global _client
+    if HAS_CODEMAGIC_CLIENT:
+        _client, value = _make_token_with_client(issuer, key_id, pem)
+        _cached_token.update(value=value, exp=now + 15 * 60)
+        log("auth: AppStoreConnectApiClient")
+        return value
+    value, exp = _make_token_with_pyjwt(issuer, key_id, pem)
+    _cached_token.update(value=value, exp=exp)
+    log("auth: pyjwt fallback")
     return value
 
 
