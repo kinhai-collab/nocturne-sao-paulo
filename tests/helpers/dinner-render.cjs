@@ -68,7 +68,7 @@ function dashboardHarness(meals = [], options = {}) {
     calendarOnboardingMarkup: () => '', invitationsMarkup: () => '',
     root: { innerHTML: '', querySelector: () => null }, document: { querySelector: () => ({}), querySelectorAll: () => [] },
     restoringSignIn: false, invite: null, view: options.view || 'dashboard',
-    readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {},
+    readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {}, writePlannerRoute() {},
     privateImportMarkup: () => '', discoverView: () => '<p>Discover</p>',
   });
   vm.runInContext(section(planner, 'const mealZone =', '\nfunction save('), context);

@@ -7,6 +7,8 @@ let privatePlaces;
 let deviceSheet = null;
 let placeListsEpoch = 0;
 let accountPlaces = emptyAccountPlaces();
+let eveningPicks = [];
+let sortSavedPlacesByName = false;
 const placeSyncCopy = "Couldn't sync. Changes need a connection.";
 function emptyAccountPlaces() {
   return { session: '', account: '', loaded: false, offline: false, busy: false, handled: false,
@@ -15,6 +17,8 @@ function emptyAccountPlaces() {
 function clearAccountPlaceLists() {
   placeListsEpoch++;
   accountPlaces = emptyAccountPlaces();
+  eveningPicks = [];
+  sortSavedPlacesByName = false;
   privatePlaces = undefined;
   deviceSheet = null;
   state.wishes = [];
@@ -299,20 +303,62 @@ function editPrivatePlace(listId, id) {
     '<button type="button" data-action="private-cancel">Cancel</button></form>', { listId, place, version:list.version,
       versions:placeLists().lists.map(l => ({id:l.id,version:l.version})) });
 }
-function privateListsMarkup() {
-  return '<div class="row spread"><h2>Your place lists</h2><button class="primary" data-action="wish-new"' + placeWriteDisabled() + '>Add a restaurant</button>' +
-    '<button data-action="private-list-new"' + placeWriteDisabled() + '>New list</button></div><p class="muted">' +
-    (credential ? placeStorageCopy() : 'Saved on this device. Only you can see these lists and notes.') + '</p>' + placeSyncMarkup() + '<div class="stack">' +
-    placeLists().lists.map(list => '<section class="card stack"><h3>' + escape(list.name) + '</h3><div class="row">' +
-      '<button data-action="private-list-rename" data-id="' + escape(list.id) + '"' + placeWriteDisabled() + '>Rename list</button><button data-action="private-list-delete" data-id="' + escape(list.id) + '"' + placeWriteDisabled() + '>Delete list</button></div>' +
-      list.places.map(p => '<article class="stack"><h4>' + escape(p.name) + '</h4><small>' + escape(p.location) + '</small>' +
-        (p.note ? '<p>' + escape(p.note) + '</p>' : '') + '<div class="row"><button data-action="private-edit" data-id="' + escape(p.id) + '" data-list="' + escape(list.id) + '">Edit or remove</button>' +
-        '<button data-action="wish-date" data-id="' + escape(p.id) + '">Plan a dinner here</button></div></article>').join('') +
-      (!list.places.length ? emptyPlaceListMarkup() : '') + '</section>').join('') +
-      (!placeLists().lists.length && accountPlaces.loaded ? '<section class="card stack">' + emptyPlaceListMarkup() + '</section>' : '') + '</div>';
+function savedPlaceForPick({listId, id}) {
+  return placeLists().lists.find(list => list.id === listId)?.places.find(place => place.id === id);
 }
-function emptyPlaceListMarkup() {
-  return '<p class="muted">Add a restaurant you’d like to visit. You can also save restaurants from the restaurant shortlist in Discover.</p><button type="button" data-view="discover">Explore restaurants</button>';
+function eveningPickStatus() {
+  return eveningPicks.length ? eveningPicks.length + ' of 5 selected' : 'Select up to 5 restaurants from your lists.';
+}
+function toggleEveningPlace(id, button) {
+  const listId = button.dataset.list;
+  const index = eveningPicks.findIndex(pick => pick.listId === listId && pick.id === id);
+  if (index >= 0) eveningPicks.splice(index, 1);
+  else {
+    const place = savedPlaceForPick({listId, id});
+    if (!place) return;
+    if (eveningPicks.length >= 5) { message('You can choose up to five restaurants.'); return; }
+    // Restaurant ballots identify choices by name, including places saved in several lists.
+    if (eveningPicks.some(pick => savedPlaceForPick(pick)?.name.trim().toLocaleLowerCase() === place.name.trim().toLocaleLowerCase())) {
+      message('A restaurant with this name is already selected.'); return;
+    }
+    eveningPicks.push({listId, id});
+  }
+  button.setAttribute('aria-pressed', String(index < 0));
+  root.querySelector('[data-evening-status]').textContent = eveningPickStatus();
+  root.querySelector('[data-action=private-plan-evening]').disabled = !eveningPicks.length;
+}
+function planSavedEvening() {
+  const places = eveningPicks.map(savedPlaceForPick).filter(Boolean).map(({name, location, placeId}) => ({name, location, placeId}));
+  if (!places.length) return;
+  if (!credential) { chooseSignIn(); return; }
+  if (places.length === 1) mealForm(places[0]);
+  else mealForm({places, location: places.find(place => place.location)?.location}, 'date');
+}
+function savedPlaceRow(list, place) {
+  const attributes = ' data-list="' + escape(list.id) + '" data-id="' + escape(place.id) + '"';
+  const picked = eveningPicks.some(pick => pick.listId === list.id && pick.id === place.id);
+  return '<article class="saved-place-row"><button type="button" class="saved-place-pick" data-action="private-pick-place"' + attributes +
+    ' aria-pressed="' + picked + '"><span class="saved-place-check" aria-hidden="true">✓</span><span><strong>' + escape(place.name) + '</strong>' +
+    (place.location ? '<small>' + escape(place.location) + '</small>' : '') + '</span></button>' +
+    '<button type="button" class="saved-place-edit" data-action="private-edit"' + attributes + ' aria-label="Edit or remove ' + escape(place.name) + '">Edit</button>' +
+    (place.note ? '<p class="saved-place-note">' + escape(place.note) + '</p>' : '') + '</article>';
+}
+function privateListsMarkup() {
+  const lists = placeLists().lists, hasPlaces = lists.some(list => list.places.length);
+  eveningPicks = eveningPicks.filter(savedPlaceForPick);
+  const empty = !hasPlaces && (!credential || accountPlaces.loaded) ?
+    '<section class="card stack saved-places-empty"><h3>Where would you like to go?</h3><p>Add a restaurant you’d like to visit. You can also save restaurants from the restaurant shortlist in Discover.</p><button class="primary" type="button" data-view="discover">Explore restaurants</button></section>' : '';
+  return '<div class="saved-places stack"><div class="saved-places-heading"><h2>Your place lists</h2><p class="muted">' +
+    (credential ? placeStorageCopy() : 'Saved on this device. Only you can see these lists and notes.') + '</p><div class="row"><button data-action="wish-new"' + placeWriteDisabled() + '>Add a restaurant</button>' +
+    '<button data-action="private-list-new"' + placeWriteDisabled() + '>New list</button></div></div>' + placeSyncMarkup() + empty +
+    (hasPlaces ? '<div class="saved-plan-tools"><div class="row spread"><button class="primary" type="button" data-action="private-plan-evening"' + (eveningPicks.length ? '' : ' disabled') + '>Plan an evening out</button>' +
+      '<button type="button" data-action="private-sort-places" aria-pressed="' + sortSavedPlacesByName + '">Sort A–Z</button></div><small data-evening-status role="status">' + eveningPickStatus() + '</small></div>' : '') +
+    lists.map(list => {
+      const places = sortSavedPlacesByName ? [...list.places].sort((a,b) => a.name.localeCompare(b.name)) : list.places;
+      return '<section class="card saved-place-list"><div class="row spread"><h3>' + escape(list.name) + '</h3><details><summary>Manage list</summary><div class="row">' +
+        '<button data-action="private-list-rename" data-id="' + escape(list.id) + '"' + placeWriteDisabled() + '>Rename list</button><button data-action="private-list-delete" data-id="' + escape(list.id) + '"' + placeWriteDisabled() + '>Delete list</button></div></details></div>' +
+        places.map(place => savedPlaceRow(list, place)).join('') + (hasPlaces && !places.length ? '<small>No places in this list yet.</small>' : '') + '</section>';
+    }).join('') + '</div>';
 }
 function fromYourListsMarkup() {
   if (!credential) syncGuideSaves();
@@ -356,6 +402,13 @@ async function openPlanningPreferences() {
 function privateAction(action, id, button) {
   if (credential && ['private-save','private-remove','private-list-delete','private-import','private-import-later','private-retry'].includes(action)) return accountPrivateAction(action, id, button);
   switch (action) {
+    case 'private-pick-place': toggleEveningPlace(id, button); break;
+    case 'private-plan-evening': planSavedEvening(); break;
+    case 'private-sort-places':
+      sortSavedPlacesByName = !sortSavedPlacesByName;
+      render();
+      root.querySelector('[data-action=private-sort-places]')?.focus();
+      break;
     case 'private-time-chip': {
       const form = panel.querySelector('.wizard') || panel.querySelector('[data-form=manage]');
       const settings = wizardTimeSettings.get(form) || { start: '19:00', count: 4, skip: '' };

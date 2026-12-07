@@ -299,6 +299,68 @@ body:has(.invite-response-action) #notice{bottom:calc(var(--pinned-action-height
 body:has(#panel[open]) .invite-response-action,
 body:has(#panel[open]) .dock,
 body:has(.invite-response-action) .dock{display:none}
+body:has(dialog[open], [data-invite-landing]) .dock { display: none; }
+
+/* Primary planner navigation */
+body[data-planner-theme] .dock {
+  background: var(--surface);
+  gap: .25rem;
+  padding: .35rem max(.75rem, env(safe-area-inset-right)) calc(.35rem + env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
+}
+.dock button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .15rem;
+  min-height: 52px;
+  padding: .25rem .75rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: .8rem;
+  line-height: 1.2;
+}
+.dock svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+body[data-planner-theme] .dock [aria-current="page"] {
+  color: var(--accent);
+  background: var(--bg);
+  border-color: var(--line);
+}
+.saved-segments {
+  display: inline-flex;
+  justify-self: start;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: .85rem;
+  background: var(--surface);
+  margin-bottom: .5rem;
+}
+.saved-segments label { display: block; position: relative; cursor: pointer; }
+.saved-segments input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.saved-segments span {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 6rem;
+  padding: .35rem 1rem;
+  border-radius: .65rem;
+  font-weight: 600;
+}
+.saved-segments :checked + span { background: var(--accent); color: var(--button-ink); }
+.saved-segments :focus-visible + span { outline: 3px solid var(--accent); outline-offset: 2px; }
+html:has(.dock) { scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+@media (min-width: 900px) {
+  .dock button { flex-direction: row; gap: .65rem; font-size: 1rem; }
+}
 /* A response submit or wizard owns the action whenever its form is showing. */
 #panel:has(.guest-response,.wizard) .dinner-action{display:none}
 .dinner-fact-row{display:flex;flex-wrap:wrap;gap:.5rem 1rem;color:var(--muted);margin-bottom:1rem;overflow-wrap:anywhere}
@@ -312,6 +374,28 @@ body:has(.invite-response-action) .dock{display:none}
 .filter-chips button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .private-save{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
 .private-save [data-save-followup]{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+
+/* Saved places and the shortlist for a new evening. */
+.saved-places{min-width:0}
+.saved-places [data-place-sync]:empty{display:none}
+.saved-places-heading h2,.saved-place-list h3,.saved-places-empty h3{margin:0}
+.saved-places-heading p{margin:.25rem 0 .7rem}
+.saved-plan-tools{display:grid;gap:.3rem;background:var(--bg);padding:.5rem 0}
+.saved-plan-tools .primary:disabled{background:var(--surface);color:var(--muted);border-color:var(--line);cursor:default}
+.saved-place-list{min-width:0;padding:.3rem .9rem .6rem;overflow-wrap:anywhere}
+.saved-place-list>div:first-child{padding-block:.2rem}
+.saved-place-list summary,.saved-place-edit{font-size:.9rem}
+.saved-place-list details[open]{flex-basis:100%;padding-bottom:.45rem}
+.saved-place-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 .5rem;border-top:1px solid var(--line);padding-block:.35rem}
+.saved-place-pick{display:flex;align-items:center;gap:.65rem;width:100%;text-align:start;padding:.3rem 0;border:0}
+body[data-planner-theme] .saved-place-pick[aria-pressed]{color:var(--ink);background:transparent;font-weight:400}
+.saved-place-pick small{display:block}
+.saved-place-check{flex:0 0 1.25rem;height:1.25rem;display:grid;place-items:center;border:1px solid var(--muted);border-radius:.35rem;color:transparent;font:700 .9rem/1 system-ui,sans-serif}
+.saved-place-pick[aria-pressed=true] .saved-place-check{background:var(--accent);border-color:var(--accent);color:var(--bg)}
+.saved-place-edit{border:0;color:var(--accent);background:transparent;text-decoration:underline;text-underline-offset:.2em}
+.saved-place-note{grid-column:1/-1;margin:0 0 .2rem 1.9rem;color:var(--muted);font-size:.9rem;white-space:pre-line}
+.saved-places-empty{justify-items:start}
+.saved-places-empty p{margin:0}
 
 [data-notification-bell]{position:relative;flex-shrink:0}
 [data-notification-badge]:not([hidden]){display:inline-block;min-width:1.4em;margin-left:.25em;padding:.1em .3em;border-radius:1em;background:var(--accent);color:var(--bg);font-size:.75rem;font-weight:700}
@@ -352,6 +436,27 @@ body:has(.invite-response-action) .dock{display:none}
 .profile-person>.profile-avatar{flex:0 0 36px}
 .profile-avatar img{position:absolute;inset:0;display:block;width:36px;height:36px;object-fit:cover}
 .profile-bio{display:block;white-space:pre-line;font-weight:400}
+.saved-people { gap:1.6rem; }
+.saved-people :is(h2,h3,p), .saved-people-prompt :is(h2,p) { margin:0; }
+.saved-people-section { min-width:0; }
+.saved-invitation { border-inline-start:3px solid var(--accent); }
+.saved-invitation strong { flex:1 1 9rem; min-width:0; overflow-wrap:anywhere; }
+.saved-connection-list { padding:0 1rem; }
+.saved-connection + .saved-connection { border-top:1px solid var(--line); }
+.saved-connection summary {
+  display:flex; align-items:center; justify-content:space-between; gap:1rem;
+  padding-block:.75rem; min-height:56px; color:var(--ink); font-weight:600;
+}
+.saved-connection summary::-webkit-details-marker { display:none; }
+.saved-connection summary::after {
+  content:''; width:.45rem; height:.45rem; flex:none; margin-inline-end:.25rem;
+  border-right:2px solid var(--muted); border-bottom:2px solid var(--muted); transform:rotate(45deg);
+}
+.saved-connection[open] summary::after { transform:rotate(225deg); }
+.saved-connection-actions { padding-bottom:.75rem; }
+.saved-group-list { margin:0; padding:0 1rem; list-style:none; }
+.saved-group-list li { padding-block:.75rem; overflow-wrap:anywhere; }
+.saved-group-list li + li { border-top:1px solid var(--line); }
 [data-account-profile] input[type=file]{min-width:0;max-width:100%}
 [data-account-profile] [role=status]:empty{display:none}
 @media(min-width:900px){

@@ -8,12 +8,18 @@ let socialPickers = new WeakMap();
 let socialConfirmation = null;
 let connectionReceipt = null;
 let socialReport = null;
+let savedPeopleView = null;
 const socialSelectionError = "Some people can't be added right now.";
 const socialConnectionCopy = 'When someone joins a dinner from your link, you two become dinner connections. Either of you can remove this any time.';
 const socialGroupCopy = "Only you can see your groups. People are never told which groups they're in.";
 const socialId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 const socialName = value => typeof value === 'string' ? value.slice(0,100) : '';
-const socialPeople = rows => (Array.isArray(rows)?rows:[]).filter(row=>socialId(row.id)).map(row=>({id:row.id,name:socialName(row.name)})).sort((a,b)=>a.name.localeCompare(b.name));
+function socialPeople(rows) {
+  return (Array.isArray(rows)?rows:[]).filter(row=>socialId(row?.id)).map(row=>{
+    const name = socialName(row.name);
+    return {id:row.id, name:typeof plannerProfile === 'undefined' ? (name.includes('@') ? 'Enkai member' : name) : plannerProfile.label(name, null)};
+  }).sort((a,b)=>a.name.localeCompare(b.name));
+}
 
 // Only handles issued for this viewer can identify people. Typed names and
 // anonymous invitation previews get an initials badge without a profile lookup.
@@ -154,6 +160,7 @@ function clearSocialData() {
   socialConfirmation = null;
   connectionReceipt = null;
   socialReport = null;
+  savedPeopleView = null;
 }
 function accountInfoMarkup(info = null) {
   const method = (info?.provider || provider) === 'microsoft' ? 'Microsoft' : 'Google';
@@ -204,11 +211,13 @@ async function socialRequest(action, payload = {}) {
   if(epoch!==socialEpoch || session!==credential || !credential) throw Error('session_changed');
   return result;
 }
-async function loadSocialChoices(force = false) {
+async function loadSocialChoices(force = false, canApply) {
   if(!credential)return false;
   if(socialData.loaded&&!force)return true;
+  const account = socialData;
   try {
     const [connections,groups]=await Promise.all([socialRequest('connections-list'),socialRequest('groups-list')]);
+    if(account!==socialData || (canApply && !canApply()))return false;
     socialData.connections=socialPeople(connections);
     socialData.groups=(Array.isArray(groups)?groups:[]).filter(g=>socialId(g.id)).map(g=>({id:g.id,title:socialName(g.title).slice(0,60),version:Number.isSafeInteger(g.version)&&g.version>=1?g.version:1,members:socialPeople(g.members)}));
     socialData.loaded=true;
@@ -220,16 +229,82 @@ function invitationsMarkup() {
   return '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item=>
     '<article class="card row spread"><p>'+socialPersonLabel(item.hostName,null,{inviteCode:item.invite})+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
 }
-async function loadSocialInvitations(canRender) {
-  if(!credential)return;
+async function loadSocialInvitations(canRender, canApply) {
+  if(!credential)return false;
+  const account = socialData;
   try {
     const rows=await socialRequest('invitations-list');
+    if(account!==socialData || (canApply && !canApply()))return false;
     socialData.invitations=(Array.isArray(rows)?rows:[]).filter(row=>socialId(row.invite)).map(row=>({invite:row.invite,hostName:socialName(row.hostName),title:socialName(row.title)}));
     if(!canRender || canRender())render();
-  } catch { /* The dinner dashboard still works without invitations. */ }
+    return true;
+  } catch { return false; }
 }
 function socialButton(action, id, label) {
   return '<button type="button" data-action="social-'+action+'" data-id="'+escape(id)+'">'+escape(label)+'</button>';
+}
+
+function savedPeopleMarkup() {
+  if (!credential) return '<section class="card stack saved-people-prompt"><h2>Your dinner connections</h2><p>Sign in to see your connections, invitations and saved groups.</p><button type="button" class="primary" data-action="choose-signin">Sign in</button></section>';
+  return '<div class="saved-people stack" data-saved-people><p role="status">Loading your people…</p></div>';
+}
+
+function savedConnectionMarkup(person) {
+  const name = person.name;
+  return '<details class="saved-connection"><summary>'+socialPersonLabel(name, person.id, {showBio:true})+'</summary>'+
+    '<div class="row saved-connection-actions">'+socialButton('plan-with', person.id, 'Plan a dinner with '+name)+
+    socialButton('connection-remove', person.id, 'Remove')+socialButton('block', person.id, 'Block')+
+    socialButton('report', person.id, 'Report')+'</div></details>';
+}
+
+function savedPeopleContent([choices, invites, suggestions]) {
+  const inviteFriend = '<button type="button" class="primary" data-action="social-invite-friend">Invite a friend</button>';
+  const invitations = invites && socialData.invitations.length ? '<section class="stack saved-people-section"><h2>Dinner invitations</h2>'+
+    socialData.invitations.map(item => '<article class="card row spread saved-invitation"><strong>'+escape(item.title)+'</strong>'+
+      socialButton('open-invite', item.invite, 'Open invitation')+'</article>').join('')+'</section>' : '';
+  const connections = '<section class="stack saved-people-section"><div class="row spread"><h2>Connections</h2>'+inviteFriend+'</div>'+
+    (choices ? (socialData.connections.length ? '<div class="card saved-connection-list">'+socialData.connections.map(savedConnectionMarkup).join('')+'</div>' :
+      '<div class="card stack"><h3>No dinner connections yet</h3><p>'+socialConnectionCopy+'</p></div>') : '')+'</section>';
+  const groups = choices ? '<section class="stack saved-people-section"><div class="row spread"><h2>Saved groups</h2>'+
+    socialButton('home', '', 'Manage groups')+'</div>'+
+    (socialData.groups.length ? '<ul class="card saved-group-list">'+socialData.groups.map(group=>
+      '<li>'+escape(group.title)+'</li>').join('')+'</ul>' : '<p class="muted">Save a group to invite the same people again.</p>')+'</section>' : '';
+  const retry = choices && invites && suggestions ? '' : '<div class="card row spread"><p role="status">Some people or invitations couldn’t be loaded.</p>'+
+    socialButton('retry-people', '', 'Try again')+'</div>';
+  return invitations + connections + (suggestions ? suggestedPeopleMarkup(true) : '') + groups + retry;
+}
+
+function mountSavedPeople(container, refresh = false) {
+  if (!container || !credential) {
+    savedPeopleView = null;
+    return;
+  }
+  // Keep open disclosures, hydrated profile badges and pending reads across
+  // routine planner renders. Leaving People or signing out ends this visit.
+  if (!refresh && savedPeopleView?.session === credential) {
+    if (container !== savedPeopleView.container) container.replaceWith(savedPeopleView.container);
+    return savedPeopleView.ready;
+  }
+  const visit = savedPeopleView = {container, session:credential};
+  const current = () => savedPeopleView === visit && visit.session === credential;
+  visit.ready = Promise.all([
+    loadSocialChoices(true, current), loadSocialInvitations(() => false, current), loadSocialSuggestions(current)
+  ]).then(async status => {
+    if (!current() || !container.isConnected) return;
+    container.innerHTML = savedPeopleContent(status);
+    await loadSocialProfiles(container);
+  });
+  return visit.ready;
+}
+
+function inviteFriend() {
+  if (!credential) return;
+  const hosted = state.meals.filter(meal=>meal.organizer && !meal.cancelled &&
+    (!meal.selectedTime || Date.parse(meal.selectedTime) >= Date.now()));
+  show('Invite a friend', '<div class="stack"><p>'+socialConnectionCopy+'</p>'+
+    (hosted.length ? '<h3>Open a dinner to share its invitation</h3>'+hosted.map(meal=>
+      '<button type="button" data-action="meal" data-id="'+escape(meal.id)+'">'+escape(meal.title)+'</button>').join('') : '')+
+    '<button type="button" class="primary" data-action="new">Plan a new dinner</button></div>');
 }
 function friendsGroupsMarkup() {
   return '<div class="stack social-screen">'+suggestionsMarkup()+'<section class="stack"><h3>My connections</h3><p>'+socialConnectionCopy+'</p>'+socialData.connections.map(person=>
@@ -244,21 +319,31 @@ function friendsGroupsMarkup() {
 }
 function suggestionsMarkup() {
   const setting='<section class="stack"><button type="button" role="switch" aria-checked="'+(!socialData.optedOut)+'" data-action="social-suggestions-toggle" '+(!socialData.suggestionStatusLoaded?'disabled':'')+'>Suggest people from my past dinners <span aria-hidden="true">· '+(socialData.suggestionStatusLoaded?(socialData.optedOut?'Off':'On'):'Unavailable')+'</span></button></section>';
-  if(!socialData.suggestions.length||socialData.optedOut)return setting;
-  return setting+'<section class="stack"><h3>People from your past dinners</h3><p>People you\'ve had dinner with on Enkai. You\'ll be connected only if you both confirm. They aren\'t notified, and suggestions expire after 90 days.</p>'+socialData.suggestions.map(person=>
-    '<div class="row spread"><span>'+socialPersonLabel(person.name)+'</span><div class="row">'+socialButton('suggestion-confirm',person.id,'Confirm')+socialButton('suggestion-dismiss',person.id,'Not now')+'</div></div>').join('')+'</section>';
+  return setting+suggestedPeopleMarkup();
 }
-async function loadSocialSuggestions() {
+function suggestedPeopleMarkup(saved = false) {
+  if(!socialData.suggestions.length||socialData.optedOut)return '';
+  return '<section class="stack saved-people-section">'+(saved?'<h2>People from your past dinners</h2>':'<h3>People from your past dinners</h3>')+'<p>People you\'ve had dinner with on Enkai. You\'ll be connected only if you both confirm. They aren\'t notified, and suggestions expire after 90 days.</p>'+socialData.suggestions.map(person=>
+    '<div class="row spread"><span>'+socialPersonLabel(person.name)+'</span><div class="row">'+socialButton('suggestion-confirm',person.id,saved?'Connect':'Confirm')+socialButton('suggestion-dismiss',person.id,saved?'Dismiss':'Not now')+'</div></div>').join('')+'</section>';
+}
+async function loadSocialSuggestions(canApply) {
   const epoch=socialEpoch;
   const [status,rows]=await Promise.allSettled([socialRequest('suggestions-status'),socialRequest('suggestions-list')]);
-  if(epoch!==socialEpoch||!credential)return false;
+  if(epoch!==socialEpoch||!credential||(canApply && !canApply()))return false;
   socialData.suggestionStatusLoaded=status.status==='fulfilled'&&typeof status.value?.optedOut==='boolean';
   if(socialData.suggestionStatusLoaded)socialData.optedOut=status.value.optedOut;
-  socialData.suggestions=rows.status==='fulfilled'&&!socialData.optedOut?socialPeople(rows.value):[];
+  socialData.suggestions=socialData.suggestionStatusLoaded&&rows.status==='fulfilled'&&!socialData.optedOut?socialPeople(rows.value):[];
   return socialData.suggestionStatusLoaded&&rows.status==='fulfilled';
 }
 async function openFriendsGroups() {
   if(!credential)return;
+  const visit = savedPeopleView;
+  if (visit && !visit.refreshOnClose) {
+    visit.refreshOnClose = true;
+    panel.addEventListener('close', () => {
+      if (savedPeopleView === visit) mountSavedPeople(visit.container, true);
+    }, {once:true});
+  }
   show('Friends & groups','<p role="status">Opening friends & groups…</p>');
   const opening=panel.innerHTML;
   const epoch=socialEpoch;
@@ -440,6 +525,15 @@ async function socialAction(action, id, button) {
   const person=[...socialData.connections,...socialData.blocks].find(item=>item.id===id);
   switch(action) {
     case 'social-home': return openFriendsGroups();
+    case 'social-retry-people':
+      if (button.disabled) return;
+      button.disabled = true;
+      try { return await mountSavedPeople(button.closest('[data-saved-people]'), true); }
+      finally { button.disabled = false; }
+    case 'social-invite-friend': return inviteFriend();
+    case 'social-plan-with':
+      if(credential && socialData.connections.some(p=>p.id===id))openPlan(null, 'undecided', false, id);
+      break;
     case 'social-suggestion-confirm': case 'social-suggestion-dismiss': case 'social-suggestions-toggle': {
       if(button.disabled)return;
       const toggle=action==='social-suggestions-toggle';
@@ -457,7 +551,12 @@ async function socialAction(action, id, button) {
         } else socialData.suggestions=socialData.suggestions.filter(person=>person.id!==id);
         socialData.loaded=false;
         if(epoch!==socialEpoch||!credential)return;
-        show('Friends & groups',friendsGroupsMarkup());
+        if (button.closest?.('[data-saved-people]')) {
+          const container = root.querySelector('[data-saved-people]');
+          if (!container) return;
+          await mountSavedPeople(container, true);
+          if (!container.isConnected) return;
+        } else show('Friends & groups',friendsGroupsMarkup());
         if(action==='social-suggestion-confirm')message("Confirmed. If they confirm too, they'll appear in My connections.");
       } catch(error) {
         if(error.message!=='session_changed')message('This request could not be completed. Please try again.');
@@ -497,14 +596,23 @@ async function socialAction(action, id, button) {
     case 'social-unblock': case 'social-allow-inclusion': {
       if(!person&&!group)return;
       const operation=action.slice(7), label=button.textContent;
-      socialConfirmation={action:operation,payload:{id}};
-      show(label,'<p>'+escape(group?.title||person?.name)+'</p><p>'+(group?'Deleting a group never deletes connections or dinners.':operation==='unblock'?'Unblocking does not restore the connection. They won’t be notified.':'They won’t be notified. No reason is shared.')+'</p>'+socialButton('confirm','',label)+socialButton('home','','Cancel'));break;
+      const fromPeople = Boolean(button.closest?.('[data-saved-people]'));
+      socialConfirmation={action:operation,payload:{id},fromPeople};
+      show(label,'<p>'+escape(group?.title||person?.name)+'</p><p>'+(group?'Deleting a group never deletes connections or dinners.':operation==='unblock'?'Unblocking does not restore the connection. They won’t be notified.':'They won’t be notified. No reason is shared.')+'</p>'+socialButton('confirm','',label)+(fromPeople?'<button type="button" data-action="close">Cancel</button>':socialButton('home','','Cancel')));break;
     }
     case 'social-confirm': {
       const pending=socialConfirmation;
       if(!pending||button.disabled)return;
       button.disabled=true;
-      try {await socialRequest(pending.action,pending.payload);socialConfirmation=null;await openFriendsGroups();loadSocialInvitations();}
+      try {
+        await socialRequest(pending.action,pending.payload);
+        socialConfirmation=null;
+        if(pending.fromPeople) {
+          if(button.isConnected && panel.open)panel.close();
+          await mountSavedPeople(root.querySelector('[data-saved-people]'), true);
+        }
+        else {await openFriendsGroups();loadSocialInvitations();}
+      }
       catch {message('This request could not be completed. Please try again.');}
       finally {button.disabled=false;}
       break;

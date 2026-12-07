@@ -123,15 +123,51 @@ function localTimeNote(meal) {
   return meal.selectedTime && meal.timeZone && local !== meal.timeZone
     ? '<small>' + escape(EnkaiTime.format(meal.selectedTime, local)) + ' in your current time zone</small>' : '';
 }
-function navigatePlanner(next) {
+const plannerTabs = new Map([
+  ['home', 'dashboard'], ['discover', 'discover'], ['saved', 'wishlist'],
+  ['settings', 'settings'], ['polls', 'polls']
+]);
+const savedSegmentKey = 'enkai-saved-segment';
+
+function readPlannerRoute() {
+  const query = new URLSearchParams(location.search);
+  const legacy = query.get('view');
+  const next = plannerTabs.get(query.get('tab')) ||
+    ([...plannerTabs.values()].includes(legacy) ? legacy : 'dashboard');
+  let segment = next === 'wishlist' ? query.get('seg') : null;
+  if (!['places', 'people'].includes(segment)) {
+    try { segment = sessionStorage.getItem(savedSegmentKey); } catch {}
+  }
+  return {view: next, segment: segment === 'people' ? 'people' : 'places'};
+}
+
+function writePlannerRoute(replace, clearDetail = false) {
+  const url = new URL(location.href);
+  const [tab] = [...plannerTabs].find(([, target]) => target === view);
+  url.searchParams.set('tab', tab);
+  url.searchParams.delete('view');
+  if (view === 'wishlist') {
+    url.searchParams.set('seg', savedSegment);
+    try { sessionStorage.setItem(savedSegmentKey, savedSegment); } catch {}
+  } else url.searchParams.delete('seg');
+  if (clearDetail && (invite || /^(#invite|#meal)=/.test(url.hash))) url.hash = '';
+  if (url.href !== location.href) history[replace ? 'replaceState' : 'pushState'](history.state, '', url);
+}
+
+function navigatePlanner(next, segment = savedSegment) {
+  if (next === view && segment === savedSegment && !panel.open && !invite && !pendingMealId) {
+    window.scrollTo(0, 0);
+    return;
+  }
   persistOpenDraft();
   if (panel.open) panel.close();
   activeMeal = null;
-  invite=null;invitationPreview=null;inviteError='';
-  setMealAddress('', true);
   view = next;
+  savedSegment = segment;
+  writePlannerRoute(false, true);
+  invite=null;invitationPreview=null;inviteError='';pendingMealId=null;
   render();
-  if (credential && next === 'wishlist') loadAccountPlaceLists();
+  if (credential && view === 'wishlist' && savedSegment === 'places') loadAccountPlaceLists();
   window.scrollTo(0, 0);
   refreshCalendars();
 }
@@ -349,12 +385,12 @@ function receiptView(meal, showEdit = true) {
 }
 
 function wizardGuests(wish) {
-  return '<label>Name your plan<input name="title" maxlength="100" required value="' + escape(wish ? ('Dinner at ' + wish.name).slice(0,100) : 'Dinner with friends') + '"></label>' +
+  return '<label>Name your plan<input name="title" maxlength="100" required value="' + escape(wish?.name ? ('Dinner at ' + wish.name).slice(0,100) : 'Dinner with friends') + '"></label>' +
     socialPickerSlot()+'<fieldset class="stack"><legend>Names on this device and manual guests</legend><small>Optional planning list only. No messages are sent and names are not linked to accounts. Share the invitation link after creating the plan.</small>' +
     (state.people.length ? choices(state.people,'contacts',wish?.interested || [],escape) : '') +
     '<label>More guests<input name="guests" maxlength="500" placeholder="Names separated by commas" value="'+escape(wish?.interested?.filter(p=>!state.people.includes(p)).join(', '))+'"></label><label class="option"><input type="checkbox" name="saveContacts"><span>Save these names on this device</span></label></fieldset>';
 }
-function openPlan(wish, flow = 'restaurant', resume = false) {
+function openPlan(wish, flow = 'restaurant', resume = false, connectionId = '') {
   activeWish = wish || null;
   activeMeal = null;
   const draft = resume ? readPlanDraft() : null;
@@ -369,10 +405,12 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
     '<div class="stack" id="time-options">' + timeInput().repeat(draft?.times || (flow === 'undecided' ? 2 : 1)) + '</div>' +
     '<button type="button" data-action="add-time" ' + (flow === 'undecided' ? '' : 'hidden') + '>Add another time</button>' +
     '<label>How long?<select name="duration">' + durations.map(m=>'<option value="' + m + '" ' + (m===preferences.duration?'selected':'') + '>' + durationLabel(m) + '</option>').join('') + '</select></label></div>';
+  const places = wish?.places || (wish ? [wish] : []);
+  const restaurantNames = places.map(place => place.name).join('\n');
   const steps = flow === 'restaurant'
     ? [{name:'Where',html:destination + restaurantPicker(wish?.name,true)}, {name:'When',html:times}, {name:'Who',html:wizardGuests(wish)}]
     : [{name:'Where & when',html:destination + times},
-      ...(flow === 'date' ? [{name:'Place',html:restaurantPicker(wish?.name) + '<p class="muted">You can leave the restaurant open and choose it later.</p>'}] : []),
+      ...(flow === 'date' ? [{name:'Place',html:restaurantPicker(restaurantNames) + '<p class="muted">You can leave the restaurant open and choose it later.</p>'}] : []),
       {name:'Who',html:wizardGuests(wish)}];
   steps.push({name:'Review',html:'<div data-plan-summary class="stack"></div><p class="muted">This creates a plan and invitation link. Restaurant reservations are a separate step.</p><label class="option"><input type="checkbox" name="calendarEnabled" checked><span>Send calendar invitations when the date and restaurant are final</span></label><small>Invitations go to signed-in guests from your connected calendar. Connect it in Settings if you haven’t already.</small>'});
   show('Plan an evening', '<form class="stack wizard" data-form="new" data-flow="' + flow + '" novalidate><p class="eyebrow" data-step-progress></p>' +
@@ -380,7 +418,7 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
     '<div class="sticky-actions"><button type="button" data-action="plan-back">Back</button><button type="button" class="primary" data-action="plan-next">Continue</button><button type="submit" class="primary" data-create-plan hidden>Create invitation</button></div></form>');
   const form = panel.querySelector('[data-form=new]');
   const venueInput = form.querySelector('[name=venues]');
-  if (wish?.placeId && venueInput && !draft) venueInput.value = JSON.stringify([{name:wish.name,placeId:wish.placeId}]);
+  if (places.length && venueInput && !draft) venueInput.value = JSON.stringify(places.filter(place => place.placeId).map(({name, placeId}) => ({name, placeId})));
   if (draft) {
     const seen = {};
     for (const field of form.querySelectorAll('input,select,textarea')) {
@@ -394,7 +432,7 @@ function openPlan(wish, flow = 'restaurant', resume = false) {
   updateTimeInputs(form);
   syncDurationChips(form);
   updateSelectedRestaurants();
-  mountSocialPicker(form.querySelector('[data-social-picker]'), [], true, [], draft ? '' : preferences.group);
+  mountSocialPicker(form.querySelector('[data-social-picker]'), connectionId ? [connectionId] : [], true, [], draft || connectionId ? '' : preferences.group);
   renderWizard();
 }
 function renderWizard() {

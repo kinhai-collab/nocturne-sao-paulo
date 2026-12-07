@@ -14,7 +14,7 @@ let state;
 try { state = { ...structuredClone(blank), ...JSON.parse(localStorage.getItem(storageKey)) }; }
 catch { state = structuredClone(blank); }
 state.meals = [];
-let view = ['discover','wishlist','settings','polls'].includes(new URLSearchParams(location.search).get('view')) ? new URLSearchParams(location.search).get('view') : 'dashboard';
+let {view, segment: savedSegment} = readPlannerRoute();
 let activeMeal = null;
 let activeWish = null;
 let noticeTimer;
@@ -530,8 +530,11 @@ function dashboard() {
     ${past.length ? `<details class="meal-group past-meals"><summary>Past meals</summary><div class="dash-list">${past.map(card).join('')}</div></details>` : ''}</div>`;
 }
 function wishlist() {
-  if (!credential) syncGuideSaves();
-  return privateListsMarkup();
+  if (savedSegment === 'places' && !credential) syncGuideSaves();
+  const segments = ['places', 'people'].map(segment =>
+    `<label><input type="radio" name="saved-segment" data-saved-segment="${segment}" ${segment === savedSegment ? 'checked' : ''}><span>${segment === 'places' ? 'Places' : 'People'}</span></label>`).join('');
+  return `<div class="saved-hub stack"><div class="saved-segments" role="radiogroup" aria-label="Saved sections">${segments}</div>
+    ${savedSegment === 'people' ? savedPeopleMarkup() : privateListsMarkup()}</div>`;
 }
 function settings() {
   if (!credential) return '';
@@ -617,13 +620,15 @@ async function deleteAccount(form) {
 function render() {
   if(typeof paintNotificationBell==='function')paintNotificationBell();
   if(restoringSignIn) {
-    root.innerHTML='<section class="hero"><h1>Enkai</h1><p role="status">Opening your planner…</p></section>';
+    root.innerHTML=`<section class="hero"${invite ? ' data-invite-landing' : ''}><h1>Enkai</h1><p role="status">Opening your planner…</p></section>`;
     return;
   }
   if (!credential && view==='settings') view='dashboard';
-  const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'Your saved places',settings:'Settings',discover:'Find your next table'};
+  writePlannerRoute(true);
+  const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'Saved',settings:'Settings',discover:'Find your next table'};
   const compact = credential && !invite && view==='dashboard' && state.meals.length;
-  root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>
+  const segmentFocused = document.activeElement?.dataset?.savedSegment;
+  root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"${invite ? ' data-invite-landing' : ''}><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
@@ -631,13 +636,15 @@ function render() {
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
       '<div class="dash-list">'+(state.meals.filter(isPolling).map(meal=>card(meal,'poll')).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
-  document.querySelectorAll('[data-view]').forEach(button=>{
+  if (segmentFocused) root.querySelector('[data-saved-segment]:checked')?.focus({preventScroll:true});
+  document.querySelectorAll('nav [data-view]').forEach(button=>{
     if(button.dataset.view===view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   });
   syncPinnedActionLayout();
   paintDashboardRefresh();
   if (typeof loadSocialProfiles === 'function') loadSocialProfiles(root);
+  if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
   if (view === 'settings' && !invite) {
     loadAccountInfo(root.querySelector('[data-account-info]'));
     plannerProfile.settings(root.querySelector('[data-account-profile]'));
@@ -1203,13 +1210,21 @@ panel.addEventListener('input',persistOpenDraft);
 panel.addEventListener('close',()=>{notificationScreen=false;notificationListRequest++;});
 panel.addEventListener('change',persistOpenDraft);
 panel.addEventListener('cancel',()=>persistOpenDraft());
+root.addEventListener('change', event => {
+  const segment = event.target.dataset.savedSegment;
+  if (segment === 'places' || segment === 'people') navigatePlanner('wishlist', segment);
+});
 window.addEventListener('popstate',()=>{
   persistOpenDraft();
+  ({view, segment: savedSegment} = readPlannerRoute());
   const invitation=new URLSearchParams(location.hash.slice(1)).get('invite');
   if(invitation){openInvitation(invitation);return;}
   invite=null;invitationPreview=null;inviteError='';
   const id=new URLSearchParams(location.hash.slice(1)).get('meal');
   pendingMealId=id;
+  activeMeal=null;
+  render();
+  if (credential && view === 'wishlist' && savedSegment === 'places') loadAccountPlaceLists();
   if(credential&&id) mealDetails(state.meals.find(m=>m.id===id));
   else if(panel.open) panel.close();
 });
@@ -1397,7 +1412,6 @@ document.addEventListener('click', event=>{
       break;
     }
     case 'wish-new': openDeviceSheet('Add a restaurant', '<form class="stack" data-form="private-add"><p>'+placeStorageCopy()+'</p>'+placeSyncMarkup()+'<label>Restaurant<input name="name" maxlength="120" required></label><label>City or neighbourhood<input name="location" maxlength="120"></label>'+listSelect(lastPlaceList().id)+'<label>Note<textarea name="note" maxlength="'+(credential?200:500)+'"></textarea></label><button class="primary"'+placeWriteDisabled()+'>Save restaurant</button><button type="button" data-action="private-cancel">Cancel</button></form>', {versions:placeLists().lists.map(l=>({id:l.id,version:l.version}))}); break;
-    case 'wish-date': if (credential) {const place=placeLists().lists.flatMap(l=>l.places).find(w=>w.id===id); if(place) mealForm({name:place.name,location:place.location,placeId:place.placeId});} else chooseSignIn(); break;
   }
 });
 

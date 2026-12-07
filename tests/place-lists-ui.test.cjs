@@ -420,3 +420,93 @@ test('PL1/PL4: capacity errors leave the server snapshot usable and planning pre
   assert.equal(JSON.parse(h.storage.get('enkai-planning-preferences-v1')).areas[0],'Toronto');
   assert(!h.calls.some(c=>c.action.includes('preferences')));
 });
+
+function savedActions(h) {
+  const status = {}, plan = {}, sort = {focus() {}};
+  h.context.root.querySelector = selector => ({
+    '[data-evening-status]': status, '[data-action=private-plan-evening]': plan, '[data-action=private-sort-places]': sort,
+  })[selector];
+  vm.runInContext(section(planner, "document.addEventListener('click', event=>{", "\npanel.addEventListener('submit'"), h.context);
+  function click(action, list, id) {
+    const button = {dataset: {action, list, id}, setAttribute(key, value) {this[key] = value;}};
+    h.handlers.click({target: {closest: selector => selector === 'button' ? button : null}});
+    return button;
+  }
+  return {click, status, plan};
+}
+
+test('Saved Places hands selected restaurants across lists to the existing single-place and poll wizards', async () => {
+  const h = harness(), firstList = snapshot().lists[0], secondList = {id:id(4), name:'Private picks', places:[
+    {id:id(5), name:'Juniper', note:'A private note', location:'Montreal', placeId:'juniper'},
+  ]};
+  h.responses['lists-get'] = () => ({account:'A', lists:[firstList, secondList]});
+  await h.context.loadAccountPlaceLists();
+  const {click, status, plan} = savedActions(h);
+  const venues = {};
+  h.panel.querySelector = () => ({querySelector: selector => selector === '[name=venues]' ? venues : null, querySelectorAll:() => []});
+  Object.assign(h.context, {
+    activeMeal:null, activeWish:null, wizardStep:0, EnkaiTime:{guessZone:()=>''}, timeZoneSelector:()=>'', timeInput:()=>'', durationLabel:()=>'', socialPickerSlot:()=>'',
+    updateTimeInputs(){}, updateSelectedRestaurants(){}, mountSocialPicker(){}, renderWizard(){},
+  });
+  vm.runInContext(section(planner, 'function restaurantPicker(', '\nfunction browseRestaurants('), h.context);
+  vm.runInContext(section(planner, 'function mealForm(', '\nfunction hasConflict('), h.context);
+  vm.runInContext(section(mobile, 'function wizardGuests(', '\nfunction renderWizard('), h.context);
+
+  assert.match(h.context.privateListsMarkup(), /private-plan-evening" disabled/);
+  assert.equal(click('private-pick-place', firstList.id, firstList.places[0].id)['aria-pressed'], 'true');
+  assert.equal(status.textContent, '1 of 5 selected');
+  assert.equal(plan.disabled, false);
+  click('private-plan-evening');
+  assert.match(h.screens.at(-1).html, /data-flow="restaurant"[\s\S]*name="restaurants"[^>]*>Account Cedar<\/textarea>/);
+  assert.deepEqual(JSON.parse(venues.value), [{name:'Account Cedar', placeId:'cedar'}]);
+  click('private-pick-place', secondList.id, secondList.places[0].id);
+  click('private-plan-evening');
+  const html = h.screens.at(-1).html;
+  assert.match(html, /data-flow="date"[\s\S]*name="restaurants"[^>]*>Account Cedar\nJuniper<\/textarea>/);
+  assert.match(html, /name="location"[^>]*value="Toronto"/);
+  assert.match(html, /name="title"[^>]*value="Dinner with friends"/);
+  assert.deepEqual(JSON.parse(venues.value), [{name:'Account Cedar', placeId:'cedar'}, {name:'Juniper', placeId:'juniper'}]);
+  assert.doesNotMatch(JSON.stringify(h.read('activeWish')), /Private picks|private note|Account patios|account note/i);
+  assert.deepEqual(h.calls.map(call=>call.action), ['lists-get']);
+});
+
+test('Saved Places preserves selections through sorting, enforces distinct poll choices and drops removed picks', async () => {
+  const h = harness(), names = ['Zephyr', 'Birch', 'Ash', 'Cedar', 'Elm', 'Pine', 'ZEPHYR'];
+  const list = {id:id(1), name:'Restaurants', places:names.map((name, i)=>({id:id(2+i), name}))};
+  h.responses['lists-get'] = () => ({account:'A', lists:[list]});
+  await h.context.loadAccountPlaceLists();
+  const {click, status} = savedActions(h);
+  click('private-pick-place', list.id, id(2));
+  click('private-pick-place', list.id, id(8));
+  assert.match(h.messages.at(-1), /already selected/);
+  click('private-sort-places');
+  const sorted = h.context.privateListsMarkup();
+  assert(sorted.indexOf('>Ash<') < sorted.indexOf('>Zephyr<'));
+  assert.equal(h.context.placeLists().lists[0].places[0].name, 'Zephyr');
+  for (const i of [3,4,5,6,7]) click('private-pick-place',list.id,id(i));
+  assert.equal(status.textContent, '5 of 5 selected');
+  assert.match(h.messages.at(-1), /up to five/);
+  assert.equal(click('private-pick-place', list.id, id(2))['aria-pressed'], 'false');
+  list.places = [];
+  await h.context.loadAccountPlaceLists();
+  const empty = h.context.privateListsMarkup();
+  assert.match(empty, /Where would you like to go\?/);
+  assert.match(empty, /data-view="discover"/);
+  assert.doesNotMatch(empty, /private-plan-evening/);
+  assert.equal(h.read('eveningPicks.length'), 0);
+});
+
+test('signed-out Saved Places keeps device management and requires sign-in to plan', () => {
+  const h = harness({signedIn:false, storage:new Map([[deviceKey, JSON.stringify(localData())]])});
+  let prompted = false;
+  h.context.chooseSignIn = () => { prompted = true; };
+  const {click} = savedActions(h), html = h.context.privateListsMarkup();
+  assert.match(html, /Device Cedar/);
+  for (const action of ['wish-new', 'private-list-new', 'private-list-rename', 'private-list-delete', 'private-edit']) {
+    assert(html.includes('data-action="' + action + '"'));
+  }
+  click('private-pick-place', 'device', 'local');
+  click('private-plan-evening');
+  assert(prompted);
+  assert.equal(h.calls.length, 0);
+});

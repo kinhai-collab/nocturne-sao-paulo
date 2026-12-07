@@ -86,7 +86,7 @@ function homeHarness(meals = []) {
     restoringSignIn: false, invite: null, provider: 'google', root: { innerHTML: '', querySelector: () => null }, panel: { open: false },
     document: { querySelector: () => settingsButton, querySelectorAll: () => [] },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-    readPlanDraft: () => null, syncPinnedActionLayout() {}, calendarSettingsMarkup: () => '',
+    readPlanDraft: () => null, syncPinnedActionLayout() {}, savedSegment: 'places', writePlannerRoute() {}, calendarSettingsMarkup: () => '',
     calendarOnboardingMarkup: () => '', card: () => '<article>Dinner</article>', isPolling: () => false,
     syncGuideSaves() {}, maps: () => '#',
   });

@@ -317,6 +317,8 @@ test('signed-in fragment navigation and the document click handler require an ex
   vm.runInContext(section(planner,"window.addEventListener('popstate',()=>{","\npanel.addEventListener('cancel',event=>{"),h.context);
   vm.runInContext(section(planner,"document.addEventListener('click', event=>{","\npanel.addEventListener('submit',event=>{"),h.context);
   h.context.location.hash='#invite='+id(70);
+  h.context.readPlannerRoute = () => ({view:'dashboard', segment:'places'});
+  h.context.savedSegment = 'places';
   navigate();await new Promise(resolve=>setImmediate(resolve));
   assert.match(h.context.invitationLanding(),/data-action="social-join">Join<\/button>/);
   assert(!h.calls.some(call=>call.action==='join'));
@@ -495,9 +497,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261208/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261208/);
-  assert.match(html,/planner-notifications\.js\?v=20261208/);
+  assert.match(html,/planner-social\.js\?v=20261209/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261209/);
+  assert.match(html,/planner-notifications\.js\?v=20261209/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 
@@ -558,4 +560,140 @@ test('suggestion outages fail soft and session changes discard late suggestions'
   await pending;
   assert.equal(h.read('socialData.suggestions.length'),0);
   assert.equal(h.read('socialData.suggestionStatusLoaded'),false);
+});
+
+function savedPeopleContainer(h, slots = []) {
+  const container = {innerHTML:'', isConnected:true, querySelectorAll:()=>slots};
+  h.context.root.querySelector = selector => selector === '[data-saved-people]' ? container : null;
+  return container;
+}
+
+test('Saved People hydrates connection avatars and shared bios and opens a pending dinner without joining', async () => {
+  const friends = [people[0], {...people[1], name:'hidden@example.invalid', bio:'PRIVATE_BIO'}];
+  const h = harness({'connections-list':friends, 'invitations-list':[{invite:id(70), title:'Sunday ramen', hostName:'PRIVATE_HOST'}],
+    'profile-list':{profiles:{
+      [friends[0].id]:{name:'Avery', initials:'A', url:'https://image.invalid/photo', bio:'Ramen fan'},
+      [friends[1].id]:{name:'hidden@example.invalid', bio:''}
+    }}
+  });
+  h.context.document = {addEventListener(){}};
+  vm.runInContext(fs.readFileSync('planner-profile.js','utf8'),h.context);
+  const slots = friends.map(p=>({dataset:{profileHandle:p.id, profileLabel:h.read('plannerProfile').label(p.name)},
+    hasAttribute:name=>name==='data-include-bio', isConnected:true}));
+  const container = savedPeopleContainer(h, slots);
+  await h.context.mountSavedPeople(container);
+  assert.match(container.innerHTML,/Dinner invitations[\s\S]*Sunday ramen[\s\S]*>Open invitation<\/button>/);
+  assert.match(container.innerHTML,/data-profile-handle="[^"]+"[^>]*data-include-bio/);
+  assert.match(container.innerHTML,/Plan a dinner with Friend 01/);
+  assert.match(container.innerHTML,/Private book club/);
+  assert.match(slots[0].innerHTML,/Profile photo of Avery[\s\S]*Ramen fan/);
+  assert.match(slots[1].innerHTML,/profile-avatar[\s\S]*Enkai member/);
+  assert.doesNotMatch([container.innerHTML, ...slots.map(s=>s.innerHTML)].join(''), /@|PRIVATE_|Decline|data-action="social-join"/);
+  await h.context.socialAction('social-open-invite', id(70), {});
+  assert.equal(h.context.invite, id(70));
+  assert.equal(h.calls.at(-1).action, 'preview');
+  assert(!h.calls.some(call=>call.action==='join'));
+});
+
+test('Saved People connects or dismisses mutual suggestions in place using existing actions', async () => {
+  for (const operation of ['suggestion-confirm','suggestion-dismiss']) {
+    let suggested = [people[1]];
+    const h = harness({'connections-list':[], 'suggestions-list':()=>suggested,
+      [operation]:()=>{ suggested=[]; return {ok:true}; }});
+    const container = savedPeopleContainer(h);
+    await h.context.mountSavedPeople(container);
+    assert.match(container.innerHTML,/People from your past dinners[\s\S]*>Connect<[\s\S]*>Dismiss</);
+    await h.context.socialAction('social-'+operation, people[1].id, {closest:()=>container});
+    assert.deepEqual(h.calls.find(c=>c.action===operation).payload,{id:people[1].id});
+    assert.doesNotMatch(container.innerHTML,/People from your past dinners|Friend 02/);
+    assert.equal(h.screens.length,0);
+  }
+});
+
+test('Saved People preselects only the requested connection in the ordinary dinner picker', async () => {
+  const h = harness();
+  await h.context.loadSocialChoices();
+  const form = {querySelectorAll:()=>[], querySelector:selector=>selector==='[data-social-picker]'?h.picker:null};
+  h.panel.querySelector = selector => selector==='[data-form=new]' ? form : null;
+  Object.assign(h.context, {planningPreferences:()=>({areas:[],duration:90,group:groups[0].id}), durations:[90],
+    durationLabel:()=>'', EnkaiTime:{guessZone:()=>''}, timeZoneSelector:()=>'', timeInput:()=>'',
+    choices:()=>'', updateTimeInputs(){}, updateSelectedRestaurants(){}, renderWizard(){}});
+  vm.runInContext(section(mobile,'function wizardGuests(','\nfunction renderWizard('),h.context);
+  await h.context.socialAction('social-plan-with', people[8].id, {});
+  await new Promise(setImmediate);
+  assert.match(h.screens.at(-1).html,/data-form="new"/);
+  assert.match(h.picker.innerHTML,/1 of 11/);
+  assert.deepEqual(plain(h.context.planTargets(form)), [people[8].id]);
+  await h.context.socialAction('social-plan-with', id(99), {});
+  assert.equal(h.screens.length,1);
+});
+
+test('Saved People retains confirmation and refreshes after removing a connection', async () => {
+  let current = [people[0]];
+  const h = harness({'connections-list':()=>current, 'groups-list':[], 'connection-remove':()=>{current=[]; return {ok:true};}});
+  const container = savedPeopleContainer(h);
+  await h.context.mountSavedPeople(container);
+  await h.context.socialAction('social-connection-remove', people[0].id, {closest:()=>container,textContent:'Remove'});
+  assert(!h.calls.some(c=>c.action==='connection-remove'));
+  assert.match(h.screens.at(-1).html,/won’t be notified[\s\S]*data-action="social-confirm"/);
+  await h.context.socialAction('social-confirm','',{isConnected:true});
+  assert.deepEqual(h.calls.find(c=>c.action==='connection-remove').payload,{id:people[0].id});
+  assert.equal(h.panel.open,false);
+  assert.doesNotMatch(container.innerHTML,/Friend 01/);
+  assert.match(container.innerHTML,/No dinner connections yet/);
+});
+
+test('Saved People links to eligible hosted dinners for sharing, or starts a new dinner', async () => {
+  const h = harness();
+  h.context.state.meals = [baseMeal({organizer:true, title:'My dinner'}),
+    baseMeal({organizer:false,title:'Guest dinner'}),baseMeal({organizer:true,cancelled:true,title:'Cancelled dinner'})];
+  await h.context.socialAction('social-invite-friend','',{});
+  assert.match(h.screens[0].html,/data-action="meal"[^>]*>My dinner<[\s\S]*data-action="new">Plan a new dinner/);
+  assert.doesNotMatch(h.screens[0].html,/Guest dinner|Cancelled dinner/);
+  assert.equal(h.calls.length, 0);
+});
+
+test('Saved People shows sign-in, empty and retry states, and ignores late account reads', async () => {
+  let offline = true;
+  const h = harness({'connections-list':()=>{if(offline)throw Error('offline');return [];},
+    'groups-list':[], 'suggestions-status':{optedOut:true}, 'suggestions-list':[people[0]]});
+  const container = savedPeopleContainer(h);
+  await h.context.mountSavedPeople(container);
+  assert.match(container.innerHTML,/social-retry-people/);
+  assert.doesNotMatch(container.innerHTML,/No dinner connections yet|Friend 01/);
+  offline = false;
+  await h.context.socialAction('social-retry-people','',{closest:()=>container});
+  assert.match(container.innerHTML,/Invite a friend[\s\S]*No dinner connections yet[\s\S]*When someone joins a dinner from your link/);
+  assert.doesNotMatch(container.innerHTML,/social-retry-people|Friend 01/);
+  let complete;
+  h.context.api = action=>action==='connections-list'?new Promise(resolve=>{complete=resolve;}):Promise.resolve([]);
+  const pending = h.context.mountSavedPeople(container, true);
+  h.context.clearSocialData();h.context.credential='';
+  container.innerHTML=h.context.savedPeopleMarkup();
+  complete(people);await pending;
+  await h.context.mountSavedPeople(container);
+  assert.match(container.innerHTML,/data-action="choose-signin">Sign in/);
+  assert.doesNotMatch(container.innerHTML,/Friend 01|Invite a friend/);
+});
+
+test('routine renders preserve People disclosures and fresh visits reject superseded reads', async () => {
+  let release, reads = 0;
+  const h = harness({'connections-list':()=>++reads === 1 ? new Promise(resolve=>{release=resolve;}) : [people[1]]});
+  const first = savedPeopleContainer(h);
+  const loading = h.context.mountSavedPeople(first);
+  let reused;
+  const placeholder = {replaceWith:node=>{reused=node;}};
+  assert.equal(h.context.mountSavedPeople(placeholder), loading);
+  assert.equal(reused, first);
+  assert.equal(reads, 1);
+  h.context.mountSavedPeople(null);
+  first.isConnected = false;
+  const second = savedPeopleContainer(h);
+  await h.context.mountSavedPeople(second);
+  release([people[0]]); await loading;
+  assert.deepEqual(plain(h.read('socialData.connections')),[{id:people[1].id,name:people[1].name}]);
+  assert.match(second.innerHTML,/Plan a dinner with Friend 02/);
+  await h.context.mountSavedPeople(placeholder);
+  assert.equal(reused, second);
+  assert.equal(reads, 2);
 });
