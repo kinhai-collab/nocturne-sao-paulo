@@ -9,6 +9,8 @@ let socialConfirmation = null;
 let connectionReceipt = null;
 let socialReport = null;
 let savedPeopleView = null;
+let decliningInvitations = new Set();
+let invitationRevision = 0;
 const socialSelectionError = "Some people can't be added right now.";
 const socialConnectionCopy = 'When someone joins a dinner from your link, you two become dinner connections. Either of you can remove this any time.';
 const socialGroupCopy = "Only you can see your groups. People are never told which groups they're in.";
@@ -161,6 +163,7 @@ function clearSocialData() {
   connectionReceipt = null;
   socialReport = null;
   savedPeopleView = null;
+  decliningInvitations = new Set();
 }
 function accountInfoMarkup(info = null) {
   const method = (info?.provider || provider) === 'microsoft' ? 'Microsoft' : 'Google';
@@ -229,13 +232,16 @@ function invitationsMarkup() {
   return '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item=>
     '<article class="card row spread"><p>'+socialPersonLabel(item.hostName,null,{inviteCode:item.invite})+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
 }
-async function loadSocialInvitations(canRender, canApply) {
+async function loadSocialInvitations(canRender, canApply, justDeclined) {
   if(!credential)return false;
   const account = socialData;
+  const revision = invitationRevision;
   try {
     const rows=await socialRequest('invitations-list');
     if(account!==socialData || (canApply && !canApply()))return false;
-    socialData.invitations=(Array.isArray(rows)?rows:[]).filter(row=>socialId(row.invite)).map(row=>({invite:row.invite,hostName:socialName(row.hostName),title:socialName(row.title)}));
+    // A list read started before a confirmed decline can still include it.
+    if(revision!==invitationRevision)return true;
+    socialData.invitations=(Array.isArray(rows)?rows:[]).filter(row=>socialId(row.invite)&&row.invite!==justDeclined).map(row=>({invite:row.invite,hostName:socialName(row.hostName),title:socialName(row.title)}));
     if(!canRender || canRender())render();
     return true;
   } catch { return false; }
@@ -257,11 +263,17 @@ function savedConnectionMarkup(person) {
     socialButton('report', person.id, 'Report')+'</div></details>';
 }
 
+function savedInvitationCards() {
+  if (!socialData.invitations.length) return '';
+  return '<h2>Dinner invitations</h2>'+socialData.invitations.map(item =>
+    '<article class="card row spread saved-invitation"><strong>'+escape(item.title)+'</strong><div class="row">'+
+    socialButton('open-invite', item.invite, 'Open invitation')+socialButton('decline-invite', item.invite, 'Decline')+'</div></article>'
+  ).join('');
+}
+
 function savedPeopleContent([choices, invites, suggestions]) {
   const inviteFriend = '<button type="button" class="primary" data-action="social-invite-friend">Invite a friend</button>';
-  const invitations = invites && socialData.invitations.length ? '<section class="stack saved-people-section"><h2>Dinner invitations</h2>'+
-    socialData.invitations.map(item => '<article class="card row spread saved-invitation"><strong>'+escape(item.title)+'</strong>'+
-      socialButton('open-invite', item.invite, 'Open invitation')+'</article>').join('')+'</section>' : '';
+  const invitations = '<section class="stack saved-people-section" data-people-invitations>'+(invites ? savedInvitationCards() : '')+'</section>';
   const connections = '<section class="stack saved-people-section"><div class="row spread"><h2>Connections</h2>'+inviteFriend+'</div>'+
     (choices ? (socialData.connections.length ? '<div class="card saved-connection-list">'+socialData.connections.map(savedConnectionMarkup).join('')+'</div>' :
       '<div class="card stack"><h3>No dinner connections yet</h3><p>'+socialConnectionCopy+'</p></div>') : '')+'</section>';
@@ -435,7 +447,7 @@ function socialReceiptMarkup(meal) {
   return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
 function targetsMarkup(meal) {
-  return meal.organizer?'<section class="stack invited-enkai" data-social-targets><h3>Invited in Enkai</h3><p role="status">Opening invitations…</p></section>':'';
+  return meal.organizer?'<div class="stack invited-enkai" data-social-targets><h4>Invited in Enkai</h4><p role="status">Opening invitations…</p></div>':'';
 }
 async function loadDinnerTargets(meal) {
   if(!meal.organizer||!credential)return;
@@ -445,11 +457,21 @@ async function loadDinnerTargets(meal) {
     const rows=await socialRequest('targets-list',{mealId:meal.id});
     if(!slot.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
     const targets=socialPeople(rows);
-    slot.innerHTML='<h3>Invited in Enkai</h3>'+targets.map(person=>'<p>'+socialPersonLabel(person.name,person.id)+' · '+((rows.find(row=>row.id===person.id)?.state==='joined')?'Joined':'Invited')+'</p>').join('')+(!targets.length?'<p>No invitations in Enkai yet.</p>':'')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
+    const responseLabels={invited:'Invited',joined:'Joined',declined:attendanceLabels.declined};
+    const targetRows=targets.map(person=>{
+      const state=rows.find(row=>row?.id===person.id)?.state;
+      return '<p>'+socialPersonLabel(person.name,person.id)+' · '+(responseLabels[state]||'Invited')+'</p>';
+    });
+    // A private connection can share its decline without exposing an identity
+    // or providing a handle for the host's connection picker.
+    for (const row of Array.isArray(rows)?rows:[]) {
+      if (row?.state==='declined' && !row.id) targetRows.push('<p>'+socialPersonLabel('Enkai member')+' · '+attendanceLabels.declined+'</p>');
+    }
+    slot.innerHTML='<h4>Invited in Enkai</h4>'+(targetRows.join('')||'<p>No invitations in Enkai yet.</p>')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
     loadSocialProfiles(slot);
     slot.socialTargets=targets;
   } catch {
-    if(slot.isConnected)slot.innerHTML='<h3>Invited in Enkai</h3><p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
+    if(slot.isConnected)slot.innerHTML='<h4>Invited in Enkai</h4><p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
   }
 }
 function editDinnerTargets() {
@@ -617,10 +639,60 @@ async function socialAction(action, id, button) {
       finally {button.disabled=false;}
       break;
     }
+    case 'social-decline-invite': {
+      const item = socialData.invitations.find(invitation => invitation.invite === id);
+      if (!credential || !item || decliningInvitations.has(id)) return;
+      show('Decline invitation to '+item.title+'?', '<p>The host will see you as declined.</p><div class="row">'+
+        socialButton('confirm-decline', id, 'Decline')+'<button type="button" data-action="close">Cancel</button></div>');
+      break;
+    }
+    case 'social-confirm-decline': return declineInvitation(id, button);
     case 'social-open-invite': return openInvitation(id);
     case 'social-join': return joinInvitation(button);
     case 'social-dismiss-receipt': connectionReceipt=null;mealDetails(activeMeal);break;
     case 'social-edit-targets': editDinnerTargets();break;
     case 'social-retry-targets': if(activeMeal?.organizer)loadDinnerTargets(activeMeal);break;
+  }
+}
+
+async function declineInvitation(id, button) {
+  const pending = decliningInvitations;
+  if (!credential || !panel.open || !button.isConnected || button.disabled || pending.has(id) ||
+      !socialData.invitations.some(item => item.invite === id)) return;
+  pending.add(id);
+  button.disabled = true;
+  try {
+    const result = await socialRequest('invitation-decline', {invite:id});
+    if (result?.ok !== true) throw Error('decline_unavailable');
+  } catch (error) {
+    if (error.message !== 'session_changed' && (button.isConnected && panel.open || !panel.open && savedPeopleView)) {
+      message("Couldn't decline right now. Please try again.");
+    }
+    return;
+  } finally {
+    pending.delete(id);
+    button.disabled = false;
+  }
+  invitationRevision++;
+  socialData.invitations = socialData.invitations.filter(item => item.invite !== id);
+  const confirmedHere = panel.open && button.isConnected;
+  if (confirmedHere) panel.close();
+  const visit = savedPeopleView;
+  const slot = visit?.container.querySelector('[data-people-invitations]');
+  const cards = savedInvitationCards();
+  if (slot) {
+    slot.innerHTML = cards;
+    if (confirmedHere) {
+      const next = slot.querySelector('button') || visit.container.querySelector('[data-action="social-invite-friend"]');
+      next?.focus({preventScroll:true});
+    }
+  }
+  if (!visit && !panel.open) render();
+  if (confirmedHere || !panel.open && visit) message('Invitation declined.');
+  // Refresh just the invitations. Keep the confirmed removal and the other
+  // visible cards if the read fails, and preserve open connection details.
+  if (await loadSocialInvitations(() => !savedPeopleView, undefined, id) && visit === savedPeopleView && slot?.isConnected) {
+    const refreshed = savedInvitationCards();
+    if (cards !== refreshed) slot.innerHTML = refreshed;
   }
 }

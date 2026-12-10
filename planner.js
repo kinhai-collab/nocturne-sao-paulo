@@ -533,7 +533,7 @@ function wishlist() {
   if (savedSegment === 'places' && !credential) syncGuideSaves();
   const segments = ['places', 'people'].map(segment =>
     `<label><input type="radio" name="saved-segment" data-saved-segment="${segment}" ${segment === savedSegment ? 'checked' : ''}><span>${segment === 'places' ? 'Places' : 'People'}</span></label>`).join('');
-  return `<div class="saved-hub stack"><div class="saved-segments" role="radiogroup" aria-label="Saved sections">${segments}</div>
+  return `<div class="saved-hub stack"><div class="saved-segments" role="radiogroup" aria-label="My Circle sections">${segments}</div>
     ${savedSegment === 'people' ? savedPeopleMarkup() : privateListsMarkup()}</div>`;
 }
 function settings() {
@@ -625,7 +625,7 @@ function render() {
   }
   if (!credential && view==='settings') view='dashboard';
   writePlannerRoute(true);
-  const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'Saved',settings:'Settings',discover:'Find your next table'};
+  const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'My Circle',settings:'Settings',discover:'Find your next table'};
   const compact = credential && !invite && view==='dashboard' && state.meals.length;
   const segmentFocused = document.activeElement?.dataset?.savedSegment;
   root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"${invite ? ' data-invite-landing' : ''}><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>
@@ -1145,6 +1145,7 @@ function mealDetails(meal) {
     <section id="dinner-who" class="stack guest-details" tabindex="-1"><h3>Who</h3>
       ${meal.organizer?'<h4>Your planned guests</h4>'+((meal.guests || []).map(name=>'<p>'+socialPersonLabel(name)+'</p>').join('') || '<p>No names added.</p>'):
         '<h4>Going</h4>'+((finalPlan(meal)?responses:[]).map(r=>'<p>'+socialPersonLabel(r.name,r.profileHandle)+'</p>').join('') || '<p>Names appear here when people choose Going.</p>')}
+      ${targetsMarkup(meal)}
     </section>
     <section id="dinner-when" class="stack" tabindex="-1"><h3>When</h3>
       <p>${meal.selectedTime?escape(mealDateTime(meal.selectedTime,meal)):'Date to be decided'}</p>
@@ -1162,7 +1163,6 @@ function mealDetails(meal) {
     ${agentCard(meal,dinner)}
     ${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}
     ${meal.organizer&&!meal.cancelled?`<section class="share-card stack"><h3>Share your invitation</h3><p>Share this link to invite your guests. Adding names doesn’t send messages.</p><div class="row">${dinner.nextAction?.id==='share-invitation'?'':'<button data-action="share">Share invitation</button>'}<button data-action="copy-invite">Copy invitation</button><a class="button" href="https://wa.me/?text=${encodeURIComponent(invitationMessage(meal))}" target="_blank" rel="noopener">WhatsApp</a></div><details><summary>Preview message</summary><p class="share-message">${escape(invitationMessage(meal))}</p></details><small>Enkai cannot tell who received a shared link. Responses are private.</small></section>`:''}
-    ${targetsMarkup(meal)}
     ${meal.organizer?'<section class="card stack" data-dinner-diets hidden></section>':dietCardMarkup()}
     ${responseMarkup}
     ${calendarOnboardingMarkup()}

@@ -104,6 +104,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       {...publicPreview.body,hostName:'Your host',hostRemoved:true});
     assert.equal(calls.length,0,'Signed-out preview never joins or writes');
     assert.equal((await call({action:'connections-list'},'')).status,401);
+    assert.equal((await call({action:'invitation-decline',invite:id2},'')).status,401);
     assert.equal(calls.length,0);
     assert.equal((await call({action:'invitation-member',invite:id2},'')).status,401);
     assert.equal((await call({action:'invitation-member',invite:'bad'})).status,400);
@@ -170,6 +171,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       ['lists-import',{importId:id,versions:[{id:id2,version:4,owner:'SPOOF'}],lists:[{name:'Patios',secret:'DEVICE_ONLY',places:[{name:'Cedar',note:'Private',interested:['DEVICE_ONLY']}]}]},
         {importId:id,versions:[{id:id2,version:4}],lists:[{name:'Patios',places:[{name:'Cedar',location:'',note:'Private'}]}]}],
       ...['connections-list','groups-list','blocks-list','invitations-list','suggestions-list','suggestions-status','suggestions-opt-out','suggestions-opt-in'].map(action=>[action,{},{}] as [string,any,any]),
+      ['invitation-decline',{invite:id2,id,recipient:'SPOOF'},{invite:id2}],
       ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete','suggestion-confirm','suggestion-dismiss'].map(action=>[action,{id},{id}] as [string,any,any]),
       ['group-create',{title:'Family'},{title:'Family'}],
       ['group-rename',{id,version:1,title:'Friends'},{id,version:1,title:'Friends'}],
@@ -189,7 +191,20 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
         {rpc:'meal_social_action',body:{actor:'remembered-google',actor_name:'Remembered Name',operation:action,payload}};
       assert.deepEqual(calls.at(-1),expected);
     }
+    // An older dispatcher refuses an unknown action. The inbox still uses its own RPC.
+    for (const unavailable of [{error:'unavailable'},{error:'private diagnostic'},null]) {
+      rpcResult=unavailable;
+      assert.deepEqual(await call({action:'invitation-decline',invite:id2}),{status:409,body:{error:'unavailable'}});
+    }
+    rpcResult={ok:true,guestNames:['Private guest']};
+    assert.deepEqual(await call({action:'invitation-decline',invite:id2}),{status:200,body:{ok:true}});
+    rpcResult={items:[],hasMore:false,unread:0};
+    assert.deepEqual(await call({action:'notifications-list'}),{status:200,body:rpcResult});
+    rpcResult={ok:true};
     rememberedMicrosoft=true;
+    await call({action:'invitation-decline',invite:id2});
+    assert.deepEqual(calls.at(-1),{rpc:'meal_social_action',body:{actor:'canonical-google',
+      actor_name:'Remembered Name',operation:'invitation-decline',payload:{invite:id2}}});
     await call({action:'notifications-list'});
     assert.equal(calls.at(-1)!.body.actor,'canonical-google');
     const pageArgs={actor:'canonical-google',actor_name:'Remembered Name',payload:{offset:30}};
@@ -264,6 +279,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       'The 24000-byte per-action cap also counts UTF-8 bytes');
     assert.equal(methods.length,beforeOversize,'Rejected or unauthenticated requests never look up an account');
     const invalid:any[]=[
+      ...[undefined,'bad','',null,42,{},[id]].map(invite=>({action:'invitation-decline',invite})),
       ...['connection-remove','block','unblock','stop-inclusion','allow-inclusion','group-delete','suggestion-confirm','suggestion-dismiss'].flatMap(action=>[{action},{action,id:'account-string'},{action,id:null}]),
       ...['',' ','x'.repeat(61),null,45].map(title=>({action:'group-create',title})),
       {action:'group-rename',id,version:0,title:'Valid'}, {action:'group-rename',id,version:1.5,title:'Valid'},
@@ -336,6 +352,8 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.equal(calls.length,beforeRPC,'Invalid terms do not consume quota');
     assert.equal(placesQueries.length,beforeQueries,'Invalid terms never reach Google');
     failRPC=true;
+    assert.deepEqual(await call({action:'invitation-decline',invite:id2}),
+      {status:503,body:{error:'The request is unavailable. Please retry.'}});
     assert.deepEqual(await call({action:'notifications-list'}),{status:503,body:{error:'The request is unavailable. Please retry.'}});
     assert.equal((await call({action:'connections-list'})).status,503);
     assert.deepEqual(logs,[]);

@@ -439,8 +439,9 @@ body[data-planner-theme] .saved-place-pick[aria-pressed]{color:var(--ink);backgr
 .saved-people { gap:1.6rem; }
 .saved-people :is(h2,h3,p), .saved-people-prompt :is(h2,p) { margin:0; }
 .saved-people-section { min-width:0; }
-.saved-invitation { border-inline-start:3px solid var(--accent); }
-.saved-invitation strong { flex:1 1 9rem; min-width:0; overflow-wrap:anywhere; }
+[data-people-invitations]:empty { display:none; }
+.saved-invitation { border-inline-start:3px solid var(--accent); padding:.75rem; }
+.saved-invitation strong { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
 .saved-connection-list { padding:0 1rem; }
 .saved-connection + .saved-connection { border-top:1px solid var(--line); }
 .saved-connection summary {

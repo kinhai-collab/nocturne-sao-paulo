@@ -124,15 +124,17 @@ function localTimeNote(meal) {
     ? '<small>' + escape(EnkaiTime.format(meal.selectedTime, local)) + ' in your current time zone</small>' : '';
 }
 const plannerTabs = new Map([
-  ['home', 'dashboard'], ['discover', 'discover'], ['saved', 'wishlist'],
+  ['home', 'dashboard'], ['discover', 'discover'], ['circle', 'wishlist'],
   ['settings', 'settings'], ['polls', 'polls']
 ]);
 const savedSegmentKey = 'enkai-saved-segment';
+const plannerPageTitle = document.title;
 
 function readPlannerRoute() {
   const query = new URLSearchParams(location.search);
   const legacy = query.get('view');
-  const next = plannerTabs.get(query.get('tab')) ||
+  const tab = query.get('tab');
+  const next = plannerTabs.get(tab === 'saved' ? 'circle' : tab) ||
     ([...plannerTabs.values()].includes(legacy) ? legacy : 'dashboard');
   let segment = next === 'wishlist' ? query.get('seg') : null;
   if (!['places', 'people'].includes(segment)) {
@@ -144,8 +146,10 @@ function readPlannerRoute() {
 function writePlannerRoute(replace, clearDetail = false) {
   const url = new URL(location.href);
   const [tab] = [...plannerTabs].find(([, target]) => target === view);
+  const title = view === 'wishlist' && !invite ? 'My Circle · ' + plannerPageTitle : plannerPageTitle;
+  if (document.title !== title) document.title = title;
+  if (!url.searchParams.has('tab')) url.searchParams.delete('view');
   url.searchParams.set('tab', tab);
-  url.searchParams.delete('view');
   if (view === 'wishlist') {
     url.searchParams.set('seg', savedSegment);
     try { sessionStorage.setItem(savedSegmentKey, savedSegment); } catch {}

@@ -435,7 +435,7 @@ function savedActions(h) {
   return {click, status, plan};
 }
 
-test('Saved Places hands selected restaurants across lists to the existing single-place and poll wizards', async () => {
+test('My Circle Places hands selected restaurants across lists to the existing single-place and poll wizards', async () => {
   const h = harness(), firstList = snapshot().lists[0], secondList = {id:id(4), name:'Private picks', places:[
     {id:id(5), name:'Juniper', note:'A private note', location:'Montreal', placeId:'juniper'},
   ]};
@@ -470,7 +470,7 @@ test('Saved Places hands selected restaurants across lists to the existing singl
   assert.deepEqual(h.calls.map(call=>call.action), ['lists-get']);
 });
 
-test('Saved Places preserves selections through sorting, enforces distinct poll choices and drops removed picks', async () => {
+test('My Circle Places preserves selections through sorting, enforces distinct poll choices and drops removed picks', async () => {
   const h = harness(), names = ['Zephyr', 'Birch', 'Ash', 'Cedar', 'Elm', 'Pine', 'ZEPHYR'];
   const list = {id:id(1), name:'Restaurants', places:names.map((name, i)=>({id:id(2+i), name}))};
   h.responses['lists-get'] = () => ({account:'A', lists:[list]});
@@ -496,7 +496,7 @@ test('Saved Places preserves selections through sorting, enforces distinct poll 
   assert.equal(h.read('eveningPicks.length'), 0);
 });
 
-test('signed-out Saved Places keeps device management and requires sign-in to plan', () => {
+test('signed-out My Circle Places keeps device management and requires sign-in to plan', () => {
   const h = harness({signedIn:false, storage:new Map([[deviceKey, JSON.stringify(localData())]])});
   let prompted = false;
   h.context.chooseSignIn = () => { prompted = true; };

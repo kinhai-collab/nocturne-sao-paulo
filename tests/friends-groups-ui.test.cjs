@@ -43,6 +43,7 @@ function harness(responses = {}) {
     planDraftKey:'draft',responseDraftKey:'response',responseReceipt:'',
     hostChoices:new Map(),agentChecks:new Map(),calendarChecks:new Map(),
     finalPlan:meal=>Boolean(meal.selectedTime&&meal.restaurant),
+    attendanceLabels:{declined:'Can’t make it'},
   });
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'),context);
   vm.runInContext(social,context);
@@ -341,22 +342,25 @@ test('connected:true alone yields a quiet dismissible receipt; false and absent 
   }
 });
 
-test('targets are host-only, show names and invited/joined state, and save through targets-set',async()=>{
-  const h=harness({'targets-list':[{...people[0],state:'joined'},{...people[1],state:'invited'}]});
+test('the host sees invited, joined and declined guests in Who and can edit invitations',async()=>{
+  const h=harness({'targets-list':[{...people[0],state:'joined'},{...people[1],state:'invited'},
+    {...people[2],state:'declined'},{state:'declined'}]});
   const slot={isConnected:true,innerHTML:''};
   h.panel.querySelector=selector=>selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
   const host=baseMeal({organizer:true});h.context.activeMeal=host;
   await h.context.loadDinnerTargets(host);
   assert.match(slot.innerHTML,/Friend 01 · Joined/);assert.match(slot.innerHTML,/Friend 02 · Invited/);
+  assert.match(slot.innerHTML,/Friend 03 · Can’t make it/);
+  assert.match(slot.innerHTML,/Enkai member · Can’t make it/);
   assert.doesNotMatch(slot.innerHTML,privateFields);
   await h.context.editDinnerTargets();await new Promise(resolve=>setImmediate(resolve));
   await h.context.submitSocialForm({dataset:{form:'social-targets',id:host.id},querySelector:()=>h.picker},{});
-  assert.deepEqual(h.calls.find(call=>call.action==='targets-set').payload,{mealId:host.id,targets:people.slice(0,2).map(p=>p.id)});
+  assert.deepEqual(h.calls.find(call=>call.action==='targets-set').payload,{mealId:host.id,targets:people.slice(0,3).map(p=>p.id)});
   const before=h.calls.length;
   await h.context.loadDinnerTargets({...host,organizer:false});assert.equal(h.calls.length,before);
   assert.equal(h.context.targetsMarkup({...host,organizer:false}),'');
   assert.doesNotMatch(renderDinner(baseMeal()),/Invited in Enkai|social-targets/);
-  assert.match(renderDinner(host),/Invited in Enkai/);
+  assert.match(renderDinner(host),/<h3>Who<\/h3>(?:(?!<\/section>)[\s\S])*Invited in Enkai/);
 });
 
 test('report explains every reason, protects identity, and offers blocking only after success',async()=>{
@@ -497,9 +501,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261209/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261209/);
-  assert.match(html,/planner-notifications\.js\?v=20261209/);
+  assert.match(html,/planner-social\.js\?v=20261210/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261210/);
+  assert.match(html,/planner-notifications\.js\?v=20261210/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 
@@ -568,7 +572,7 @@ function savedPeopleContainer(h, slots = []) {
   return container;
 }
 
-test('Saved People hydrates connection avatars and shared bios and opens a pending dinner without joining', async () => {
+test('My Circle People hydrates connection avatars and shared bios and opens a pending dinner without joining', async () => {
   const friends = [people[0], {...people[1], name:'hidden@example.invalid', bio:'PRIVATE_BIO'}];
   const h = harness({'connections-list':friends, 'invitations-list':[{invite:id(70), title:'Sunday ramen', hostName:'PRIVATE_HOST'}],
     'profile-list':{profiles:{
@@ -582,20 +586,111 @@ test('Saved People hydrates connection avatars and shared bios and opens a pendi
     hasAttribute:name=>name==='data-include-bio', isConnected:true}));
   const container = savedPeopleContainer(h, slots);
   await h.context.mountSavedPeople(container);
-  assert.match(container.innerHTML,/Dinner invitations[\s\S]*Sunday ramen[\s\S]*>Open invitation<\/button>/);
+  assert.match(container.innerHTML,/Dinner invitations[\s\S]*Sunday ramen[\s\S]*>Open invitation<\/button>[\s\S]*>Decline<\/button>/);
   assert.match(container.innerHTML,/data-profile-handle="[^"]+"[^>]*data-include-bio/);
   assert.match(container.innerHTML,/Plan a dinner with Friend 01/);
   assert.match(container.innerHTML,/Private book club/);
   assert.match(slots[0].innerHTML,/Profile photo of Avery[\s\S]*Ramen fan/);
   assert.match(slots[1].innerHTML,/profile-avatar[\s\S]*Enkai member/);
-  assert.doesNotMatch([container.innerHTML, ...slots.map(s=>s.innerHTML)].join(''), /@|PRIVATE_|Decline|data-action="social-join"/);
+  assert.doesNotMatch([container.innerHTML, ...slots.map(s=>s.innerHTML)].join(''), /@|PRIVATE_|data-action="social-join"/);
   await h.context.socialAction('social-open-invite', id(70), {});
   assert.equal(h.context.invite, id(70));
   assert.equal(h.calls.at(-1).action, 'preview');
   assert(!h.calls.some(call=>call.action==='join'));
 });
 
-test('Saved People connects or dismisses mutual suggestions in place using existing actions', async () => {
+const ramenInvitation = {invite:id(70), title:'Sunday ramen', hostName:'Ana'};
+const brunchInvitation = {invite:id(71), title:'Saturday brunch', hostName:'Jae'};
+
+async function pendingInvitationView(responses = {}) {
+  const h = harness({'invitations-list':[ramenInvitation, brunchInvitation], ...responses});
+  const container = savedPeopleContainer(h);
+  const slot = {isConnected:true, querySelector:()=>null};
+  container.querySelector = selector => selector === '[data-people-invitations]' ? slot : null;
+  await h.context.mountSavedPeople(container);
+  h.panel.close();
+  const button = {isConnected:true, disabled:false};
+  const open = () => h.context.socialAction('social-decline-invite', ramenInvitation.invite, {});
+  const confirm = () => h.context.socialAction('social-confirm-decline', ramenInvitation.invite, button);
+  return {...h, container, slot, button, open, confirm};
+}
+
+test('My Circle asks before declining, leaves a cancelled invitation pending and sends one recipient action on confirm', async () => {
+  let finish;
+  const h = await pendingInvitationView({'invitation-decline':() => new Promise(resolve => {finish = resolve;})});
+  await h.open();
+  assert.equal(h.screens.at(-1).title, 'Decline invitation to Sunday ramen?');
+  assert.match(h.screens.at(-1).html, /The host will see you as declined\.[\s\S]*data-action="social-confirm-decline"[^>]*>Decline<[\s\S]*data-action="close">Cancel</);
+  assert(!h.calls.some(c=>c.action==='invitation-decline'));
+  h.panel.close();
+  await h.confirm();
+  assert.match(h.container.innerHTML, /Sunday ramen/);
+  assert(!h.calls.some(c=>c.action==='invitation-decline'));
+  await h.open();
+  const saving = h.confirm();
+  assert.equal(h.button.disabled, true);
+  await h.confirm();
+  await h.context.socialAction('social-confirm-decline', ramenInvitation.invite, {isConnected:true});
+  assert.deepEqual(h.calls.filter(c=>c.action==='invitation-decline'), [{action:'invitation-decline', payload:{invite:ramenInvitation.invite}}]);
+  finish({ok:true});
+  await saving;
+  assert.equal(h.panel.open, false);
+  assert.deepEqual(h.messages, ['Invitation declined.']);
+  assert.equal(h.calls.filter(c=>c.action==='invitations-list').length, 2);
+  assert.doesNotMatch(h.slot.innerHTML, /Sunday ramen/);
+  assert.match(h.slot.innerHTML, /Saturday brunch/);
+  assert.doesNotMatch(h.context.invitationsMarkup(), /Sunday ramen/);
+});
+
+test('a decline failure keeps the invitation, shows a neutral error and allows retry', async () => {
+  let missing = true, offline = false;
+  const h = await pendingInvitationView({
+    'invitations-list':() => {if (offline) throw Error('offline'); return [ramenInvitation, brunchInvitation];},
+    'invitation-decline':() => {if (missing) throw Error('function_missing'); return {ok:true};}
+  });
+  await h.open();
+  await h.confirm();
+  assert.equal(h.messages.at(-1), "Couldn't decline right now. Please try again.");
+  assert.equal(h.panel.open, true);
+  assert.equal(h.button.disabled, false);
+  assert.match(h.container.innerHTML, /Sunday ramen/);
+  assert.match(h.context.invitationsMarkup(), /Sunday ramen/);
+  assert.equal(h.calls.filter(c=>c.action==='invitations-list').length, 1);
+  missing = false;
+  offline = true;
+  await h.confirm();
+  assert.deepEqual(h.messages, ["Couldn't decline right now. Please try again.", 'Invitation declined.']);
+  assert.doesNotMatch(h.slot.innerHTML, /Sunday ramen/);
+  assert.match(h.slot.innerHTML, /Saturday brunch/);
+});
+
+test('a list read started before a decline cannot restore it; a changed session ignores a late decline', async () => {
+  let finishRead, count = 0;
+  const h = await pendingInvitationView({
+    'invitations-list':() => ++count === 2 ? new Promise(resolve => {finishRead = resolve;}) : [ramenInvitation]
+  });
+  const stale = h.context.loadSocialInvitations();
+  await h.open();
+  await h.confirm();
+  finishRead([ramenInvitation]);
+  await stale;
+  assert.equal(h.slot.innerHTML, '');
+  assert.equal(h.context.invitationsMarkup(), '');
+
+  let finishWrite;
+  const other = await pendingInvitationView({'invitation-decline':() => new Promise(resolve => {finishWrite = resolve;})});
+  await other.open();
+  const pending = other.confirm();
+  other.context.clearSocialData();
+  other.context.credential = 'session-B';
+  await other.context.loadSocialInvitations();
+  finishWrite({ok:true});
+  await pending;
+  assert.deepEqual(other.messages, []);
+  assert.match(other.context.invitationsMarkup(), /Sunday ramen/);
+});
+
+test('My Circle People connects or dismisses mutual suggestions in place using existing actions', async () => {
   for (const operation of ['suggestion-confirm','suggestion-dismiss']) {
     let suggested = [people[1]];
     const h = harness({'connections-list':[], 'suggestions-list':()=>suggested,
@@ -610,7 +705,7 @@ test('Saved People connects or dismisses mutual suggestions in place using exist
   }
 });
 
-test('Saved People preselects only the requested connection in the ordinary dinner picker', async () => {
+test('My Circle People preselects only the requested connection in the ordinary dinner picker', async () => {
   const h = harness();
   await h.context.loadSocialChoices();
   const form = {querySelectorAll:()=>[], querySelector:selector=>selector==='[data-social-picker]'?h.picker:null};
@@ -628,7 +723,7 @@ test('Saved People preselects only the requested connection in the ordinary dinn
   assert.equal(h.screens.length,1);
 });
 
-test('Saved People retains confirmation and refreshes after removing a connection', async () => {
+test('My Circle People retains confirmation and refreshes after removing a connection', async () => {
   let current = [people[0]];
   const h = harness({'connections-list':()=>current, 'groups-list':[], 'connection-remove':()=>{current=[]; return {ok:true};}});
   const container = savedPeopleContainer(h);
@@ -643,7 +738,7 @@ test('Saved People retains confirmation and refreshes after removing a connectio
   assert.match(container.innerHTML,/No dinner connections yet/);
 });
 
-test('Saved People links to eligible hosted dinners for sharing, or starts a new dinner', async () => {
+test('My Circle People links to eligible hosted dinners for sharing, or starts a new dinner', async () => {
   const h = harness();
   h.context.state.meals = [baseMeal({organizer:true, title:'My dinner'}),
     baseMeal({organizer:false,title:'Guest dinner'}),baseMeal({organizer:true,cancelled:true,title:'Cancelled dinner'})];
@@ -653,7 +748,7 @@ test('Saved People links to eligible hosted dinners for sharing, or starts a new
   assert.equal(h.calls.length, 0);
 });
 
-test('Saved People shows sign-in, empty and retry states, and ignores late account reads', async () => {
+test('My Circle People shows sign-in, empty and retry states, and ignores late account reads', async () => {
   let offline = true;
   const h = harness({'connections-list':()=>{if(offline)throw Error('offline');return [];},
     'groups-list':[], 'suggestions-status':{optedOut:true}, 'suggestions-list':[people[0]]});

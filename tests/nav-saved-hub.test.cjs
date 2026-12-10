@@ -15,12 +15,13 @@ function plannerPage(query, stored = {}, signedIn = true) {
   const context = vm.createContext({
     URL, URLSearchParams, location,
     history: {
-      replaceState(_, __, url) { entries[position] = location.href = url.href; },
-      pushState(_, __, url) { entries.splice(++position, Infinity, url.href); location.href = url.href; }
+      state: {returnTo: 'guide'},
+      replaceState(state, _, url) { this.state = state; entries[position] = location.href = url.href; },
+      pushState(state, _, url) { this.state = state; entries.splice(++position, Infinity, url.href); location.href = url.href; }
     },
     sessionStorage: {getItem: key => values.get(key), setItem: (key, value) => values.set(key, value)},
     window: {addEventListener(type, fn) { listeners[type] = fn; }, scrollTo: (...args) => scrolls.push(args)},
-    document: {querySelector: () => tabs[3], querySelectorAll: () => tabs},
+    document: {title: 'Enkai · Meal planner', querySelector: () => tabs[3], querySelectorAll: () => tabs},
     root: {innerHTML: '', querySelector: () => null}, panel: {open: false, close() { this.open = false; }},
     state: {meals: []}, credential: signedIn ? 'test-session' : '', restoringSignIn: false,
     invite: null, invitationPreview: null, inviteError: '', pendingMealId: null, activeMeal: null,
@@ -46,7 +47,9 @@ test('planner dock has a navigation landmark, labelled icon buttons, safe area a
   const html = fs.readFileSync('planner.html', 'utf8');
   const dock = html.match(/<nav class="dock" aria-label="Planner">([\s\S]+?)<\/nav>/)[1];
   const buttons = [...dock.matchAll(/data-view="([^"]+)"><svg[^>]*aria-hidden="true"[^>]*>[\s\S]+?<\/svg>([^<]+)<\/button>/g)];
-  assert.deepEqual(buttons.map(match => match.slice(1)), [['dashboard', 'Home'], ['discover', 'Discover'], ['wishlist', 'Saved']]);
+  assert.deepEqual(buttons.map(match => match.slice(1)), [['dashboard', 'Home'], ['discover', 'Discover'], ['wishlist', 'My Circle']]);
+  const guides = fs.readFileSync('guide-navigation.js', 'utf8');
+  assert.match(guides, /themedLink\('planner\.html\?tab=circle'\)\+'">My Circle<\/a>/);
   const css = fs.readFileSync('planner.css', 'utf8');
   assert.match(css, /:has\(dialog\[open\], \[data-invite-landing\]\) \.dock\s*\{\s*display: none/);
   assert.match(css, /\.dock button\s*\{[^}]*min-height: 52px/);
@@ -54,20 +57,28 @@ test('planner dock has a navigation landmark, labelled icon buttons, safe area a
   assert.match(css, /:focus-visible\s*\{outline:/);
 });
 
-test('Saved deep link wins over session preference and legacy view, while preserving callback query and hash', () => {
-  const h = plannerPage('?view=discover&tab=saved&seg=people&calendar=connected&code=keep#bookmark', {'enkai-saved-segment':'places'});
-  assert.equal(h.entries.length, 1);
-  assert.deepEqual(h.tabs.filter(tab => tab['aria-current']).map(tab => tab.dataset.view), ['wishlist']);
-  assert.equal(h.values.get('enkai-saved-segment'), 'people');
-  assert.match(h.context.root.innerHTML, /role="radiogroup" aria-label="Saved sections"/);
-  assert.match(h.context.root.innerHTML, /data-saved-segment="people" checked/);
-  assert.match(h.context.root.innerHTML, /People content/);
-  h.context.navigatePlanner('discover');
-  assert.equal(h.location.searchParams.get('tab'), 'discover');
-  assert.equal(h.location.searchParams.has('seg'), false);
-  assert.equal(h.location.searchParams.get('code'), 'keep');
-  assert.equal(h.location.searchParams.get('calendar'), 'connected');
-  assert.equal(h.location.hash, '#bookmark');
+test('current and legacy My Circle links open People without adding history or losing callback parameters', () => {
+  for (const tab of ['circle', 'saved']) {
+    const h = plannerPage('?view=discover&tab=' + tab + '&seg=people&calendar=connected&code=keep#bookmark', {'enkai-saved-segment':'places'});
+    assert.equal(h.entries.length, 1);
+    assert.equal(h.location.search, '?view=discover&tab=circle&seg=people&calendar=connected&code=keep');
+    assert.equal(h.location.hash, '#bookmark');
+    assert.equal(h.context.history.state.returnTo, 'guide');
+    assert.deepEqual(h.tabs.filter(tab => tab['aria-current']).map(tab => tab.dataset.view), ['wishlist']);
+    assert.equal(h.values.get('enkai-saved-segment'), 'people');
+    assert.match(h.context.root.innerHTML, /<h1>My Circle<\/h1>/);
+    assert.equal(h.context.document.title, 'My Circle · Enkai · Meal planner');
+    assert.match(h.context.root.innerHTML, /role="radiogroup" aria-label="My Circle sections"/);
+    assert.match(h.context.root.innerHTML, /data-saved-segment="people" checked/);
+    assert.match(h.context.root.innerHTML, /People content/);
+    h.context.navigatePlanner('discover');
+    assert.equal(h.context.document.title, 'Enkai · Meal planner');
+    assert.equal(h.location.searchParams.get('tab'), 'discover');
+    assert.equal(h.location.searchParams.has('seg'), false);
+    assert.equal(h.location.searchParams.get('code'), 'keep');
+    assert.equal(h.location.searchParams.get('calendar'), 'connected');
+    assert.equal(h.location.hash, '#bookmark');
+  }
 });
 
 test('tab and segment navigation restore through Back and Forward, active tab retap only scrolls', () => {
@@ -75,8 +86,10 @@ test('tab and segment navigation restore through Back and Forward, active tab re
   assert.equal(h.location.searchParams.get('tab'), 'home');
   h.context.navigatePlanner('discover');
   h.context.navigatePlanner('wishlist');
+  assert.equal(h.location.search, '?tab=circle&seg=places');
   assert.match(h.context.root.innerHTML, /Places content/);
   h.context.navigatePlanner('wishlist', 'people');
+  assert.equal(h.location.search, '?tab=circle&seg=people');
   const before = h.context.root.innerHTML;
   h.context.navigatePlanner('wishlist');
   assert.equal(h.entries.length, 4);
@@ -94,9 +107,12 @@ test('tab and segment navigation restore through Back and Forward, active tab re
   assert.equal(h.entries.length, 4);
 });
 
-test('legacy Saved links recall the last segment, invalid routes default safely, signed-out Settings opens Home', () => {
+test('legacy My Circle links recall the last segment, invalid routes default safely, signed-out Settings opens Home', () => {
   const legacy = plannerPage('?view=wishlist', {'enkai-saved-segment':'people'});
-  assert.equal(legacy.location.searchParams.get('seg'), 'people');
+  assert.equal(legacy.location.search, '?tab=circle&seg=people');
+  const signedOutCircle = plannerPage('?tab=saved&seg=places', {'enkai-saved-segment':'people'}, false);
+  assert.equal(signedOutCircle.location.search, '?tab=circle&seg=places');
+  assert.match(signedOutCircle.context.root.innerHTML, /<h1>My Circle<\/h1>[\s\S]*Places content/);
   const invalid = plannerPage('?tab=unknown&seg=unknown', {'enkai-saved-segment':'invalid'});
   invalid.context.navigatePlanner('wishlist');
   assert.match(invalid.context.root.innerHTML, /Places content/);

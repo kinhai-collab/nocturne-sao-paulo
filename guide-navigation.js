@@ -35,7 +35,7 @@
       if(nav) nav.innerHTML='<button data-guide="michelin" aria-haspopup="dialog">Michelin</button><button data-guide="good" aria-haspopup="dialog">Good Eats</button>';
       const dock=document.createElement('nav');
       dock.className='app-dock';dock.setAttribute('aria-label','Enkai');
-      dock.innerHTML='<a href="'+themedLink('planner.html')+'">Home</a><a aria-current="page" href="'+themedLink('planner.html?view=discover')+'">Discover</a><a href="'+themedLink('planner.html?view=wishlist')+'">Saved</a>';
+      dock.innerHTML='<a href="'+themedLink('planner.html')+'">Home</a><a aria-current="page" href="'+themedLink('planner.html?view=discover')+'">Discover</a><a href="'+themedLink('planner.html?tab=circle')+'">My Circle</a>';
       document.body.append(dock);
       const clarifyLinks=()=>{
         for(const a of document.querySelectorAll('#app a[href]')) {

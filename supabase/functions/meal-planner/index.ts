@@ -373,7 +373,7 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     const socialActions = ['connections-list','connection-remove','block','unblock','blocks-list','stop-inclusion',
       'allow-inclusion','report','groups-list','group-create','group-rename','group-delete','group-set-members',
-      'invitations-list','targets-list','targets-set','suggestions-list','suggestion-confirm','suggestion-dismiss',
+      'invitations-list','invitation-decline','targets-list','targets-set','suggestions-list','suggestion-confirm','suggestion-dismiss',
       'suggestions-status','suggestions-opt-out','suggestions-opt-in'];
     if (socialActions.includes(input.action)) {
       const validId = (v: unknown) => typeof v === 'string' && uuid.test(v);
@@ -382,6 +382,8 @@ async function handleRequest(req: Request): Promise<Response> {
       let socialPayload: Record<string,unknown> = {};
       let valid = true;
       switch (input.action) {
+        case 'invitation-decline':
+          valid=validId(input.invite); socialPayload={invite:input.invite}; break;
         case 'suggestion-confirm': case 'suggestion-dismiss':
         case 'connection-remove': case 'block': case 'unblock': case 'stop-inclusion': case 'allow-inclusion': case 'group-delete':
           valid=validId(input.id); socialPayload={id:input.id}; break;
@@ -408,6 +410,9 @@ async function handleRequest(req: Request): Promise<Response> {
       if (!valid) return reply({error:'invalid_request'},400);
       const {data,error}=await db.rpc('meal_social_action',{actor:canonical,actor_name:name,operation:input.action,payload:socialPayload});
       if (error) return reply({error:'The request is unavailable. Please retry.'},503);
+      if (input.action==='invitation-decline') {
+        return data?.ok===true && !data.error ? reply({ok:true}) : reply({error:'unavailable'},409);
+      }
       return reply(data,data?.error?409:200);
     }
     if (input.action === 'agent-check') {
