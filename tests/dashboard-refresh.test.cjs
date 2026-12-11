@@ -103,7 +103,6 @@ test('late saved lists update places and the import offer without rebuilding the
 function harness(native = false) {
   const requests = [], notices = [], events = {}, nativeEvents = {};
   const listen = (name, handler) => {events[name] = handler;};
-  const button = {dataset: {action: 'refresh-dinners'}, setAttribute(name, value) {this[name] = value;}};
   let now = 60_000, editing = false, renders = 0;
   const h = vm.createContext({
     Date: {now: () => now}, credential: 'account-A', provider: 'google', view: 'dashboard',
@@ -114,23 +113,21 @@ function harness(native = false) {
     window: {addEventListener: listen, ...(native && {Capacitor: {Plugins: {App: {
       addListener(name, handler) {nativeEvents[name] = handler; return Promise.resolve();}
     }}}})},
-    root: {querySelector: () => button}, render() {renders++;}, message: text => notices.push(text),
+    root: {querySelector: () => null}, render() {renders++;}, message: text => notices.push(text),
     loadSocialInvitations() {},
     fetch: (_url, options) => new Promise((resolve, reject) => {
       requests.push({action: JSON.parse(options.body).action, resolve, reject});
     }),
   });
   vm.runInContext(section(planner, 'async function api(', '\nasync function finishSignIn('), h);
-  vm.runInContext(section(planner, 'function paintDashboardRefresh(', '\nfunction timeZoneSelector('), h);
   vm.runInContext(section(planner, "document.addEventListener('click', event=>{", "\npanel.addEventListener('submit'"), h);
   return {
-    h, requests, notices, events, nativeEvents, button, get renders() {return renders;},
+    h, requests, notices, events, nativeEvents, get renders() {return renders;},
     tick(amount) {now += amount;}, setEditing(value) {editing = value;},
-    click() {events.click({target: {closest: selector => selector === 'button' ? button : null}});},
   };
 }
 
-test('visible web tabs and native resume share one 30-second throttle, including failed attempts', async () => {
+test('visible web tabs and native resume share one 60-second throttle, including failed attempts', async () => {
   for (const native of [false, true]) {
     const d = harness(native);
     const resume = native ? d.nativeEvents.resume : d.events.visibilitychange;
@@ -146,8 +143,9 @@ test('visible web tabs and native resume share one 30-second throttle, including
     assert.equal(d.renders, 0);
     assert.deepEqual(d.h.state.meals, ['original']);
     assert.deepEqual(d.notices, []);
-    d.tick(29_999);
+    d.tick(59_999);
     d.events.visibilitychange();
+    resume();
     assert.equal(d.requests.length, 1);
     d.tick(1);
     resume();
@@ -213,34 +211,17 @@ test('a foreground response cannot replace the meals fetched by a later user act
   assert.deepEqual(d.h.state.meals, ['just saved']);
 });
 
-test('the signed-in dashboard Refresh control bypasses the throttle, stays busy and reports success or failure', async () => {
-  for (const [credential, visible] of [['session', true], ['', false]]) {
+test('the dashboard header has no Refresh control; refreshing stays automatic', () => {
+  for (const credential of ['session', '']) {
     const home = dashboardHarness([], {credential});
     home.render();
-    assert.equal(home.root.innerHTML.includes('data-action="refresh-dinners">Refresh'), visible);
+    assert.doesNotMatch(home.root.innerHTML, /refresh-dinners|>Refresh</);
   }
-  const d = harness();
-  d.h.lastMealRefresh = 60_000;
-  d.click();
-  assert.equal(d.button.disabled, true);
-  assert.equal(d.button['aria-busy'], 'true');
-  assert.equal(d.button.textContent, 'Refreshing…');
-  assert.equal(d.renders, 0);
-  d.click();
-  d.events.visibilitychange();
-  assert.equal(d.requests.length, 1);
-  d.requests[0].resolve(response(['new dinners']));
-  await settle();
-  assert.equal(d.button.disabled, false);
-  assert.equal(d.button['aria-busy'], 'false');
-  assert.equal(d.button.textContent, 'Refresh');
-  assert.deepEqual(d.notices, ['Dinners refreshed.']);
-  d.click();
-  d.requests[1].resolve(response({error: 'Unavailable'}, 503));
-  await settle();
-  assert.deepEqual(d.h.state.meals, ['new dinners']);
-  assert.match(d.notices.at(-1), /Couldn’t refresh dinners/);
-  assert.equal(d.button.disabled, false);
+  const home = dashboardHarness([baseMeal()], {credential: 'session'});
+  home.render();
+  assert.doesNotMatch(home.root.innerHTML, /refresh-dinners|>Refresh</);
+  assert.match(home.root.innerHTML, /Plan an evening/);
+  assert.doesNotMatch(planner, /refresh-dinners|paintDashboardRefresh/);
 });
 
 test('calendar visibility and page restoration update calendar data without a second dinner reload', async () => {

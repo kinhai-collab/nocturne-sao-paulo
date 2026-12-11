@@ -267,7 +267,7 @@ async function refresh(inBackground = false, canApply, paint) {
       state.dashboardCacheFailed = true;
       if (pendingMealId) {
         pendingMealId = null;
-        message('Couldn’t load this dinner. Try Refresh again.');
+        message('Couldn’t load this dinner right now.');
       }
       paintDashboardCacheStatus();
     }
@@ -311,28 +311,21 @@ function dashboardCanRefresh() {
   return credential && !restoringSignIn && !signingIn && !invite && !document.hidden &&
     !panel.open && view === 'dashboard' && !document.querySelector('dialog[open], #planner form');
 }
-async function refreshOnReturn(manual = false) {
+async function refreshOnReturn() {
   if (!dashboardCanRefresh() || dashboardRefreshing) return;
-  if (requestInFlight || pendingPlannerRequests) {
-    if (manual) message('Finishing another request. Try Refresh again in a moment.');
-    return;
-  }
-  if (!manual && Date.now() - Math.max(lastMealRefresh, lastDashboardRefreshAttempt) < 30_000) return;
+  if (requestInFlight || pendingPlannerRequests) return;
+  if (Date.now() - Math.max(lastMealRefresh, lastDashboardRefreshAttempt) < 60_000) return;
   const session = credential;
   lastDashboardRefreshAttempt = Date.now();
   dashboardRefreshing = true;
-  paintDashboardRefresh();
   try {
     const canApply = () => session === credential && !requestInFlight && dashboardCanRefresh();
     if (await refresh(true, canApply) && canApply()) {
-      if (manual) message('Dinners refreshed.');
-      else loadSocialInvitations(canApply);
+      loadSocialInvitations(canApply);
     }
   } catch {
-    if (manual && session === credential && dashboardCanRefresh()) message('Couldn’t refresh dinners. Try again.');
   } finally {
     dashboardRefreshing = false;
-    paintDashboardRefresh();
   }
 }
 // Check for existing requests before the calendar and notification visibility handlers start theirs.
@@ -883,7 +876,7 @@ function render() {
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
-    ${credential && view==='dashboard' && !invite ? '<button type="button" data-action="refresh-dinners">Refresh</button>' : ''}</section>
+  </section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
       '<div class="dash-list">'+(state.meals.filter(isPolling).map(meal=>card(meal,'poll')).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
@@ -893,7 +886,6 @@ function render() {
     else button.removeAttribute('aria-current');
   });
   syncPinnedActionLayout();
-  paintDashboardRefresh();
   hydrateDashboardMedia(false);
   if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
   if (view === 'settings' && !invite) {
@@ -966,21 +958,13 @@ function renderFreshDashboard() {
       (el.tagName !== 'SUMMARY' || el.textContent === focused.textContent));
     const group = replacement?.closest('details.meal-group');
     if (group && replacement.tagName !== 'SUMMARY') group.open = true;
-    (replacement || root.querySelector('[data-action="refresh-dinners"]'))?.focus({preventScroll: true});
+    (replacement || root.querySelector('.compact-hero .primary, .hero .primary'))?.focus({preventScroll: true});
   }
   if (scroller) {
     scroller.scrollLeft = scrollLeft;
     scroller.scrollTop = scrollTop;
   }
 }
-function paintDashboardRefresh() {
-  const button = root.querySelector('[data-action=refresh-dinners]');
-  if (!button) return;
-  button.disabled = dashboardRefreshing;
-  button.setAttribute('aria-busy', String(dashboardRefreshing));
-  button.textContent = dashboardRefreshing ? 'Refreshing…' : 'Refresh';
-}
-
 function timeZoneSelector(selected = '') {
   const zones = [...new Set([...(selected ? [selected] : []), ...EnkaiTime.zones])];
   return `<details class="zone-setting" ${selected?'':'open'}><summary data-zone-summary>${selected?escape(zoneName(selected))+' time · Change':'Choose the destination time zone'}</summary><label>Destination time zone <select name="timeZone" required>
@@ -1552,7 +1536,7 @@ function dinnerManageForm(meal,dinner) {
 }
 function mealDetails(meal) {
   if (meal && state.dashboardStale) {
-    if (state.dashboardCacheFailed) message('Couldn’t load this dinner. Try Refresh again.');
+    if (state.dashboardCacheFailed) message('Couldn’t load this dinner right now.');
     else {
       pendingMealId = meal.id;
       paintDashboardCacheStatus();
@@ -1715,7 +1699,6 @@ document.addEventListener('click', event=>{
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   if(action?.startsWith('private-')) {try {Promise.resolve(privateAction(action,id,button)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   switch(action) {
-    case 'refresh-dinners': refreshOnReturn(true); break;
     case 'open-invite': openInviteForm(); break;
     case 'close': if (deviceSheet) closeDeviceSheet(); else if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
     case 'retry-invite': loadInvitation(); break;

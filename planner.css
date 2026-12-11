@@ -508,7 +508,6 @@ body[data-planner-theme] .saved-place-pick[aria-pressed]{color:var(--ink);backgr
 .compact-hero h1{font-size:1.6rem;margin:0}
 .compact-hero:has([data-dashboard-cache-status]){justify-content:flex-start}
 .compact-hero:has([data-dashboard-cache-status]) .primary{margin-inline-start:auto}
-.compact-hero:has([data-dashboard-cache-status][data-updating]) [data-action=refresh-dinners]{display:none}
 [data-dashboard-cache-status]{display:inline-flex;align-items:center;gap:.35rem;color:var(--muted);font-size:.85rem}
 [data-dashboard-cache-status][data-updating]::before{content:"";width:.7em;height:.7em;border:1.5px solid currentColor;border-inline-end-color:transparent;border-radius:50%}
 @media(prefers-reduced-motion:no-preference){[data-dashboard-cache-status][data-updating]::before{animation:dashboard-updating-spin .85s linear infinite}}
