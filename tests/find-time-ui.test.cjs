@@ -96,7 +96,7 @@ test('FT2/FT4: typing then checking saves the previewed text before running; bro
   await h.ctx.checkAgentTime();
   assert.deepEqual(h.calls.slice(0,2).map(c=>c.action),['agent-preferences-set','agent-check']);
   assert.equal(h.calls[0].payload.text,'weeknights after 7');
-  assert.match(fs.readFileSync('planner.html','utf8'),/src="supabase\/functions\/_shared\/time-preferences\.js\?v=20261210"/);
+  assert.match(fs.readFileSync('planner.html','utf8'),/src="supabase\/functions\/_shared\/time-preferences\.js\?v=20261211"/);
   assert.match(fs.readFileSync('supabase/functions/_shared/time-preferences.ts','utf8'),/import '.\/time-preferences.js'/);
 });
 

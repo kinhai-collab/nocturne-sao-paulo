@@ -24,7 +24,7 @@ function harness(responses = {}) {
     querySelectorAll:()=>[],addEventListener:(name,fn)=>{handlers[name]=fn;},close(){this.open=false;}};
   const context=vm.createContext({ escape, URL, URLSearchParams, Date, Intl, FormData:FormValues,
     credential:'session-A',provider:'google',state:{meals:[],people:['Local only'],wishes:[],busy:[]},
-    panel,root:{innerHTML:'',querySelectorAll:()=>[]},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
+    panel,root:{innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
     pendingMealId:null,activeMeal:null,guideBooking:null,view:'dashboard',lastMealRefresh:0,
     location:{href:'https://synthetic.invalid/planner.html',hash:''},history:{pushState(){},replaceState(){}},
     show(title,html){screens.push({title,html});panel.innerHTML=html;panel.open=true;},
@@ -93,12 +93,80 @@ test('profile badges resolve invite and connection handles, never typed names, a
   assert.match(slots[0].innerHTML,/I like ramen/);
   assert.match(slots[1].innerHTML,/images\.invalid/);
   assert.doesNotMatch(slots[1].innerHTML,/I like ramen/);
+  h.context.clearSocialData();
   const stale = h.context.loadSocialProfiles(container);
   await new Promise(setImmediate);
   slots[0].innerHTML = 'Signed out';
   h.context.credential='session-B';
   finish(); await stale;
   assert.equal(slots[0].innerHTML,'Signed out');
+});
+
+test('overlapping profile renders share requests and read self alongside the invite-to-profile lookup', async () => {
+  const invite = id(21), connection = id(22), additional = id(23);
+  let sendSelf, sendHandles;
+  const h = harness({
+    'profile-get': () => new Promise(resolve => { sendSelf = resolve; }),
+    'profile-invite-handles': () => new Promise(resolve => { sendHandles = resolve; }),
+    'profile-list': ({connectionIds}) => ({profiles: Object.fromEntries(connectionIds.map(key => [key, {name:key}]))}),
+  });
+  h.context.plannerProfile = {person: (label, profile) => profile?.name || label};
+  const slot = dataset => ({dataset, isConnected:true, hasAttribute:() => false});
+  const containers = Array.from({length:2}, () => {
+    const slots = [slot({profileHandle:'self'}), slot({profileInvite:invite})];
+    return {slots, querySelectorAll:() => slots};
+  });
+  const renders = containers.map(container => h.context.loadSocialProfiles(container));
+  assert.deepEqual(h.calls.map(call => call.action).sort(), ['profile-get','profile-invite-handles']);
+  sendHandles({handles:{[invite]:connection}});
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls.slice(2), [{action:'profile-list',payload:{connectionIds:[connection]}}]);
+  sendSelf({profile:{name:'My profile'}});
+  await Promise.all(renders);
+  for (const {slots} of containers) assert.deepEqual(slots.map(slot => slot.innerHTML), ['My profile',connection]);
+
+  const more = [slot({profileInvite:invite}), slot({profileHandle:connection}), slot({profileHandle:additional})];
+  await h.context.loadSocialProfiles({querySelectorAll:() => more});
+  assert.deepEqual(h.calls.slice(3), [{action:'profile-list',payload:{connectionIds:[additional]}}]);
+  assert.deepEqual(more.map(slot => slot.innerHTML), [connection,connection,additional]);
+});
+
+test('profile handles and signed photos expire at 120 seconds and are discarded on sign-out and account switch', async () => {
+  const invite = id(31), connection = id(32);
+  let now = 0, revision = 0;
+  const h = harness({
+    'profile-invite-handles': {handles:{[invite]:connection}},
+    'profile-list': () => ({profiles:{[connection]:{url:'photo-'+revision}}}),
+    'profile-get': () => ({profile:{url:'self-'+revision}}),
+  });
+  h.context.Date = class extends Date { static now() { return now; } };
+  h.context.plannerProfile = {person: (_, profile) => profile?.url, clear() {}};
+  async function renderProfiles() {
+    const slots = [{profileHandle:'self'}, {profileInvite:invite}].map(dataset =>
+      ({dataset, isConnected:true, hasAttribute:() => false}));
+    await h.context.loadSocialProfiles({querySelectorAll:() => slots});
+    return slots.map(slot => slot.innerHTML);
+  }
+  assert.deepEqual(await renderProfiles(), ['self-0','photo-0']);
+  revision++;
+  now = 119_999;
+  assert.deepEqual(await renderProfiles(), ['self-0','photo-0']);
+  assert.equal(h.calls.length, 3);
+  now++;
+  assert.deepEqual(await renderProfiles(), ['self-1','photo-1']);
+  assert.equal(h.calls.length, 6);
+
+  Object.assign(h.context, {savedSession:() => null, forgetSession(){}, window:{}, microsoftClient:null});
+  vm.runInContext(section(planner, 'async function signOut(', '\nconst rememberSelected'), h.context);
+  await h.context.signOut();
+  revision++;
+  h.context.credential = 'session-A';
+  assert.deepEqual(await renderProfiles(), ['self-2','photo-2']);
+  assert.equal(h.calls.length, 9);
+  revision++;
+  h.context.credential = 'session-B';
+  assert.deepEqual(await renderProfiles(), ['self-3','photo-3']);
+  assert.equal(h.calls.length, 12);
 });
 
 test('Settings offers Friends & groups, with accurate separate device names', () => {
@@ -501,9 +569,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261210/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261210/);
-  assert.match(html,/planner-notifications\.js\?v=20261210/);
+  assert.match(html,/planner-social\.js\?v=20261211/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261211/);
+  assert.match(html,/planner-notifications\.js\?v=20261211/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

@@ -174,7 +174,7 @@ test('ES3/ES4: saved places have an add action and shortlist guidance, with no i
 
 function calendarHarness(storage = new Map(), meals = [], connected = false) {
   let renders = 0, removed = 0;
-  const context = vm.createContext({ credential: 'session', state: { meals }, connectedCalendars: () => connected ? [{}] : [],
+  const context = vm.createContext({ credential: 'session', calendarAccount: {}, state: { meals }, connectedCalendars: () => connected ? [{}] : [],
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     document: { querySelectorAll: () => [{ remove() { removed++; } }] }, render() { renders++; } });
   vm.runInContext(section(calendar, 'const calendarOnboardingKey', '\nfunction calendarSettingsMarkup('), context);

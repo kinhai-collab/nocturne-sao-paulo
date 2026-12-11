@@ -84,7 +84,10 @@ async function restoreSession() {
   credential = saved.token;
   provider = saved.provider === 'microsoft' ? 'microsoft' : 'google';
   try { await finishSignIn(); }
-  catch (error) { credential = ''; clearAccountPlaceLists(); render(); message(error.message); }
+  catch (error) {
+    if (credential !== saved.token) return;
+    credential = ''; clearAccountPlaceLists(); render(); message(error.message);
+  }
 }
 async function signOut() {
   clearSignedInView();
@@ -110,6 +113,7 @@ function clearSignedInView() {
 function finishSignOut() {
   forgetSession();
   credential = '';
+  restoringSignIn = false;
   // Discard account reads started while the saved session was being revoked.
   clearSocialData();
   try { sessionStorage.removeItem(planDraftKey); sessionStorage.removeItem(responseDraftKey); } catch {}
@@ -178,6 +182,7 @@ async function plannerRequest(action, payload) {
   if (response.status === 401 && !action.startsWith('profile-') && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
+    restoringSignIn = false;
     state.meals = [];
     agentChecks.clear();if(typeof agentConversations!=='undefined')agentConversations.clear();hostChoices.clear();
     clearSocialData();
@@ -205,6 +210,7 @@ async function refresh(inBackground = false, canApply) {
   state.meals = meals;
   if (typeof plannerAi !== 'undefined') plannerAi.refreshDinner();
   lastMealRefresh = Date.now();
+  restoringSignIn = false;
   render();
   return true;
 }
@@ -248,16 +254,23 @@ async function finishSignIn() {
   clearAccountPlaceLists();
   if(panel.open)panel.close();
   panel.innerHTML='';
+  restoringSignIn = true;
+  calendarAccount = null;
+  calendarStatusAt = 0;
   render();
   startNotifications();
+  void loadCalendarStatus(true, () => {
+    if (restoringSignIn) return;
+    if (!invite && view === 'dashboard' && !panel.open && !document.querySelector('dialog[open], #planner form')) render();
+    else paintLoadedCalendarStatus();
+  });
+  void loadAccountPlaceLists({background: true});
   try {
-    await loadCalendarStatus(true);
-    if (credential !== session) return;
     await refresh();
-    if (credential !== session) return;
-    await loadAccountPlaceLists();
   } catch (error) {
     if (credential !== session) return;
+    restoringSignIn = false;
+    render();
     throw error;
   }
   if (credential !== session) return;
@@ -620,7 +633,8 @@ async function deleteAccount(form) {
 function render() {
   if(typeof paintNotificationBell==='function')paintNotificationBell();
   if(restoringSignIn) {
-    root.innerHTML=`<section class="hero"${invite ? ' data-invite-landing' : ''}><h1>Enkai</h1><p role="status">Opening your planner…</p></section>`;
+    root.innerHTML=`<section class="hero"${invite ? ' data-invite-landing' : ''}><h1>Enkai</h1><p role="status">Opening your planner…</p></section>
+      <div class="planner-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>`;
     return;
   }
   if (!credential && view==='settings') view='dashboard';
@@ -643,6 +657,8 @@ function render() {
   });
   syncPinnedActionLayout();
   paintDashboardRefresh();
+  const nextLive = compact && root.querySelector('.next-up.no-photo');
+  if (nextLive) prefetchDinnerPhoto(nextLive.dataset.id);
   if (typeof loadSocialProfiles === 'function') loadSocialProfiles(root);
   if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
   if (view === 'settings' && !invite) {
@@ -952,12 +968,14 @@ async function loadAgentConversation(meal, force=false) {
     const data=await api('agent-tries',{id:meal.id});
     if(session!==credential)return;
     agentConversations.set(meal.id,{...previous,...data,loading:false,error:false,version:meal.version,loaded:true});
-    if(panel.open&&activeMeal?.id===meal.id)mealDetails(activeMeal);
   } catch {
-    if(session===credential) {
-      agentConversations.set(meal.id,{...previous,loading:false,error:true,loaded:true,version:meal.version});
-      if(panel.open&&activeMeal?.id===meal.id)mealDetails(activeMeal);
-    }
+    if(session!==credential)return;
+    agentConversations.set(meal.id,{...previous,loading:false,error:true,loaded:true,version:meal.version});
+  }
+  const card = panel.open && activeMeal?.id === meal.id && panel.querySelector('[data-agent-card]');
+  if (card) {
+    card.outerHTML = agentCard(activeMeal, dinnerState(activeMeal));
+    if (activeMeal.version !== meal.version) loadAgentConversation(activeMeal);
   }
 }
 async function saveAgentPreferences(text, clear=false) {
@@ -1577,8 +1595,7 @@ const initialSignIn=!window.EnkaiNativeApp?.native && sessionStorage.getItem(mic
   else if(openSignIn && !credential) chooseSignIn();
 });
 initialSignIn.finally(()=>{
-  restoringSignIn=false;
-  render();
+  if (restoringSignIn && !credential) {restoringSignIn=false;render();}
   if (window.EnkaiNativeApp?.native) window.EnkaiNativeInvites?.onOpen(openInvitation);
 });
 

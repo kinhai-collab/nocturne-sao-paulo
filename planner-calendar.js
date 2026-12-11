@@ -18,21 +18,36 @@ function calendarNoticeMessage(status) {
   }
 }
 function connectedCalendars() { return calendarAccount?.connections?.filter(c=>c.status==='connected') || []; }
-async function loadCalendarStatus(force=false) {
+async function loadCalendarStatus(force=false, onLoaded) {
   if(!credential)return;
   if(!force&&Date.now()-calendarStatusAt<60000)return;
   const session = credential;
   const request = ++calendarStatusRequest;
   try {
     const account = await api('calendar-status');
-    if (session === credential && request === calendarStatusRequest) {calendarAccount = account; calendarStatusAt = Date.now();}
-  } catch {if (session === credential && request === calendarStatusRequest) calendarAccount = null;}
+    if (session !== credential || request !== calendarStatusRequest) return;
+    calendarAccount = account;
+    calendarStatusAt = Date.now();
+  } catch {
+    if (session === credential && request === calendarStatusRequest) calendarAccount = null;
+    return;
+  }
+  onLoaded?.();
+}
+function paintLoadedCalendarStatus() {
+  for (const section of document.querySelectorAll('.calendar-settings')) section.outerHTML = calendarSettingsMarkup();
+  const dinner = panel.open && panel.querySelector('[data-calendar-dinner]');
+  if (dinner && activeMeal) {
+    dinner.outerHTML = calendarDinnerMarkup(activeMeal);
+    const checks = calendarChecks.get(activeMeal.id + ':' + activeMeal.version);
+    if (checks) paintCalendarChecks(activeMeal, checks.data);
+  }
 }
 const calendarOnboardingKey = 'enkai-calendar-offer-seen';
 let calendarOnboardingActive = false;
 let calendarOnboardingSeen = false;
 function calendarOnboardingMarkup() {
-  if (!credential || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
+  if (!credential || !calendarAccount || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
   if (!calendarOnboardingActive) {
     if (calendarOnboardingSeen) return '';
     try { if (localStorage.getItem(calendarOnboardingKey)) return ''; } catch {}

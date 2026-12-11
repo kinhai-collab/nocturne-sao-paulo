@@ -2,11 +2,103 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const vm = require('node:vm');
-const { planner, calendar, section, dashboardHarness } = require('./helpers/dinner-render.cjs');
+const { planner, calendar, section, dashboardHarness, baseMeal } = require('./helpers/dinner-render.cjs');
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const response = (data, status = 200) => ({status, ok: status === 200, json: async () => data});
+
+function signInHarness() {
+  const h = dashboardHarness(), requests = new Map(), storage = new Map(), messages = [];
+  Object.assign(h, {
+    panel: {open: false, querySelector: () => null}, pendingMealId: null, guideBooking: null,
+    location: {search: ''}, URLSearchParams, savedSession: () => ({token: 'session'}),
+    localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
+    clearSocialData() {}, startNotifications() {}, syncGuideSaves() {}, refreshPrivateSaveControls() {},
+    message: value => messages.push(value), loadSocialInvitations() { h.api('invitations-list'); },
+    api(action) { return new Promise((resolve, reject) => requests.set(action, {resolve, reject})); },
+  });
+  h.document.querySelector = selector => selector === '[data-view=settings]' ? {} : null;
+  vm.runInContext(section(planner, 'async function restoreSession(', '\nasync function signOut('), h);
+  vm.runInContext(section(planner, 'async function refresh(', '\nasync function refreshOnReturn('), h);
+  vm.runInContext(section(planner, 'async function finishSignIn(', '\nasync function getMicrosoftClient('), h);
+  vm.runInContext(section(calendar, 'let calendarAccount', '\nfunction calendarSettingsMarkup('), h);
+  const places = fs.readFileSync('planner-private.js', 'utf8');
+  vm.runInContext(section(places, 'const privatePlacesKey', '\nasync function accountListWrite('), h);
+  return {h, requests, storage, messages};
+}
+
+test('first sign-in and restore show dinners after list while optional boot requests are pending', async () => {
+  for (const start of ['finishSignIn', 'restoreSession']) {
+    const {h, requests, storage} = signInHarness();
+    const loading = h[start]();
+    assert.deepEqual([...requests.keys()].sort(), ['calendar-status', 'list', 'lists-get']);
+    assert.match(h.root.innerHTML, /role="status">Opening your planner…/);
+    assert.match(h.root.innerHTML, /class="planner-skeleton" aria-hidden="true">(?:<span><\/span>){3}</);
+    requests.get('list').resolve([baseMeal()]);
+    await loading;
+    assert.equal(h.restoringSignIn, false);
+    assert.match(h.root.innerHTML, /class="compact-dashboard"/);
+    assert.doesNotMatch(h.root.innerHTML, /Want to connect your calendar|planner-skeleton/);
+    assert.equal(storage.size, 0);
+    assert.ok(requests.has('calendar-refresh'));
+    assert.ok(requests.has('invitations-list'));
+    requests.get('calendar-status').resolve({connections: [{status: 'connected'}]});
+    requests.get('lists-get').resolve({account: 'self', lists: []});
+    await settle();
+    assert.doesNotMatch(h.root.innerHTML, /Want to connect your calendar/);
+    assert.equal(storage.size, 0);
+  }
+});
+
+test('late calendar onboarding only renders on an unobstructed dashboard for the same account', async () => {
+  for (const change of ['none', 'panel', 'form', 'view', 'account', 'offline']) {
+    const {h, requests, storage} = signInHarness();
+    const loading = h.finishSignIn();
+    requests.get('lists-get').reject(Error('lists offline'));
+    requests.get('list').resolve([baseMeal()]);
+    await loading;
+    if (change === 'panel') h.panel.open = true;
+    if (change === 'form') h.document.querySelector = () => ({});
+    if (change === 'view') h.view = 'polls';
+    if (change === 'account') h.credential = 'other';
+    if (change === 'offline') requests.get('calendar-status').reject(Error('calendar offline'));
+    else requests.get('calendar-status').resolve({connections: []});
+    await settle();
+    assert.equal(h.root.innerHTML.includes('Want to connect your calendar?'), change === 'none', change);
+    assert.equal(storage.has('enkai-calendar-offer-seen'), change === 'none', change);
+  }
+});
+
+test('a failed dinner list still surfaces its error while the optional requests are pending', async () => {
+  const {h, requests, messages} = signInHarness();
+  const loading = h.restoreSession();
+  requests.get('list').reject(Error('Could not load your meals.'));
+  await loading;
+  assert.equal(h.credential, '');
+  assert.deepEqual(messages, ['Could not load your meals.']);
+  assert.doesNotMatch(h.root.innerHTML, /planner-skeleton/);
+  assert.ok(!requests.has('invitations-list'));
+});
+
+test('late saved lists update places and the import offer without rebuilding the active screen', async () => {
+  const {h, requests} = signInHarness();
+  const loading = h.finishSignIn();
+  requests.get('list').resolve([baseMeal()]);
+  await loading;
+  const places = {outerHTML: ''}, appended = [];
+  h.root.innerHTML = 'active form';
+  h.root.querySelector = selector => selector === '.saved-places' ? places : null;
+  h.root.insertAdjacentHTML = (position, markup) => appended.push([position, markup]);
+  h.privateListsMarkup = () => vm.runInContext('accountPlaces.data.lists[0].name', h);
+  h.privateImportMarkup = () => '<section>Move device places?</section>';
+  requests.get('lists-get').resolve({account: 'self', lists: [{id: 'one', name: 'Restaurants'}]});
+  await settle();
+  assert.equal(places.outerHTML, 'Restaurants');
+  assert.deepEqual(appended, [['beforeend', '<section>Move device places?</section>']]);
+  assert.equal(h.root.innerHTML, 'active form');
+});
 
 function harness(native = false) {
   const requests = [], notices = [], events = {}, nativeEvents = {};

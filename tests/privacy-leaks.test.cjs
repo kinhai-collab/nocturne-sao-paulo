@@ -176,7 +176,7 @@ function agentHarness(overrides = {}) {
   const calls = [], screens = [], messages = [];
   const context = vm.createContext({ activeMeal: meal, state: { meals: [meal] }, credential: 'session',
     requestInFlight: false, agentChecks: new Map(), hostChoices: new Map(), escape, mealDateTime, finalPlan,
-    panel: { open: true, querySelectorAll: () => [] }, persistOpenDraft() {}, render() {},
+    panel: { open: true, querySelector: () => null, querySelectorAll: () => [] }, persistOpenDraft() {}, render() {},
     setMealAddress() {}, sessionStorage: { removeItem() {} }, message: text => messages.push(text),
     mealDetails(current) { context.activeMeal = current; screens.push(current); },
     api: async (action, payload) => {

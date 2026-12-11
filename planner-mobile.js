@@ -76,32 +76,127 @@ function guideVenue(name, city) {
 }
 function venueImage(name,city) {
   const v=guideVenue(name,city);
-  return v?.image?'<figure class="dinner-photo"><img src="'+escape(v.image)+'" alt="'+escape(name)+'" loading="lazy"><figcaption><a href="'+escape(v.source)+'" target="_blank" rel="noopener">Photo source ↗</a></figcaption></figure>':'';
+  return v?.image?'<figure class="dinner-photo"><img src="'+escape(v.image)+'" alt="'+escape(name)+'" loading="eager" fetchpriority="high"><figcaption><a href="'+escape(v.source)+'" target="_blank" rel="noopener">Photo source ↗</a></figcaption></figure>':'';
+}
+let dinnerPhotoSession;
+function clearDinnerPhotos() { dinnerPhotoSession = null; }
+function currentDinnerPhotos() {
+  if (dinnerPhotoSession?.token !== credential) {
+    dinnerPhotoSession = {token: credential, entries: new Map(), prefetched: new Set()};
+  }
+  return dinnerPhotoSession;
+}
+function dinnerPhotoFresh(entry) {
+  return entry.request || Date.now() - entry.at < (entry.photo ? 15 * 60_000 : 60_000);
+}
+function cachedDinnerPhoto(id, mapsUrl) {
+  const entry = currentDinnerPhotos().entries.get(id);
+  if (entry && entry.mapsUrl === mapsUrl && dinnerPhotoFresh(entry)) return entry;
+}
+function validDinnerPhoto(photo) {
+  return photo && /^https:\/\//.test(photo.url) &&
+    (photo.kind === 'website' || /^https:\/\/([\w-]+\.)*googleusercontent\.com\//.test(photo.url));
+}
+function requestDinnerPhoto(id, mapsUrl) {
+  const cached = cachedDinnerPhoto(id, mapsUrl);
+  if (cached) return cached.request || cached.photo;
+  const {entries} = currentDinnerPhotos();
+  const entry = {mapsUrl};
+  entries.set(id, entry);
+  entry.request = api('dinner-photo', {id}).then(({photo}) => {
+    if (validDinnerPhoto(photo)) entry.photo = photo;
+    return entry.photo;
+  }).catch(error => {
+    if (error.status === 429 || error.status === 502) entry.photo = null;
+  }).finally(() => {
+    delete entry.request;
+    entry.at = Date.now();
+    if (entry.photo === undefined && entries.get(id) === entry) entries.delete(id);
+    for (const [key, value] of entries) {
+      if (!dinnerPhotoFresh(value)) entries.delete(key);
+    }
+  });
+  return entry.request;
+}
+function hasLiveDinnerPhoto(meal) {
+  return meal.restaurant && !meal.cancelled &&
+    (meal.hasPhoto || meal.venues?.some(v => v.name === meal.restaurant && v.placeId));
+}
+function dinnerPhotoLink(mapsUrl) {
+  return '<a href="'+escape(mapsUrl)+'" target="_blank" rel="noopener noreferrer">View photos on Google Maps ↗</a>';
+}
+function dinnerPhotoFigure(photo, restaurant) {
+  const googleCredit = photo.kind === 'website' ? '' : '<span class="google-maps-credit" translate="no">Google Maps</span>';
+  const authors = (photo.authors || []).map(author => '<span>Photo: ' + (author.uri
+    ? '<a href="'+escape(author.uri)+'" target="_blank" rel="noopener noreferrer">'+escape(author.name)+'</a>'
+    : escape(author.name)) + '</span>').join('');
+  const source = photo.source ? '<a href="'+escape(photo.source)+'" target="_blank" rel="noopener noreferrer">'+
+    (photo.kind === 'website' ? 'Image: restaurant website' : 'View original photo')+' ↗</a>' : '';
+  return '<figure><img src="'+escape(photo.url)+'" alt="'+escape(restaurant || 'Restaurant')+
+    '" loading="eager" fetchpriority="high" decoding="async" referrerpolicy="no-referrer"><figcaption>'+
+    googleCredit+authors+source+'</figcaption></figure>';
 }
 function dinnerPhotoMarkup(meal) {
   if (!meal.restaurant || meal.cancelled) return '';
   const guide = venueImage(meal.restaurant,meal.location);
   if (guide) return guide;
-  const live = meal.hasPhoto || meal.venues?.some(v=>v.name===meal.restaurant && v.placeId);
-  return live ? '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(meal.restaurant)+'"><p class="photo-loading" role="status">Opening restaurant photo…</p><a href="'+escape(venueMaps(meal.restaurant,meal))+'" target="_blank" rel="noopener noreferrer">View photos on Google Maps ↗</a></div>' : '';
+  if (!hasLiveDinnerPhoto(meal)) return '';
+  const mapsUrl = venueMaps(meal.restaurant, meal);
+  const photo = meal.id && cachedDinnerPhoto(meal.id, mapsUrl)?.photo;
+  const content = photo ? dinnerPhotoFigure(photo, meal.restaurant) :
+    '<p class="photo-loading" role="status">Opening restaurant photo…</p>'+dinnerPhotoLink(mapsUrl);
+  return '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(meal.restaurant)+
+    '" data-maps-url="'+escape(mapsUrl)+'"'+(photo?' data-source="'+escape(photo.kind || 'google')+'"':'')+'>'+content+'</div>';
 }
 async function loadDinnerPhoto(container, payload) {
   const slot = container.querySelector('[data-live-dinner-photo]');
   if (!slot || slot.dataset.loading) return;
-  slot.dataset.loading='true';
-  const fallback=slot.querySelector('a')?.outerHTML || '';
+  slot.dataset.loading = 'true';
+  const {mapsUrl, restaurant} = slot.dataset;
+  const session = currentDinnerPhotos();
   try {
-    const {photo} = await api(payload.invite?'preview-photo':'dinner-photo',payload);
-    if (!slot.isConnected) return;
-    if (!photo || !/^https:\/\//.test(photo.url) || (photo.kind!=='website' && !/^https:\/\/([\w-]+\.)*googleusercontent\.com\//.test(photo.url))) throw Error('Photo unavailable');
-    slot.dataset.source=photo.kind||'google';
-    slot.innerHTML='<figure><img src="'+escape(photo.url)+'" alt="'+escape(slot.dataset.restaurant || 'Restaurant')+'" decoding="async" referrerpolicy="no-referrer"><figcaption>'+(photo.kind==='website'?'':'<span class="google-maps-credit" translate="no">Google Maps</span>')+ (photo.authors||[]).map(author=>'<span>Photo: '+(author.uri?'<a href="'+escape(author.uri)+'" target="_blank" rel="noopener noreferrer">'+escape(author.name)+'</a>':escape(author.name))+'</span>').join('')+(photo.source?'<a href="'+escape(photo.source)+'" target="_blank" rel="noopener noreferrer">'+(photo.kind==='website'?'Image: restaurant website':'View original photo')+' ↗</a>':'')+'</figcaption></figure>';
-    const image=slot.querySelector('img');
-    image.addEventListener('error',()=>{slot.innerHTML=fallback;},{once:true});
+    let image = slot.querySelector('img');
+    if (!image) {
+      const photo = payload.invite ? (await api('preview-photo', payload)).photo : await requestDinnerPhoto(payload.id, mapsUrl);
+      if (!slot.isConnected || session !== dinnerPhotoSession || session.token !== credential) return;
+      if (!validDinnerPhoto(photo)) throw Error('Photo unavailable');
+      slot.dataset.source = photo.kind || 'google';
+      slot.innerHTML = dinnerPhotoFigure(photo, restaurant);
+      image = slot.querySelector('img');
+    }
+    image.addEventListener('error', () => {
+      if (session.entries.get(payload.id)?.photo?.url === image.getAttribute('src')) session.entries.delete(payload.id);
+      slot.innerHTML = dinnerPhotoLink(mapsUrl);
+    }, {once:true});
   } catch {
     // A missing image or exhausted quota must never interrupt sign-in or RSVP.
     if (slot.isConnected) slot.querySelector('.photo-loading')?.remove();
   }
+}
+function prefetchDinnerPhoto(id) {
+  const session = currentDinnerPhotos();
+  const allowed = () => session === dinnerPhotoSession && session.token === credential &&
+    !document.hidden && !navigator.connection?.saveData;
+  if (session.prefetched.has(id) || !allowed()) return;
+  session.prefetched.add(id);
+  const run = async () => {
+    const meal = state.meals.find(item => item.id === id);
+    if (!allowed() || root.querySelector('.next-up.no-photo')?.dataset.id !== id || !meal || !hasLiveDinnerPhoto(meal)) {
+      session.prefetched.delete(id);
+      return;
+    }
+    const photo = await requestDinnerPhoto(id, venueMaps(meal.restaurant, meal));
+    if (!photo || !allowed()) return;
+    const image = new Image();
+    image.referrerPolicy = 'no-referrer';
+    image.decoding = 'async';
+    image.onerror = () => {
+      if (session.entries.get(id)?.photo === photo) session.entries.delete(id);
+    };
+    image.src = photo.url;
+  };
+  if (window.requestIdleCallback) window.requestIdleCallback(run);
+  else setTimeout(run, 100);
 }
 function venueMaps(name,meal) {
   const venue=(meal.venues||[]).find(v=>v.name===name);
