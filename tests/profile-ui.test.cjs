@@ -361,6 +361,7 @@ test('connections, attendees, polls and invitations keep their legacy names and 
     ['Connections', h.friendsGroupsMarkup(), 'Alex Jin', 'AJ', ['profile-list']],
     ['Going attendees', attendee, 'Mara Diaz', 'MD', ['profile-list']],
     ['Poll', h.card(poll,'poll'), 'Robin', 'R', ['profile-get']],
+    ['Next Up', h.card({...poll, selectedTime:first, restaurant:'Cedar'},'next-up'), 'Robin', 'R', ['profile-get']],
     ['Invitation landing', h.invitationLanding(), 'Kimi', 'K', ['profile-invite-handles','profile-list']],
     ['Dashboard invitations', h.invitationsMarkup(), 'Kimi', 'K', ['profile-invite-handles','profile-list']],
   ]) {

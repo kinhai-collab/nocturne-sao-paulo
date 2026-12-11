@@ -1,6 +1,22 @@
 'use strict';
 
 const root = document.querySelector('#planner');
+function dashboardImageEvent(event) {
+  const image = event.target;
+  if (!image.matches?.('.next-up-photo, .dash-row-thumb img')) return;
+  if (event.type === 'load') {
+    image.classList.add('is-ready');
+    return;
+  }
+  const id = image.closest('[data-action="meal"]')?.dataset.id;
+  if (id && credential) {
+    const {entries} = currentDinnerPhotos();
+    if (entries.get(id)?.photo?.url === image.getAttribute('src')) entries.delete(id);
+  }
+  image.remove();
+}
+root.addEventListener('load', dashboardImageEvent, true);
+root.addEventListener('error', dashboardImageEvent, true);
 root.addEventListener('submit',event=>{
   if(event.target.dataset.form==='diet-save') {event.preventDefault();saveOwnDiet(event.target);}
 });
@@ -244,7 +260,12 @@ async function refreshOnReturn(manual = false) {
   }
 }
 // Check for existing requests before the calendar and notification visibility handlers start theirs.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshOnReturn(); }, true);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  refreshOnReturn();
+  const id = root.querySelector('.next-up.no-photo')?.dataset.id;
+  if (id) prefetchDinnerPhoto(id);
+}, true);
 window.addEventListener('pageshow', event => { if (event.persisted) refreshOnReturn(); }, true);
 window.Capacitor?.Plugins?.App?.addListener?.('resume', () => refreshOnReturn())?.catch?.(() => {});
 async function finishSignIn() {
@@ -438,6 +459,86 @@ const durationLabel = minutes => minutes % 60 === 0 ? (minutes / 60) + ' hr' : m
 const mealZone = meal => EnkaiTime.validZone(meal.timeZone) ? meal.timeZone : EnkaiTime.guessZone(meal.location) || 'UTC';
 const mealDateTime = (date, meal) => EnkaiTime.format(date, mealZone(meal));
 
+// Match an explicit cuisine before dish and venue words (e.g. "Thai Noodle Bar").
+const dinnerCuisines = [
+  ['japanese', 'Japanese', '🍣', '#84545f', /\b(japanese|sushi|ramen|izakaya|omakase|yakitori)\b/],
+  ['korean', 'Korean', '🥘', '#875042', /\b(korean|k ?bbq)\b/],
+  ['vietnamese', 'Vietnamese', '🍜', '#486c5b', /\b(vietnamese|pho)\b/],
+  ['chinese', 'Chinese', '🥟', '#91583c', /\b(chinese|dim sum|dumplings?|noodles?)\b/],
+  ['thai', 'Thai', '🍛', '#526a41', /\bthai\b/],
+  ['indian', 'Indian', '🍛', '#835b30', /\bindian\b/],
+  ['italian', 'Italian', '🍝', '#76603e', /\b(italian|pizzas?|pizzeria|pasta|osteria|trattoria)\b/],
+  ['mexican', 'Mexican', '🌮', '#86533e', /\b(mexican|taqueria|tacos?)\b/],
+  ['french', 'French', '🥐', '#6d5871', /\b(french|bistro|brasserie)\b/],
+  ['vegetarian', 'Vegetarian', '🥗', '#526b47', /\b(vegetarian|vegan)\b/],
+  ['mediterranean', 'Mediterranean', '🫒', '#586d56', /\b(mediterranean|greek|middle eastern)\b/],
+  ['steakhouse', 'Steakhouse', '🥩', '#744c40', /\b(steakhouse|grill|churrasco|bbq|barbecue)\b/],
+  ['seafood', 'Seafood', '🦪', '#426a74', /\b(seafood|oysters?)\b/],
+  ['burger', 'Burger', '🍔', '#786039', /\bburgers?\b/],
+  ['cafe', 'Café', '☕', '#755a4c', /\b(cafes?|coffee|bakery|brunch)\b/],
+  ['bar', 'Bar', '🍸', '#6e5468', /\b(bar|pub|wine|cocktails?)\b/],
+].map(([key, label, emoji, color, keywords]) => ({tile: {key, label, emoji, color}, keywords}));
+const namedCuisine = /\b(japanese|korean|vietnamese|chinese|thai|indian|italian|mexican|french|mediterranean|greek|middle eastern)\b/;
+const homeCuisine = {key: 'home', label: 'Home', emoji: '🏡', color: '#796048'};
+const defaultCuisine = {key: 'dinner', label: 'Dinner', emoji: '🍽', color: '#655653'};
+
+function cuisineFor(meal, venue) {
+  const restaurant = String(meal.restaurant || '').trim();
+  if (!restaurant) {
+    const home = /\b(home|potluck|cook(?:ing|out)?|my place|backyard)\b/i;
+    return home.test([meal.title, meal.location].join(' ')) ? homeCuisine : defaultCuisine;
+  }
+  for (const value of [venue?.cuisine, restaurant]) {
+    if (!value) continue;
+    const text = String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[-_]/g, ' ');
+    const words = text.match(namedCuisine)?.[0] || text;
+    const match = dinnerCuisines.find(entry => entry.keywords.test(words));
+    if (match) return match.tile;
+  }
+  return defaultCuisine;
+}
+
+function dinnerWhenParts(meal) {
+  const instant = new Date(meal.selectedTime);
+  if (!meal.selectedTime || !Number.isFinite(instant.getTime())) {
+    return {date: 'Date to be decided', time: '', full: 'Date to be decided'};
+  }
+  const timeZone = mealZone(meal);
+  const date = instant.toLocaleDateString('en-US', {timeZone, weekday: 'short', month: 'short', day: 'numeric'});
+  const time = instant.toLocaleTimeString('en-US', {timeZone, hour: 'numeric', minute: '2-digit'});
+  return {date, time, full: date + ' · ' + time};
+}
+
+function goingSummary(meal) {
+  const avatars = [];
+  if (!meal.hostRemoved) {
+    const host = String(meal.hostName || '').trim();
+    const name = !host || host === 'Your host' ? 'Your host' : host.split(/\s+/)[0];
+    avatars.push({name, handle: meal.hostProfile, status: 'Host'});
+  }
+  const responses = finalPlan(meal) ? meal.attendanceResponses || [] : [];
+  for (const response of responses) {
+    if (response.attendance === 'going' && !response.needsReconfirmation) {
+      avatars.push({name: response.name || 'Dinner guest', handle: response.profileHandle, status: 'Going'});
+    }
+  }
+  const going = avatars.length;
+  if (meal.organizer && !meal.hostRemoved) {
+    // Planned names have no account identity. Never infer a profile from a name.
+    const planned = new Set((meal.guests || []).filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean));
+    for (const name of planned) avatars.push({name, status: 'Invited'});
+  }
+  return {going, invited: avatars.length - going, avatars};
+}
+
+function dinnerAvatarRow(summary, id) {
+  if (!summary.avatars.length) return '';
+  const badges = summary.avatars.slice(0, 5).map(({name, handle, status}) =>
+    `<span class="dinner-avatar" data-status="${escape(status)}" title="${escape(status)}">${socialPersonLabel(name, handle, {preserveLabel: status === 'Host'})}<span class="dinner-avatar-status">, ${escape(status)}</span></span>`);
+  const extra = summary.avatars.length - badges.length;
+  if (extra) badges.push(`<span class="dinner-avatar-overflow" role="img" aria-label="${extra} more ${extra === 1 ? 'person' : 'people'}">+${extra}</span>`);
+  return `<span class="dinner-avatars"${id ? ' id="' + escape(id) + '"' : ''}>${badges.join(' ')}</span>`;
+}
 
 function save() {
   try { const { wishes, people, busy } = state; localStorage.setItem(storageKey, JSON.stringify({ wishes, people, busy })); }
@@ -476,26 +577,48 @@ function attendingGuests(meal) {
 function card(meal, variant = 'row') {
   const dinner = dinnerState(meal);
   const restaurant = meal.restaurant || meal.restaurants?.join(' · ') || 'Restaurant to be decided';
-  const date = options => new Intl.DateTimeFormat('en-US', { ...options, timeZone: mealZone(meal) }).format(new Date(meal.selectedTime));
-  const time = meal.selectedTime ? date({ hour: 'numeric', minute: '2-digit' }) : '';
-  const fullDate = meal.selectedTime ? date({ weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Date to be decided';
-  const label = [meal.title, fullDate, restaurant, dinner.statusLabel].join(', ');
-  const action = `type="button" data-action="meal" data-id="${escape(meal.id)}" aria-label="${escape(label)}"`;
+  const venue = meal.restaurant && guideVenue(meal.restaurant, meal.location);
+  const cuisine = cuisineFor(meal, venue);
+  const photo = dashboardDinnerPhoto(meal, venue);
+  const summary = goingSummary(meal);
+  const area = meal.location?.trim() || venue?.location;
+  const when = dinnerWhenParts(meal);
+  const fullDate = when.time ? new Date(meal.selectedTime).toLocaleString('en-US', {
+    timeZone: mealZone(meal), weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  }) : when.full;
+  const title = meal.title || meal.restaurant || 'Dinner';
+  const action = `type="button" data-action="meal" data-id="${escape(meal.id)}"`;
   if (variant === 'next-up') {
-    const venue = guideVenue(meal.restaurant, meal.location);
-    return `<button ${action} class="next-up${venue?.image ? '' : ' no-photo'}">
-      ${venue?.image ? `<img src="${escape(venue.image)}" alt="" loading="lazy">` : ''}
-      <span class="next-up-copy"><span class="pill">Next up · ${escape(dinner.statusLabel)}</span>
-        <span class="when">${escape(date({ weekday: 'short', month: 'short', day: 'numeric' }))} · ${escape(time)}</span>
-        <span class="t">${escape(meal.title)}</span><span class="s">${escape([restaurant, meal.location].filter(Boolean).join(' · '))}</span></span></button>`;
+    const attention = dinner.stage === 'rsvp-needed' ? 'Needs your reply' :
+      dinner.nextAction?.id === 'record-reservation' ? dinner.statusLabel : '';
+    const guests = `${summary.going} going` + (summary.invited ? ` · ${summary.invited} invited` : '');
+    const label = ['Next up', title, fullDate, restaurant, area, attention, guests].filter(Boolean).join(', ');
+    const avatarsId = 'next-up-guests-' + meal.id;
+    const needsPhoto = !photo && hasLiveDinnerPhoto(meal);
+    const whenText = when.time ? `<span>${escape(when.date)} ·</span> <span>${escape(when.time)}</span>` : escape(when.full);
+    return `<button ${action} aria-label="${escape(label)}" class="next-up${needsPhoto ? ' no-photo' : ''}"${summary.avatars.length ? ` aria-describedby="${escape(avatarsId)}"` : ''}${needsPhoto || photo?.kind === 'google' ? ' data-live-photo' : ''} style="--cuisine-color:${cuisine.color}">
+      <span class="next-up-emoji" aria-hidden="true">${cuisine.emoji}</span>${photo ? nextUpPhotoMarkup(photo) : ''}
+      <span class="next-up-copy"><span class="pill">Next up${attention ? ' · ' + escape(attention) : ''}</span>
+        <span class="when">${whenText}</span><span class="t">${escape(restaurant)}</span>
+        ${area ? `<span class="s">${escape(area)}</span>` : ''}
+        <span class="next-up-guests">${dinnerAvatarRow(summary, avatarsId)}<span>${guests}</span></span></span></button>`;
   }
-  const chip = meal.selectedTime
-    ? `${escape(date({ weekday: 'short' }))}<b>${escape(date({ day: 'numeric' }))}</b>${escape(date({ month: 'short' }))}`
-    : 'TBD';
+  const label = [title, fullDate, restaurant, dinner.statusLabel].join(', ');
+  const participation = isPolling(meal)
+    ? (summary.invited ? `${summary.invited} invited` : 'Voting open')
+    : `${summary.going} going`;
+  const descriptor = [cuisine.key !== 'dinner' && cuisine.label, area, participation].filter(Boolean).join(' · ');
+  const descriptorId = 'meal-summary-' + escape(meal.id);
   const pollHost = variant === 'poll' && !meal.hostRemoved ? '<span class="s">Hosted by '+
     socialPersonLabel(String(meal.hostName || 'Host').trim().split(/\s+/)[0],meal.hostProfile,{preserveLabel:true})+'</span>' : '';
-  return `<button ${action} class="dash-row"><span class="date-chip" aria-hidden="true">${chip}</span>
-    <span class="dash-row-copy"><span class="t">${escape(meal.title)}</span><span class="s">${escape([time, restaurant].filter(Boolean).join(' · '))}</span>${pollHost}</span>${statusPill(dinner.statusLabel)}</button>`;
+  return `<button ${action} aria-label="${escape(label)}" class="dash-row" aria-describedby="${descriptorId}" style="--cuisine-color:${cuisine.color}">
+    <span class="dash-row-thumb" aria-hidden="true">${cuisine.emoji}
+      ${photo ? `<img src="${escape(photo.url)}" alt="" width="56" height="56" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+      ${photo?.kind === 'google' ? '<span class="dash-thumb-credit" translate="no">Google Maps</span>' : ''}</span>
+    <span class="dash-row-copy"><span class="t">${escape(title)}</span>
+      <span class="s dash-row-descriptor" id="${descriptorId}">${escape(descriptor)}</span>
+      <span class="s dash-row-when">${escape(when.full)}</span>${pollHost}</span>
+    ${statusPill(dinner.statusLabel)}</button>`;
 }
 function dashboard() {
   if (!credential) return '';
@@ -659,7 +782,16 @@ function render() {
   paintDashboardRefresh();
   const nextLive = compact && root.querySelector('.next-up.no-photo');
   if (nextLive) prefetchDinnerPhoto(nextLive.dataset.id);
-  if (typeof loadSocialProfiles === 'function') loadSocialProfiles(root);
+  if (typeof loadSocialProfiles === 'function') {
+    const dashboard = compact && root.querySelector('.compact-dashboard');
+    if (dashboard) {
+      const session = credential;
+      // Paint the initials first. Profile lookups use the existing session cache.
+      window.requestAnimationFrame(() => setTimeout(() => {
+        if (dashboard.isConnected && credential === session) loadSocialProfiles(dashboard);
+      }, 0));
+    } else loadSocialProfiles(root);
+  }
   if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
   if (view === 'settings' && !invite) {
     loadAccountInfo(root.querySelector('[data-account-info]'));

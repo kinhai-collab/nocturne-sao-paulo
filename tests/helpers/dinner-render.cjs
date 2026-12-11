@@ -61,7 +61,8 @@ function dashboardHarness(meals = [], options = {}) {
     static now() { return now; }
   }
   const derive = meal => dinnerState.derive(meal, { now });
-  const context = vm.createContext({ Date: FixedDate, Intl, escape,
+  const context = vm.createContext({ Date: FixedDate, Intl, URL, escape, finalPlan,
+    maps: (name, area) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([name, area].filter(Boolean).join(' ')),
     EnkaiTime: timeContext.window.EnkaiTime, dinnerState: derive,
     isPolling: meal => ['choosing-date','choosing-restaurant'].includes(derive(meal).stage),
     statusPill: text => `<span class="pill">${escape(text)}</span>`,
@@ -69,12 +70,13 @@ function dashboardHarness(meals = [], options = {}) {
     state: { meals }, credential: options.credential ?? 'session',
     socialData: { invitations: options.invitations || [] }, socialPersonLabel: escape,
     calendarOnboardingMarkup: () => '', invitationsMarkup: () => '',
-    root: { innerHTML: '', querySelector: () => null }, document: { querySelector: () => ({}), querySelectorAll: () => [] },
+    root: { innerHTML: '', querySelector: () => null }, document: { addEventListener() {}, querySelector: () => ({}), querySelectorAll: () => [] },
     restoringSignIn: false, invite: null, view: options.view || 'dashboard',
     readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {}, writePlannerRoute() {},
     privateImportMarkup: () => '', discoverView: () => '<p>Discover</p>',
   });
   vm.runInContext(section(planner, 'const mealZone =', '\nfunction save('), context);
+  vm.runInContext(section(mobile, 'function venueImage(', '\nfunction setMealAddress('), context);
   vm.runInContext(section(planner, 'function card(', '\nfunction wishlist('), context);
   vm.runInContext(section(planner, 'function render(', '\nfunction timeZoneSelector('), context);
   return context;

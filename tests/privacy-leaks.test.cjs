@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { derive } = require('../dinner-state.js');
-const { renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
+const { dashboardHarness, renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 
 const legacy = {
   hasOtherResponses: true, joinedCount: 37,
@@ -36,12 +36,8 @@ test('organizer and guest details ignore legacy peer availability in polls, rece
   }
 });
 
-test('home rows contain no counts, response status or peer choices and tolerate absent legacy fields', () => {
-  const context = vm.createContext({ hostChoices: new Map(), escape, dinnerState: meal => derive(meal, { now: '2026-11-26' }),
-    mealZone: meal => meal.timeZone, statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
-    destinationLabel: () => 'Toronto time', finalPlan: meal => Boolean(meal.selectedTime && meal.restaurant),
-    availabilitySaved: vote => Boolean(vote), attendanceLabels: { going: 'Going' } });
-  vm.runInContext(section(planner, 'function card(', '\nfunction dashboard('), context);
+test('home rows keep private responses and peer choices out of attendance summaries and tolerate absent legacy fields', () => {
+  const context = dashboardHarness();
   for (const organizer of [true, false]) {
     const html = context.card(baseMeal({ ...legacy, organizer }));
     noPeerLeak(html);
@@ -52,11 +48,7 @@ test('home rows contain no counts, response status or peer choices and tolerate 
 });
 
 test('current dashboard, details and derived state never read compatibility fields', () => {
-  const context = vm.createContext({ hostChoices: new Map(), escape, dinnerState: meal => derive(meal, { now: '2026-11-26' }),
-    mealZone: meal => meal.timeZone, statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
-    destinationLabel: () => 'Toronto time', finalPlan, availabilitySaved: vote => Boolean(vote),
-    attendanceLabels: { going: 'Going' } });
-  vm.runInContext(section(planner, 'function card(', '\nfunction dashboard('), context);
+  const context = dashboardHarness();
   for (const organizer of [true, false]) for (const final of [true, false]) {
     const meal = baseMeal({ organizer, hasOtherResponses: true,
       ...(final ? { selectedTime: first, restaurant: 'Cedar' } : {}) });

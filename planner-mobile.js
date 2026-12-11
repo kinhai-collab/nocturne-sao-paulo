@@ -82,7 +82,7 @@ let dinnerPhotoSession;
 function clearDinnerPhotos() { dinnerPhotoSession = null; }
 function currentDinnerPhotos() {
   if (dinnerPhotoSession?.token !== credential) {
-    dinnerPhotoSession = {token: credential, entries: new Map(), prefetched: new Set()};
+    dinnerPhotoSession = {token: credential, entries: new Map(), prefetched: new Map()};
   }
   return dinnerPhotoSession;
 }
@@ -173,27 +173,46 @@ async function loadDinnerPhoto(container, payload) {
     if (slot.isConnected) slot.querySelector('.photo-loading')?.remove();
   }
 }
+function dashboardDinnerPhoto(meal, venue) {
+  if (venue?.image) return {url: venue.image, kind: 'guide'};
+  if (!meal.id || !meal.restaurant) return null;
+  const photo = cachedDinnerPhoto(meal.id, venueMaps(meal.restaurant, meal))?.photo;
+  return photo ? {url: photo.url, kind: photo.kind === 'website' ? 'website' : 'google'} : null;
+}
+function nextUpPhotoMarkup(photo) {
+  const credit = photo.kind !== 'guide' && photo.kind !== 'website' ? '<span class="next-up-credit google-maps-credit" translate="no">Google Maps</span>' : '';
+  return '<img class="next-up-photo" src="'+escape(photo.url)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'+credit;
+}
 function prefetchDinnerPhoto(id) {
   const session = currentDinnerPhotos();
   const allowed = () => session === dinnerPhotoSession && session.token === credential &&
     !document.hidden && !navigator.connection?.saveData;
-  if (session.prefetched.has(id) || !allowed()) return;
-  session.prefetched.add(id);
+  const mealById = () => state.meals.find(item => item.id === id);
+  const meal = mealById();
+  if (!allowed() || !meal || !hasLiveDinnerPhoto(meal)) return;
+  const previous = session.prefetched.get(id);
+  if (previous === null || previous === venueMaps(meal.restaurant, meal)) return;
+  session.prefetched.set(id, null); // One queued callback reads the latest venue after paint.
   const run = async () => {
-    const meal = state.meals.find(item => item.id === id);
+    const meal = mealById();
     if (!allowed() || root.querySelector('.next-up.no-photo')?.dataset.id !== id || !meal || !hasLiveDinnerPhoto(meal)) {
       session.prefetched.delete(id);
       return;
     }
-    const photo = await requestDinnerPhoto(id, venueMaps(meal.restaurant, meal));
-    if (!photo || !allowed()) return;
-    const image = new Image();
-    image.referrerPolicy = 'no-referrer';
-    image.decoding = 'async';
-    image.onerror = () => {
-      if (session.entries.get(id)?.photo === photo) session.entries.delete(id);
-    };
-    image.src = photo.url;
+    const mapsUrl = venueMaps(meal.restaurant, meal);
+    session.prefetched.set(id, mapsUrl);
+    const photo = await requestDinnerPhoto(id, mapsUrl);
+    if (!photo) return;
+    if (!allowed()) {
+      // Foregrounding can attach this cached photo even when the list is still fresh.
+      if (session.prefetched.get(id) === mapsUrl) session.prefetched.delete(id);
+      return;
+    }
+    const card = root.querySelector('.next-up.no-photo');
+    const current = mealById();
+    if (card?.dataset.id !== id || !current || venueMaps(current.restaurant, current) !== mapsUrl) return;
+    card.insertAdjacentHTML('afterbegin', nextUpPhotoMarkup(photo));
+    card.classList.remove('no-photo');
   };
   if (window.requestIdleCallback) window.requestIdleCallback(run);
   else setTimeout(run, 100);

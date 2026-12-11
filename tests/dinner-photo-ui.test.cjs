@@ -16,7 +16,7 @@ function photos(h) {
     guideVenue: () => null,
     api: (action, payload) => new Promise((resolve, reject) => requests.push({action, payload, resolve, reject})),
   });
-  vm.runInContext(section(mobile, 'function venueImage(', '\nfunction setMealAddress('), h);
+  if (!h.requestDinnerPhoto) vm.runInContext(section(mobile, 'function venueImage(', '\nfunction setMealAddress('), h);
   return requests;
 }
 
@@ -106,15 +106,15 @@ test('sign-out clears photos, and an outstanding response cannot refill the next
   for (const id of [meal.id, 'other']) assert.doesNotMatch(h.dinnerPhotoMarkup({...meal,id}), /<figure>/);
 });
 
-test('dashboard prefetch runs once at idle for the live Next Up photo and respects Save-Data and hidden tabs', async () => {
+test('only Next Up requests a photo at idle, then inserts it into the existing card; Save-Data and hidden tabs defer it', async () => {
   const later = {...meal, id:'later', selectedTime:'2026-12-10T23:00:00Z'};
-  const h = dashboardHarness([later, meal]), requests = photos(h), callbacks = [], images = [];
+  const h = dashboardHarness([later, meal]), requests = photos(h), callbacks = [], inserted = [];
   h.navigator = {connection:{saveData:false}};
   h.window = {requestIdleCallback: fn => callbacks.push(fn)};
-  h.Image = class { constructor() {images.push(this);} };
+  const card = {dataset:{id:meal.id}, classList:{remove(name) {assert.equal(name, 'no-photo');}},
+    insertAdjacentHTML(position, html) {assert.equal(position, 'afterbegin'); inserted.push(html);}};
   h.root.querySelector = selector => {
-    const id = selector === '.next-up.no-photo' && h.root.innerHTML.match(/data-id="([^"]+)" aria-label="[^"]*" class="next-up no-photo"/)?.[1];
-    return id ? {dataset:{id}} : null;
+    return selector === '.next-up.no-photo' && h.root.innerHTML.includes('class="next-up no-photo"') ? card : null;
   };
   h.guideVenue = () => ({image:'guide.jpg'});
   h.render();
@@ -137,13 +137,110 @@ test('dashboard prefetch runs once at idle for the live Next Up photo and respec
   const updated = {...meal, restaurant:'Elm'};
   h.state.meals = [later, updated];
   h.render();
+  const before = h.root.innerHTML;
   const preload = callbacks.shift()();
   assert.deepEqual(requests.map(r => [r.action, r.payload.id]), [['dinner-photo', meal.id]]);
   requests[0].resolve({photo});
   await preload;
-  assert.equal(images.length, 1);
-  assert.deepEqual([images[0].src, images[0].referrerPolicy, images[0].decoding], [photo.url, 'no-referrer', 'async']);
+  assert.equal(h.root.innerHTML, before, 'the photo swap preserves the dashboard and its focus');
+  assert.equal(inserted.length, 1);
+  assert.ok(inserted[0].includes(photo.url));
+  assert.match(inserted[0], /loading="lazy"/);
+  assert.match(inserted[0], /decoding="async"/);
+  assert.match(inserted[0], /referrerpolicy="no-referrer"/);
+  assert.match(inserted[0], /Google Maps/);
   assert.match(h.dinnerPhotoMarkup(updated), /<figure>/);
   h.render();
   assert.equal(callbacks.length, 0);
+  assert.ok(h.root.innerHTML.includes(photo.url), 'ready cache is rendered immediately');
+  assert.ok(h.card(updated).includes(photo.url), 'later rows reuse the same cache');
+  assert.ok(!h.card({...updated, restaurant:'Other place'}).includes(photo.url));
+  assert.ok(!h.card(later).includes('<img'));
+  assert.deepEqual(requests.map(r => r.payload.id), [meal.id]);
+});
+
+test('an in-flight Next Up photo cannot replace a new venue or another account’s tile', async () => {
+  for (const change of ['venue', 'account']) {
+    const h = dashboardHarness([meal]), requests = photos(h), callbacks = [];
+    h.navigator = {};
+    h.window = {requestIdleCallback: fn => callbacks.push(fn)};
+    h.root.querySelector = selector => selector === '.next-up.no-photo' ? {
+      dataset:{id:meal.id}, insertAdjacentHTML() {assert.fail('stale photo painted');},
+    } : null;
+    h.render();
+    const pending = callbacks.shift()();
+    if (change === 'venue') h.state.meals = [{...meal, restaurant:'Elm'}];
+    else h.credential = 'another session';
+    requests[0].resolve({photo});
+    await pending;
+    assert.doesNotMatch(h.card(h.state.meals[0], 'next-up'), /googleusercontent|Google Maps/);
+  }
+});
+
+test('returning to the dashboard attaches a photo cached while hidden without a second dinner-photo call', async () => {
+  const h = dashboardHarness([meal]), requests = photos(h), callbacks = [], inserted = [];
+  h.navigator = {};
+  h.window = {requestIdleCallback: fn => callbacks.push(fn)};
+  h.refreshOnReturn = () => {}; // The foreground list refresh can still be throttled.
+  let returnToDashboard;
+  h.document.addEventListener = (name, fn) => {if (name === 'visibilitychange') returnToDashboard = fn;};
+  vm.runInContext(section(planner, "document.addEventListener('visibilitychange'", "window.addEventListener('pageshow'"), h);
+  h.root.querySelector = selector => selector === '.next-up.no-photo' ? {
+    dataset:{id:meal.id}, insertAdjacentHTML: (_, html) => inserted.push(html), classList:{remove() {}},
+  } : null;
+  h.render();
+  const pending = callbacks.shift()();
+  h.document.hidden = true;
+  requests[0].resolve({photo});
+  await pending;
+  assert.deepEqual(inserted, []);
+  h.document.hidden = false;
+  returnToDashboard();
+  await callbacks.shift()();
+  assert.equal(inserted.length, 1);
+  assert.ok(inserted[0].includes(photo.url));
+  assert.deepEqual(requests.map(r => r.action), ['dinner-photo']);
+});
+
+test('cached website photos have no Google credit, and guide thumbnails take precedence over the cache', async () => {
+  const h = dashboardHarness([meal]), requests = photos(h);
+  const url = 'https://restaurant.example/dining-room.jpg';
+  const pending = h.requestDinnerPhoto(meal.id, h.venueMaps(meal.restaurant, meal));
+  requests[0].resolve({photo:{kind:'website', url}});
+  await pending;
+  const card = h.card(meal, 'next-up');
+  assert.ok(card.includes(url));
+  assert.doesNotMatch(card, /Google Maps/);
+  h.guideVenue = () => ({image:'assets/restaurants/spring-sushi-photo-1.webp'});
+  const row = h.card(meal);
+  const img = row.match(/<img\b[^>]*>/)?.[0];
+  for (const attribute of ['width="56"', 'height="56"', 'loading="lazy"', 'decoding="async"']) {
+    assert.ok(img?.includes(attribute), attribute);
+  }
+  assert.match(img, /src="assets\/restaurants\/spring-sushi-photo-1.webp"/);
+  assert.ok(!row.includes(url));
+  assert.deepEqual(requests.map(r => r.action), ['dinner-photo']);
+});
+
+test('a broken dashboard image reveals its existing cuisine tile and invalidates only its own cached photo', async () => {
+  const dinner = {...meal, restaurant:'Little Sushi'};
+  const h = dashboardHarness([dinner]), requests = photos(h), handlers = {};
+  h.root.addEventListener = (type, fn, capture) => {assert.ok(capture); handlers[type] = fn;};
+  vm.runInContext(section(planner, 'function dashboardImageEvent(', "root.addEventListener('submit'"), h);
+  const pending = h.requestDinnerPhoto(dinner.id, h.venueMaps(dinner.restaurant, dinner));
+  requests[0].resolve({photo});
+  await pending;
+  const row = h.card(dinner);
+  assert.match(row, /dash-row-thumb[^>]*>🍣[\s\S]*?<img[^>]+>/);
+  let removed = false;
+  const image = {matches: () => true, closest: () => ({dataset:{id:dinner.id}}),
+    getAttribute: () => photo.url, remove() {removed = true;}};
+  handlers.error({target:image, type:'error'});
+  assert.ok(removed);
+  for (const variant of ['row', 'next-up']) {
+    const tile = h.card(dinner, variant);
+    assert.match(tile, /🍣/u);
+    assert.doesNotMatch(tile, /<img|Google Maps/);
+  }
+  assert.equal(requests.length, 1);
 });
