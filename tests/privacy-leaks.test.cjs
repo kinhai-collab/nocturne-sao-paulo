@@ -263,7 +263,7 @@ test('calendar conflict UI ignores even injected event titles', () => {
   const context = vm.createContext({ panel: { open: true, querySelector: () => null, querySelectorAll: () => [target] },
     activeMeal: baseMeal(), connectedCalendars: () => [{}], hasConflict: () => false, escape,
     EnkaiTime: { format: value => value }, mealZone: meal => meal.timeZone, calendarNames: { google: 'Google' } });
-  vm.runInContext(section(calendar, 'function paintCalendarChecks(', '\nasync function checkDinnerCalendar('), context);
+  vm.runInContext(section(calendar, 'function calendarCheckKey(', '\nasync function checkDinnerCalendar('), context);
   const conflict = { start: first, end: first, provider: 'google' };
   Object.defineProperty(conflict, 'title', { get() { assert.fail('Never read event titles'); } });
   context.paintCalendarChecks(baseMeal(), { status: 'checked', options: [{ time: first, conflicts: [conflict] }] });

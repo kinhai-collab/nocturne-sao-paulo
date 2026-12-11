@@ -166,7 +166,6 @@ summary{cursor:pointer;min-height:44px;align-content:center;color:var(--accent)}
 .dinner-facts{display:grid;gap:.4rem}
 .dinner-facts p{margin:0}
 .dinner-date{font-size:1.1rem;font-weight:650}
-.dinner-detail{gap:1.2rem}
 .share-card{padding:1rem;background:var(--surface);border:1px solid var(--line);border-radius:.8rem}
 .rsvp-options{display:grid;gap:.5rem}
 .rsvp-options .option{border:1px solid var(--line);border-radius:.6rem;padding:.5rem .7rem}
@@ -367,11 +366,65 @@ html:has(.dock) { scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom)
 }
 /* A response submit or wizard owns the action whenever its form is showing. */
 #panel:has(.guest-response,.wizard) .dinner-action{display:none}
-.dinner-fact-row{display:flex;flex-wrap:wrap;gap:.5rem 1rem;color:var(--muted);margin-bottom:1rem;overflow-wrap:anywhere}
-.dinner-jumps a{display:inline-flex;align-items:center;min-height:44px;padding:.5rem .75rem;border:1px solid var(--line);border-radius:.65rem}
-.dinner-jumps a:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
-.dinner-detail>section[id]{scroll-margin-block:1rem;padding-block:.5rem;border-top:1px solid var(--line)}
-.dinner-detail h4{margin:0;color:var(--muted);font-size:1rem;font-weight:400}
+/* Dinner detail */
+#panel:has(.dinner-detail) > .panel-heading { padding-block:.25rem; margin-bottom:.55rem; }
+.dinner-detail { min-width:0; gap:.85rem; }
+.dinner-detail > :is([data-cancellation],[data-detail-action],.dinner-footer):empty,
+.dinner-detail [data-dinner-response]:has([data-response-status]:empty):has([data-response-body]:empty) { display:none; }
+.dinner-detail-photo {
+  position:relative; isolation:isolate; overflow:hidden; height:clamp(190px,24dvh,220px);
+  background:var(--cuisine-color); border-radius:.85rem;
+}
+.detail-cuisine-tile { position:absolute; inset:0; display:grid; place-items:center; font-size:4.5rem; line-height:1; }
+.dinner-detail-photo :is(.dinner-photo,.live-dinner-photo) {
+  position:relative; margin:0; min-height:0; height:100%; background:transparent; border-radius:0;
+}
+.dinner-detail-photo figure, .dinner-detail-photo img { height:100%; width:100%; margin:0; object-fit:cover; }
+.dinner-detail-photo figcaption {
+  position:absolute; bottom:0; right:0; max-width:100%; display:flex; flex-wrap:wrap; align-items:center;
+  gap:0 .55rem; padding:0 .55rem; background:#201914df; color:white; font-size:.75rem;
+}
+.dinner-detail-photo figcaption :is(a,.google-maps-credit) { color:white; }
+.dinner-detail-photo figcaption a { display:inline-flex; align-items:center; min-height:44px; }
+.dinner-detail.is-cancelled .dinner-detail-photo { filter:saturate(.5) brightness(.8); }
+.dinner-glance { display:grid; min-width:0; gap:.65rem; }
+.dinner-glance :is(h3,h4,p) { margin:0; }
+.dinner-glance-date { font-size:clamp(1.9rem,6vw,2.4rem); font-weight:750; letter-spacing:-.025em; line-height:1.12; text-wrap:balance; }
+.dinner-when-note { display:grid; gap:.1rem; margin:.2rem 0; color:var(--muted); line-height:1.3; }
+.dinner-when-note small { font-size:.82rem; }
+.dinner-calendar-chip {
+  display:inline-flex; align-items:center; max-width:100%; width:fit-content;
+  padding:.15rem .6rem; border:1px solid var(--line); border-radius:1rem;
+  color:var(--muted); font-size:.8rem; line-height:1.3;
+}
+button.dinner-calendar-chip { min-height:44px; }
+.calendar-ok { color:#315d41; background:#eaf1e7; border-color:#a6c1aa; }
+.calendar-warn { color:#704015; background:#fff0d9; border-color:#dfbb84; }
+[data-planner-theme=after-hours] .calendar-ok { color:#c1e3ca; background:#27382a; border-color:#536e56; }
+[data-planner-theme=after-hours] .calendar-warn { color:#f5ce98; background:#3f2e1e; border-color:#826142; }
+.dinner-glance-where,.dinner-glance-who { min-width:0; border-top:1px solid var(--line); padding-top:.55rem; }
+.dinner-glance-who h3 { font-size:.88rem; color:var(--muted); }
+.dinner-place-name { font:600 1.35rem/1.2 Georgia,serif; overflow-wrap:anywhere; }
+.dinner-place-links { display:flex; flex-wrap:wrap; align-items:center; gap:0 1rem; }
+.dinner-place-links a,.dinner-place-links button,.dinner-footer button {
+  display:inline-flex; align-items:center; min-height:44px; padding:.25rem 0; border:0; background:transparent;
+  color:var(--accent); font-size:.88rem; text-decoration:underline; text-underline-offset:.18em;
+}
+.dinner-place-links button[aria-pressed=true] { color:var(--ink); background:transparent; }
+.dinner-roster { display:flex; gap:.55rem; overflow-x:auto; margin:.35rem 0 0; padding:0 0 .2rem; list-style:none; }
+.dinner-person { display:grid; justify-items:center; align-content:start; gap:.16rem; flex:0 0 auto; min-width:3.5rem; max-width:7rem; }
+.dinner-person .profile-person { display:grid; gap:.2rem; justify-items:center; font-size:.85rem; text-align:center; line-height:1.2; }
+.dinner-person-status { padding:.08rem .45rem; border-radius:1rem; background:var(--surface); border:1px solid var(--line); color:var(--muted); font-size:.72rem; line-height:1.35; }
+.dinner-detail .rsvp-options { grid-template-columns:repeat(3,minmax(0,1fr)); gap:.35rem; padding:.3rem 0 0; border:0; }
+.dinner-detail .rsvp-options .option { justify-content:center; min-width:0; gap:.3rem; padding:.35rem; font-size:.85rem; line-height:1.2; }
+.dinner-detail .rsvp-options .option span { flex:0 1 auto; }
+.dinner-footer { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem 1rem; }
+.dinner-footer [data-action=cancel-dinner] { color:#9b3545; }
+[data-planner-theme=after-hours] .dinner-footer [data-action=cancel-dinner] { color:#ffb0b8; }
+.invite-sheet { width:min(calc(100% - 2rem),24rem); height:auto; margin:auto; padding:1rem; border-radius:1rem; }
+.invite-sheet .panel-heading { position:static; padding-top:0; }
+.invite-channels { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; }
+.invite-channels a { display:grid; align-items:center; text-align:center; }
 .calendar-onboarding{margin-bottom:1.5rem}
 .filter-chips{flex-wrap:wrap;gap:.5rem}
 .filter-chips button{border-radius:999px;min-height:44px}
@@ -417,9 +470,8 @@ body[data-planner-theme] .saved-place-pick[aria-pressed]{color:var(--ink);backgr
 .compact-dashboard details .dash-row{color:var(--muted)}
 .compact-dashboard details .dash-row-thumb{filter:saturate(.65);opacity:.8}
 .dash-row-copy{display:contents;min-width:0}
-.dash-row .t,.dash-row .s{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dash-row .t{grid-column:2;grid-row:1;font-weight:700}
-.dash-row .s{grid-column:2/-1;font-size:.85rem;color:var(--muted)}
+.dash-row .t{grid-column:2;grid-row:1;font-weight:700;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
+.dash-row .s{grid-column:2/-1;font-size:.85rem;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dash-row .dash-row-when{font-size:.8rem;font-variant-numeric:tabular-nums}
 .dash-row .pill{grid-column:3;grid-row:1;justify-self:end;font-size:.72rem;padding:.12rem .5rem;min-width:0;max-width:9.5rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:375px){

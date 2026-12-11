@@ -5,78 +5,61 @@ const vm = require('node:vm');
 const { renderDinner, baseMeal, first, section, escape, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 const social = fs.readFileSync('planner-social.js', 'utf8');
 const text = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-const facts = html => html.match(/<div class="dinner-fact-row"[\s\S]*?<\/div>/)[0];
-const who = html => html.match(/<section id="dinner-who"[\s\S]*?<\/section>/)[0];
+const date = html => html.match(/<h3 class="dinner-glance-date"[^>]*>([^<]*)<\/h3>/)[1];
+const who = html => html.match(/<ul class="dinner-roster"[\s\S]*?<\/ul>/)[0];
 
-test('PS1/PS4/PS5: host and guest facts and Who stay private at every dinner stage', () => {
-  const stages = [{}, { selectedTime: first }, { selectedTime: first, restaurants: [] },
-    { selectedTime: first, restaurant: 'Cedar 8' },
-    ...['Booked', 'Confirmed', 'In-person booking only'].map(status => ({ selectedTime: first, restaurant: 'Cedar 8', status })),
-    { cancelled: true }, { selectedTime: '2026-01-01T23:00:00.000Z', restaurant: 'Cedar 8' }];
-  for (const organizer of [true, false]) for (const stage of stages) {
-    const meal = baseMeal({ organizer, hostName: 'Chloe PrivateSurname', location: 'District 9',
-      guests: ['PRIVATE_ROSTER', 'OTHER_PLANNED_NAME'], attending: ['PRIVATE_MANUAL'],
-      attendanceResponses: [{ name: 'Allowed name', attendance: 'going' },
-        { name: 'PRIVATE_MAYBE', attendance: 'maybe' }, { name: 'PRIVATE_DECLINE', attendance: 'declined' }], ...stage });
-    for (const field of ['responses', 'joinedCount']) Object.defineProperty(meal, field, { get() { assert.fail('Read ' + field); } });
-    const html = renderDinner(meal), row = facts(html), names = who(html);
-    assert.match(row, /Hosted by Chloe/);
-    assert.doesNotMatch(row, /PrivateSurname|PRIVATE_|OTHER_PLANNED_NAME|vote|decline|answer|attendance/i);
-    assert.match(row, meal.selectedTime ? /data-dinner-date>[^<]*\d/ : /Date to be decided/);
-    if (organizer) {
-      assert.match(row, /2 planned guests/);
-      assert.match(names, /PRIVATE_ROSTER[\s\S]*OTHER_PLANNED_NAME/);
-      assert.doesNotMatch(names, /Allowed name|PRIVATE_MAYBE|PRIVATE_DECLINE/);
-    } else {
-      assert.doesNotMatch(text(row), /\d+\s+(planned|guests?|attendees?|going|responses?|of)\b|planned guests|pending|(?:going|responses?|attendees?)\s*[:(]?\s*\d+|\d+\s*\/\s*\d+/i);
-      assert.doesNotMatch(html, /PRIVATE_ROSTER|OTHER_PLANNED_NAME|PRIVATE_MANUAL|PRIVATE_MAYBE|PRIVATE_DECLINE|planned guests|confirmed attendees|\d+ votes/);
-      assert.doesNotMatch(names, /count|decline|pending|attendance|attendees/i);
-      assert.equal(names.includes('Allowed name'), Boolean(meal.selectedTime && meal.restaurant));
-      assert.doesNotMatch(names, /Allowed name<\/p>.*Going/);
-    }
+test('host and guest detail rosters preserve attendance privacy at every dinner stage', () => {
+  const stages = [{}, {selectedTime:first}, {selectedTime:first,restaurants:[]}, {selectedTime:first,restaurant:'Cedar 8'},
+    ...['Booked','Confirmed','In-person booking only'].map(status=>({selectedTime:first,restaurant:'Cedar 8',status})),
+    {cancelled:true}, {selectedTime:'2026-01-01T23:00:00.000Z',restaurant:'Cedar 8'}];
+  for (const organizer of [true,false]) for (const stage of stages) {
+    const meal=baseMeal({organizer,hostName:'Chloe20 PrivateSurname',location:'District 9',
+      guests:['PRIVATE_ROSTER','OTHER_PLANNED_NAME'],attending:['PRIVATE_MANUAL'],
+      attendanceResponses:[{name:'Allowed name',attendance:'going'},{name:'PRIVATE_MAYBE',attendance:'maybe'},
+        {name:'PRIVATE_DECLINE',attendance:'declined'},{name:'STALE_GOING',attendance:'going',needsReconfirmation:true}],...stage});
+    for(const key of ['responses','joinedCount'])Object.defineProperty(meal,key,{get(){assert.fail('Read '+key);}});
+    const html=renderDinner(meal), roster=who(html);
+    assert.match(roster,/Chloe20<span class="dinner-person-status">Host</);
+    assert.doesNotMatch(roster,/PrivateSurname|PRIVATE_MANUAL|PRIVATE_MAYBE|PRIVATE_DECLINE|STALE_GOING|pending/i);
+    assert.equal(roster.includes('Allowed name'),Boolean(meal.selectedTime&&meal.restaurant));
+    if(organizer) assert.match(roster,/PRIVATE_ROSTER[\s\S]*Invited[\s\S]*OTHER_PLANNED_NAME[\s\S]*Invited/);
+    else assert.doesNotMatch(html,/PRIVATE_ROSTER|OTHER_PLANNED_NAME|PRIVATE_MANUAL|PRIVATE_MAYBE|PRIVATE_DECLINE|planned guests|\d+ votes/);
+    assert.match(date(html), meal.selectedTime?/\d/:/Date to be decided/);
   }
 });
 
-test('PS1: restaurant, place and host digits render verbatim for hosts and guests', () => {
-  for (const organizer of [true, false]) {
-    const meal = baseMeal({ organizer, hostName: 'Chloe20 PrivateSurname', location: 'District 9',
-      restaurant: 'Restaurant 20 Victoria' });
-    const row = facts(renderDinner(meal));
-    assert.match(row, /<span>Restaurant 20 Victoria<\/span>/);
-    assert.match(row, /Hosted by Chloe20<\/span>/);
-    assert.match(facts(renderDinner({ ...meal, restaurant: '' })), /<span>District 9<\/span>/);
+test('restaurant, place and host digits render verbatim for hosts and guests', () => {
+  for(const organizer of [true,false]) {
+    const meal=baseMeal({organizer,hostName:'Chloe20 PrivateSurname',location:'District 9',restaurant:'Restaurant 20 Victoria'});
+    const html=renderDinner(meal);
+    assert.match(html,/<h3 class="dinner-place-name">Restaurant 20 Victoria<\/h3>[\s\S]*District 9/);
+    assert.match(who(html),/Chloe20/);
+    assert.match(renderDinner({...meal,restaurant:''}),/Restaurant to be decided[\s\S]*District 9/);
   }
 });
 
-test('PS1: host planned count uses singular, plural and no zero count', () => {
-  for (const [guests, expected] of [[[], null], [['Alex'], '1 planned guest'],
-    [['Alex', 'Sam'], '2 planned guests'], [['Alex', 'Alex'], '1 planned guest']]) {
-    const row = facts(renderDinner(baseMeal({ organizer: true, guests })));
-    if (expected) assert(row.includes('<span>' + expected + '</span>'));
-    else assert.doesNotMatch(row, /planned guests?/);
+test('host planned names appear once each and have no guessed account handles', () => {
+  for(const [guests,count] of [[[],0],[['Alex'],1],[['Alex','Sam'],2],[['Alex','Alex'],1]]) {
+    const roster=who(renderDinner(baseMeal({organizer:true,guests})));
+    assert.equal((roster.match(/>Invited</g)||[]).length,count);
+    assert.doesNotMatch(roster,/data-profile-handle/);
   }
 });
 
-test('PS2/PS3: jump anchors target stable focusable sections and are never pinned', () => {
-  for (const organizer of [true, false]) for (const cancelled of [true, false]) {
-    const html = renderDinner(baseMeal({ organizer, cancelled }));
-    const nav = html.match(/<nav class="dinner-jumps[\s\S]*?<\/nav>/)[0];
-    const links = [...nav.matchAll(/href="#([^"]+)"/g)].map(match => match[1]);
-    assert.deepEqual(links, ['dinner-who', 'dinner-when', 'dinner-where']);
-    for (const id of links) {
-      assert.equal((html.match(new RegExp('id="' + id + '"', 'g')) || []).length, 1);
-      assert.match(html, new RegExp('<section id="' + id + '"[^>]*tabindex="-1"'));
-    }
-    assert.doesNotMatch(nav, /pinned|sticky|aria-current/);
-    assert.equal((html.match(/\bpinned-action\b/g) || []).length, cancelled ? 0 : 1);
+test('glance, response and footer replace the jump navigation and secondary action cards', () => {
+  for(const organizer of [true,false]) for(const cancelled of [true,false]) for(const selectedTime of [first,'']) {
+    const html=renderDinner(baseMeal({organizer,cancelled,selectedTime,restaurant:'Cedar'}));
+    const positions=['dinner-detail-photo','dinner-glance-date','dinner-place-name','dinner-roster','data-dinner-response','dinner-footer'].map(token=>html.indexOf(token));
+    assert(positions.every((pos,i)=>pos>=0&&(!i||pos>positions[i-1])));
+    assert.doesNotMatch(html,/dinner-jumps|data-action="(?:calendar-refresh|copy-invite|calendar)"|Suggestions|Share your invitation|Preview message/);
+    assert.equal((html.match(/data-action="share"/g)||[]).length,Number(organizer&&!cancelled));
+    assert.equal((html.match(/data-action="cancel-dinner"/g)||[]).length,Number(organizer&&!cancelled));
+    assert.equal((html.match(/data-agent-card/g)||[]).length,Number(organizer&&!cancelled&&!selectedTime));
+    assert.equal((html.match(/\bpinned-action\b/g)||[]).length,cancelled?0:1);
+    assert.equal(html.includes('data-action="copy-cancellation"'),cancelled);
+    assert.equal(html.includes('<summary>Edit plan</summary>'),organizer&&!cancelled);
+    assert.doesNotMatch(html,/<details class="organizer-details" open/);
   }
-  let handler, prevented = false, scrolled = false, focused = false;
-  const target = { scrollIntoView() { scrolled = true; }, focus() { focused = true; } };
-  const context = vm.createContext({ document: { addEventListener(_, fn) { handler = fn; } },
-    panel: { querySelector(selector) { assert.equal(selector, '#dinner-who'); return target; } } });
-  vm.runInContext(section(planner, "document.addEventListener('click', event=>{", "\npanel.addEventListener('submit'"), context);
-  handler({ target: { closest: () => ({ tagName: 'A', getAttribute: () => '#dinner-who' }) }, preventDefault() { prevented = true; } });
-  assert(prevented && scrolled && focused, 'Keyboard-activated links move focus without replacing the dinner URL');
 });
 
 function homeHarness(meals = []) {
@@ -219,7 +202,10 @@ test('OB2: prompt, Settings and privacy page agree about free/busy, storage and 
     assert.match(source, /deleted after the dinner|deletes it after the dinner/);
   }
   assert.doesNotMatch(privacy, /overlapping event titles|Individual poll choices are visible to the organizer|organizer can see each guest/);
-  assert.match(planner, /\$\{calendarOnboardingMarkup\(\)\}[\s\S]*\$\{calendarDinnerMarkup\(meal\)\}/);
+  assert.match(planner, /\$\{calendarOnboardingMarkup\(\)\}/);
+  const detail = renderDinner(baseMeal({selectedTime:first, restaurant:'Cedar'}));
+  assert.match(detail, /data-calendar-dinner/);
+  assert.doesNotMatch(detail, /calendar-onboarding/);
 });
 
 test('OB2: storage failures still allow an offer to be dismissed for this page', () => {

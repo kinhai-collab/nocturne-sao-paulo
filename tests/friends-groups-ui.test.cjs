@@ -325,7 +325,7 @@ test('dashboard invitations use title without the host name and Open goes to the
 test('invite hash after sign-in performs membership lookup and preview, with no join until explicit Join',async()=>{
   const h=harness({'invitation-member':{id:null},join:{id:id(90),connected:true},list:[baseMeal({id:id(90)})]});
   h.context.invite=id(70);
-  Object.assign(h.context,{loadCalendarStatus:async()=>{},calendarQueueAt:Date.now(),calendarNotice:'',});
+  Object.assign(h.context,{loadCalendarStatus:async()=>{},queueCalendarRefresh() {},calendarNotice:''});
   vm.runInContext(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),h.context);
   await h.context.finishSignIn();
   assert(h.calls.some(call=>call.action==='invitation-member'));
@@ -354,7 +354,7 @@ test('signed-out invite returns after sign-in to an explicit Join, then sends co
   assert.equal(signIns,1);
   assert(!h.calls.some(call=>call.action==='join'));
   h.context.credential='session-after-signin';
-  Object.assign(h.context,{loadCalendarStatus:async()=>{},calendarQueueAt:Date.now(),calendarNotice:''});
+  Object.assign(h.context,{loadCalendarStatus:async()=>{},queueCalendarRefresh() {},calendarNotice:''});
   vm.runInContext(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),h.context);
   await h.context.finishSignIn();
   assert.equal(h.context.invite,id(70));
@@ -413,14 +413,15 @@ test('connected:true alone yields a quiet dismissible receipt; false and absent 
 test('the host sees invited, joined and declined guests in Who and can edit invitations',async()=>{
   const h=harness({'targets-list':[{...people[0],state:'joined'},{...people[1],state:'invited'},
     {...people[2],state:'declined'},{state:'declined'}]});
-  const slot={isConnected:true,innerHTML:''};
-  h.panel.querySelector=selector=>selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
+  const slot={isConnected:true,innerHTML:''}, roster={isConnected:true,innerHTML:''};
+  vm.runInContext(section(planner,'function goingSummary(', '\nfunction dinnerAvatarRow('),h.context);
+  h.panel.querySelector=selector=>selector==='.dinner-roster'?roster:selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
   const host=baseMeal({organizer:true});h.context.activeMeal=host;
   await h.context.loadDinnerTargets(host);
-  assert.match(slot.innerHTML,/Friend 01 · Joined/);assert.match(slot.innerHTML,/Friend 02 · Invited/);
-  assert.match(slot.innerHTML,/Friend 03 · Can’t make it/);
-  assert.match(slot.innerHTML,/Enkai member · Can’t make it/);
-  assert.doesNotMatch(slot.innerHTML,privateFields);
+  for (const [name,status] of [['Friend 01','Joined'],['Friend 02','Invited'],['Friend 03','Can’t make it'],['Enkai member','Can’t make it']]) {
+    assert(roster.innerHTML.includes(name+'<span class="dinner-person-status">'+status+'</span>'));
+  }
+  assert.doesNotMatch(roster.innerHTML,privateFields);
   await h.context.editDinnerTargets();await new Promise(resolve=>setImmediate(resolve));
   await h.context.submitSocialForm({dataset:{form:'social-targets',id:host.id},querySelector:()=>h.picker},{});
   assert.deepEqual(h.calls.find(call=>call.action==='targets-set').payload,{mealId:host.id,targets:people.slice(0,3).map(p=>p.id)});
@@ -428,7 +429,7 @@ test('the host sees invited, joined and declined guests in Who and can edit invi
   await h.context.loadDinnerTargets({...host,organizer:false});assert.equal(h.calls.length,before);
   assert.equal(h.context.targetsMarkup({...host,organizer:false}),'');
   assert.doesNotMatch(renderDinner(baseMeal()),/Invited in Enkai|social-targets/);
-  assert.match(renderDinner(host),/<h3>Who<\/h3>(?:(?!<\/section>)[\s\S])*Invited in Enkai/);
+  assert.match(renderDinner(host),/Who’s coming[\s\S]*dinner-roster[\s\S]*Edit plan[\s\S]*data-social-targets/);
 });
 
 test('report explains every reason, protects identity, and offers blocking only after success',async()=>{

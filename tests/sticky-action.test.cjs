@@ -12,11 +12,11 @@ const privateCopy = /\d+\s+of\s+\d+|Chloe|Private peer|987|\b(?:counts?|votes?|l
 test('every actionable dinner stage has one private pinned primary, with response forms taking priority', () => {
   const cases = [
     [{ organizer: true }, 'choosing-date', 'Share invitation'],
-    [{ organizer: true, hasOtherResponses: true }, 'choosing-date', 'Pick the date'],
+    [{ organizer: true, hasOtherResponses: true }, 'choosing-date', 'Share invitation'],
     [{ organizer: true, selectedTime: first }, 'choosing-restaurant', 'Share invitation'],
-    [{ organizer: true, selectedTime: first, hasOtherResponses: true }, 'choosing-restaurant', 'Pick the restaurant'],
-    [{ organizer: true, selectedTime: first, restaurants: [] }, 'needs-restaurant-options', 'Find a place'],
-    [{ organizer: true, selectedTime: first, restaurant: 'Cedar' }, 'reservation-needed', 'Record your reservation'],
+    [{ organizer: true, selectedTime: first, hasOtherResponses: true }, 'choosing-restaurant', 'Share invitation'],
+    [{ organizer: true, selectedTime: first, restaurants: [] }, 'needs-restaurant-options', 'Share invitation'],
+    [{ organizer: true, selectedTime: first, restaurant: 'Cedar' }, 'reservation-needed', 'Share invitation'],
     ...['Booked', 'Confirmed', 'In-person booking only'].map(status => [
       { organizer: true, selectedTime: first, restaurant: 'Cedar', status }, 'confirmed', 'Share invitation']),
     [{ organizer: false }, 'choosing-date', 'Save availability'],
@@ -37,12 +37,14 @@ test('every actionable dinner stage has one private pinned primary, with respons
     assert.doesNotMatch(pinned[0], privateCopy);
     assert.doesNotMatch(pinned[0], /PRIVATE_TIME|answers|responses/i);
     if (meal.organizer) {
-      assert.equal(label, dinner.nextAction.label);
+      assert.match(pinned[0], /data-action="share"/);
+      assert.equal((html.match(/data-action="share"/g) || []).length, 1);
+      assert.equal((html.match(/data-action="cancel-dinner"/g) || []).length, 1);
       assert.doesNotMatch(html, /sticky-actions/);
     } else {
       assert.match(pinned[0], /sticky-actions/);
       assert.doesNotMatch(html, /dinner-action|data-action="dinner-next"/);
-      assert.doesNotMatch(html.match(/<section class="dinner-next-step[\s\S]*?<\/section>/)[0], privateCopy);
+      assert.doesNotMatch(html, /data-action="share"|data-action="cancel-dinner"/);
     }
   }
 });
@@ -62,14 +64,16 @@ test('receipts pin the existing edit action, then yield to the response submit w
   }
 });
 
-test('cancelled, past and guests with nothing to respond to have no pinned action', () => {
+test('cancelled dinners and guests with no response available have no pinned action', () => {
   for (const organizer of [true, false]) for (const receipt of [true, false]) {
     for (const overrides of [{ cancelled: true }, { selectedTime: '2026-01-01T23:00:00.000Z', restaurant: 'Cedar' }]) {
       const meal = baseMeal({ organizer, ...overrides });
       assert.equal(derive(meal, { now: '2026-11-26' }).nextAction, null);
       const html = renderDinner(meal, receipt);
-      assert.equal(bars(html).length, 0);
-      assert.equal(primaryCount(html), 0);
+      const hostCanShare = organizer && !meal.cancelled;
+      assert.equal(bars(html).length, Number(hostCanShare));
+      assert.equal(primaryCount(html), Number(hostCanShare));
+      if (hostCanShare) assert.match(bars(html)[0], /data-action="share">Share invitation/);
       assert.doesNotMatch(html, /data-form="respond"/);
     }
   }
@@ -78,20 +82,18 @@ test('cancelled, past and guests with nothing to respond to have no pinned actio
   assert.equal(bars(renderDinner(waiting)).length, 0);
 });
 
-test('pinned dinner buttons dispatch the same next actions as the previous inline button', () => {
-  const actions = [];
-  const field = { focus: () => actions.push('focus') };
-  const details = { open: false, scrollIntoView() {}, querySelector: selector => { actions.push(selector); return field; } };
-  const context = vm.createContext({ activeMeal: {}, dinnerState: () => context.dinner,
-    shareInvitation: () => actions.push('share'), openGroupFinder: () => actions.push('find-place'),
-    panel: { querySelector: () => details }, responseReceipt: 'receipt', mealDetails: () => actions.push('respond') });
+test('the guest receipt action reopens and focuses the response form for the same dinner', () => {
+  const calls = [], meal = baseMeal({organizer:false});
+  const form = {scrollIntoView: () => calls.push('scroll'), querySelector: selector => {
+    assert.equal(selector, 'input'); return {focus: () => calls.push('focus')};
+  }};
+  const context = vm.createContext({ activeMeal: meal, dinnerState: () => ({nextAction: {id: 'respond'}}),
+    panel: {querySelector: selector => {assert.equal(selector, '[data-form=respond]'); return form;}},
+    responseReceipt: meal.id, mealDetails: selected => {assert.equal(selected, meal); calls.push('respond');} });
   vm.runInContext(section(planner, 'function dinnerNext(', '\nfunction dinnerNextMarkup('), context);
-  for (const [id, expected] of [['share-invitation', 'share'], ['find-place', 'find-place'],
-    ['pick-date', '[name=selectedTime]'], ['pick-restaurant', '[name=restaurant]'], ['record-reservation', '[name=status]']]) {
-    context.dinner = { nextAction: { id } };
-    context.dinnerNext();
-    assert(actions.includes(expected));
-  }
+  context.dinnerNext();
+  assert.equal(context.responseReceipt, '');
+  assert.deepEqual(calls, ['respond','scroll','focus']);
 });
 
 test('landing pins Join or Sign in to join directly below its pre-join disclosure; unavailable invites stay neutral', () => {

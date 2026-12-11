@@ -49,7 +49,7 @@ function mountPlanner(h, {signedIn = false, restore = Promise.resolve(), member 
     pendingMealId: 'previous-dinner', activeMeal: null, guideBooking: null, calendarNotice: null,
     state: {meals}, root: {}, panel: {open: false, close() { this.open = false; }},
     savedSession: () => null, restoreSession: () => restore, microsoftFlowKey: 'ms-flow',
-    openSignIn: false, calendarQueueAt: Date.now(), render: noop, persistOpenDraft: noop,
+    openSignIn: false, queueCalendarRefresh: noop, render: noop, persistOpenDraft: noop,
     clearSocialData: noop, clearAccountPlaceLists: noop, startNotifications: noop, loadCalendarStatus: noop,
     refresh: noop, loadAccountPlaceLists: noop, loadSocialInvitations: noop, loadDinnerPhoto: noop,
     mealDetails: meal => opened.push(meal.id), show: (title, html) => panels.push({title, html}),
@@ -64,7 +64,7 @@ function mountPlanner(h, {signedIn = false, restore = Promise.resolve(), member 
   h.run(section(mobile, 'async function loadInvitation()', 'async function joinInvitation('));
   h.run(section(planner, 'async function finishSignIn()', 'async function getMicrosoftClient()'));
   h.run(section(planner, 'function chooseSignIn()', 'async function startSignIn('));
-  h.run(section(planner, 'restoringSignIn=Boolean(', 'function downloadCalendar('));
+  h.run(planner.slice(planner.indexOf('restoringSignIn=Boolean(')));
   return {opened, panels};
 }
 

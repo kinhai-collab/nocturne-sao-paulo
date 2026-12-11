@@ -60,6 +60,7 @@ function storeSession(token, persistent) {
   const saved = JSON.stringify({ token, provider, persistent });
   forgetSession();
   (persistent ? localStorage : sessionStorage).setItem(persistent ? rememberedSessionKey : tabSessionKey, saved);
+  if (panel.dinnerRefresh && token !== panel.dinnerRefresh.session) stopDinnerRefresh();
   credential = token;
 }
 async function nativeSignIn(selectedProvider, persistent, linking = false) {
@@ -120,6 +121,7 @@ async function signOut() {
   if (revokeError) message('Signed out on this browser. ' + revokeError);
 }
 function clearSignedInView() {
+  if (panel.dinnerRefresh) stopDinnerRefresh();
   clearSocialData();
   clearAccountPlaceLists();
   activeMeal=null;
@@ -196,6 +198,7 @@ async function plannerRequest(action, payload) {
   const data = await response.json().catch(() => ({}));
   if (response.ok && action === 'list' && !Array.isArray(data)) throw Error('Could not load your meals.');
   if (response.status === 401 && !action.startsWith('profile-') && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
+    if (panel.dinnerRefresh) stopDinnerRefresh();
     if (credential === savedSession()?.token) forgetSession();
     credential = '';
     restoringSignIn = false;
@@ -217,20 +220,24 @@ async function plannerRequest(action, payload) {
   }
   return data;
 }
-async function refresh(inBackground = false, canApply) {
+async function refresh(inBackground = false, canApply, paint) {
   const currentCredential = credential;
   const request = ++mealRefreshId;
   const meals = await api('list');
   if (credential !== currentCredential || (inBackground && requestInFlight) ||
       (canApply && (request !== mealRefreshId || !canApply()))) return false;
   state.meals = meals;
-  if (typeof plannerAi !== 'undefined') plannerAi.refreshDinner();
   lastMealRefresh = Date.now();
   restoringSignIn = false;
-  render();
+  if (paint) paint(meals);
+  else {
+    if (typeof plannerAi !== 'undefined') plannerAi.refreshDinner();
+    render();
+  }
   return true;
 }
 let mealRefreshId = 0;
+let lastDashboardRefreshAttempt = 0;
 function dashboardCanRefresh() {
   return credential && !restoringSignIn && !signingIn && !invite && !document.hidden &&
     !panel.open && view === 'dashboard' && !document.querySelector('dialog[open], #planner form');
@@ -241,9 +248,9 @@ async function refreshOnReturn(manual = false) {
     if (manual) message('Finishing another request. Try Refresh again in a moment.');
     return;
   }
-  if (!manual && Date.now() - lastMealRefresh < 30_000) return;
+  if (!manual && Date.now() - Math.max(lastMealRefresh, lastDashboardRefreshAttempt) < 30_000) return;
   const session = credential;
-  lastMealRefresh = Date.now();
+  lastDashboardRefreshAttempt = Date.now();
   dashboardRefreshing = true;
   paintDashboardRefresh();
   try {
@@ -261,6 +268,7 @@ async function refreshOnReturn(manual = false) {
 }
 // Check for existing requests before the calendar and notification visibility handlers start theirs.
 document.addEventListener('visibilitychange', () => {
+  if (panel.dinnerRefresh) { dinnerRefreshVisibilityChanged(); return; }
   if (document.hidden) return;
   refreshOnReturn();
   const id = root.querySelector('.next-up.no-photo')?.dataset.id;
@@ -295,7 +303,7 @@ async function finishSignIn() {
     throw error;
   }
   if (credential !== session) return;
-  if(Date.now()-calendarQueueAt>60000){calendarQueueAt=Date.now();api('calendar-refresh').catch(()=>{});}
+  queueCalendarRefresh();
   if(calendarNotice) {
     const clean=new URL(location.href);clean.searchParams.delete('calendar');history.replaceState(history.state,'',clean);
     message(calendarNoticeMessage(calendarNotice));
@@ -553,6 +561,7 @@ function message(text) {
   if (!panel.open) noticeTimer = setTimeout(() => { target.textContent = ''; }, 6500);
 }
 function show(title, body, preserveDeviceSheet = false) {
+  if (panel.dinnerRefresh) stopDinnerRefresh();
   if(typeof notificationScreen!=='undefined'&&title!=='Notifications')notificationScreen=false;
   if (!preserveDeviceSheet) deviceSheet = null;
   panel.innerHTML = `<div class="panel-heading row spread"><h2 id="panel-title">${escape(title)}</h2><button type="button" data-action="close" aria-label="Close">×</button></div><p class="dialog-notice" role="status"></p>${body}`;
@@ -607,7 +616,10 @@ function card(meal, variant = 'row') {
   const participation = isPolling(meal)
     ? (summary.invited ? `${summary.invited} invited` : 'Voting open')
     : `${summary.going} going`;
-  const descriptor = [cuisine.key !== 'dinner' && cuisine.label, area, participation].filter(Boolean).join(' · ');
+  const areaWords = (area || '').match(/[\p{L}\p{M}\p{N}]+/gu) || [];
+  const showCuisine = cuisine.key !== 'dinner' && !areaWords.some(word =>
+    word.localeCompare(cuisine.label, 'en', {sensitivity: 'base'}) === 0);
+  const descriptor = [showCuisine && cuisine.label, area, participation].filter(Boolean).join(' · ');
   const descriptorId = 'meal-summary-' + escape(meal.id);
   const pollHost = variant === 'poll' && !meal.hostRemoved ? '<span class="s">Hosted by '+
     socialPersonLabel(String(meal.hostName || 'Host').trim().split(/\s+/)[0],meal.hostProfile,{preserveLabel:true})+'</span>' : '';
@@ -928,6 +940,7 @@ function closeRestaurantBrowser() {
   persistOpenDraft();
   panel.scrollTop = previous.scrollTop;
   panel.querySelector('[data-action=browse-restaurants], [data-action=suggest-restaurant]')?.focus({ preventScroll: true });
+  if (panel.querySelector('.dinner-detail') && activeMeal) startDinnerRefresh(activeMeal);
 }
 
 const cuisineSuggestions = ['Sushi','Italian','Japanese','French','Korean','Thai','Chinese','Cantonese','Dim sum','Brazilian','Canadian','Seafood','Barbecue','Mexican','Pizza','Steakhouse'];
@@ -1072,7 +1085,7 @@ function agentHistoryMarkup(meal, thread) {
       '<p>'+(t.status==='checking'?'Checking...':'No time found yet')+'</p>')+'</article>').join('');
 }
 function agentCard(meal, dinner) {
-  if(!meal.organizer||meal.cancelled)return '';
+  if(!meal.organizer||meal.cancelled||meal.selectedTime)return '';
   const thread=agentConversations.get(meal.id)||{}, result=agentChecks.get(meal.id)||dinner.agentResult;
   const status=result?.status, works=status==='works'&&meal.times.includes(result.proposedTime);
   const text=status==='checking'?'Checking...':status==='waiting'?'Waiting for more guests to join before Enkai can check.':
@@ -1091,7 +1104,7 @@ function agentCard(meal, dinner) {
     '<div data-agent-history>'+agentHistoryMarkup(meal,thread)+'</div></section>';
 }
 async function loadAgentConversation(meal, force=false) {
-  if(!meal?.organizer||!credential||typeof api!=='function')return;
+  if(!meal?.organizer||meal.selectedTime||meal.cancelled||!credential||typeof api!=='function')return;
   const previous=agentConversations.get(meal.id)||{};
   if(previous.loading||(!force&&previous.version===meal.version&&previous.loaded))return;
   const session=credential;
@@ -1216,35 +1229,31 @@ function pollTallies(meal, dinner) {
 }
 
 function dinnerNext() {
-  const dinner=dinnerState(activeMeal), action=dinner.nextAction;
-  if(!action)return;
-  if(action.id==='share-invitation'){shareInvitation();return;}
-  if(action.id==='find-place'){openGroupFinder();return;}
-  if(action.id==='respond'){
-    responseReceipt='';mealDetails(activeMeal);
-    const form=panel.querySelector('[data-form=respond]');
-    form?.scrollIntoView({block:'start'});form?.querySelector('input')?.focus({preventScroll:true});return;
+  const action = dinnerState(activeMeal).nextAction;
+  if (activeMeal.organizer || activeMeal.cancelled || !action) return;
+  if (action.id !== 'respond' && responseReceipt !== activeMeal.id) {
+    panel.querySelector('.dinner-glance')?.scrollIntoView({block:'start'});
+    return;
   }
-  if(action.id==='view-plan'){
-    const details=panel.querySelector('.guest-details');if(details){details.open=true;details.scrollIntoView({block:'start'});}return;
-  }
-  const details=panel.querySelector('.organizer-details');
-  if(!details)return;
-  details.open=true;
-  const name=action.id==='pick-date'?'selectedTime':action.id==='pick-restaurant'?'restaurant':'status';
-  const field=details.querySelector('[name='+name+']');
-  details.scrollIntoView({block:'start'});field?.focus({preventScroll:true});
+  responseReceipt = '';
+  mealDetails(activeMeal);
+  const form = panel.querySelector('[data-form=respond]');
+  form?.scrollIntoView({block:'start'});
+  form?.querySelector('input')?.focus({preventScroll:true});
 }
 function dinnerNextMarkup(meal, dinner, formRendered, receiptRendered) {
-  const action=dinner.nextAction;
-  if(!action)return '';
-  const prompt=action.id==='respond' && formRendered;
-  const label=prompt
-    ? finalPlan(meal)?'Your turn: send your RSVP':'Your turn: pick the times and places that work for you'
-    : action.id==='respond' && receiptRendered?'Change my response':action.label;
-  return '<section class="dinner-next-step stack'+(prompt?'':' dinner-action pinned-action')+'" aria-label="Your next step">'+
-    (prompt?'<p>'+escape(label)+'</p>':'<button type="button" class="primary" data-action="dinner-next">'+escape(label)+'</button>')+
-    (action.hint?'<small>'+escape(action.hint)+'</small>':'')+'</section>';
+  if (meal.cancelled) return '';
+  let label, action;
+  if (meal.organizer) {
+    label = 'Share invitation';
+    action = 'share';
+  } else {
+    if (!dinner.nextAction || formRendered) return '';
+    label = receiptRendered ? 'Change my response' : dinner.nextAction.label;
+    action = 'dinner-next';
+  }
+  return '<section class="dinner-next-step dinner-action pinned-action" aria-label="Your next step">'+
+    '<button type="button" class="primary" data-action="'+action+'">'+escape(label)+'</button></section>';
 }
 function guardDinnerPrimaryAction(dinner) {
   // The response submit owns the next step while its form is open. Otherwise
@@ -1252,18 +1261,132 @@ function guardDinnerPrimaryAction(dinner) {
   const detail=panel.querySelector('.dinner-detail');
   if(!detail)return;
   const owner=(dinner.nextAction?.id==='respond'?detail.querySelector('.guest-response button[type=submit]'):null) ||
-    detail.querySelector('[data-action=dinner-next]');
+    detail.querySelector('[data-action=dinner-next], [data-action=share]');
   for(const button of detail.querySelectorAll('.primary')) {
     if(button!==owner)button.classList.remove('primary');
   }
 }
-function dinnerFactRow(meal) {
-  const host = String(meal.hostName || '').trim().split(/\s+/)[0] || 'Your host';
-  const plannedCount = meal.organizer ? new Set(meal.guests || []).size : 0;
-  return `<div class="dinner-fact-row" aria-label="Dinner facts"><span>${meal.hostRemoved ? 'The host has removed the app.' : 'Hosted by '+socialPersonLabel(host,meal.hostProfile,{preserveLabel:true})}</span>
-    <span data-dinner-date>${meal.selectedTime ? escape(mealDateTime(meal.selectedTime, meal)) : 'Date to be decided'}</span>
-    ${meal.restaurant || meal.location ? '<span>'+escape(meal.restaurant || meal.location)+'</span>' : ''}
-    ${plannedCount ? '<span>'+plannedCount+' planned '+(plannedCount === 1 ? 'guest' : 'guests')+'</span>' : ''}</div>`;
+function dinnerDateMarkup(meal) {
+  const when = dinnerWhenParts(meal);
+  const local = localTimeNote(meal);
+  return `<h3 class="dinner-glance-date" data-dinner-date>${escape(when.full)}</h3>
+    ${local ? '<div class="dinner-when-note"><small>'+escape(durationLabel(meal.duration))+' · '+escape(destinationLabel(meal))+'</small>'+local+'</div>' : ''}
+    ${meal.organizer && meal.selectedTime && hostChoices.get(meal.id)===meal.selectedTime ? '<small>Host choice</small>' : ''}
+    ${!meal.timeZone && !meal.hostRemoved ? '<small>Your host needs to confirm the destination time zone for this existing plan.</small>' : ''}
+    ${calendarDinnerMarkup(meal)}`;
+}
+function dinnerPlaceMarkup(meal) {
+  const save = finalPlan(meal) ? privateSaveControl({name:meal.restaurant,location:meal.location,placeId:(meal.venues||[]).find(v=>v.name===meal.restaurant)?.placeId}) : '';
+  return `<h3 class="dinner-place-name">${escape(meal.restaurant || 'Restaurant to be decided')}</h3>
+    ${meal.location ? '<p>'+escape(meal.location)+'</p>' : ''}
+    ${meal.restaurant ? '<div class="dinner-place-links"><a href="'+escape(venueMaps(meal.restaurant,meal))+'" target="_blank" rel="noopener">Directions ↗</a>'+save+'</div>' : ''}`;
+}
+function detailPhotoMarkup(meal, cachedOnly = false) {
+  const cuisine = cuisineFor(meal, meal.restaurant && guideVenue(meal.restaurant,meal.location));
+  return `<div class="dinner-detail-photo" style="--cuisine-color:${cuisine.color}"><span class="detail-cuisine-tile" aria-hidden="true">${cuisine.emoji}</span>${dinnerPhotoMarkup(meal, {detail:true, cachedOnly})}</div>`;
+}
+function dinnerResponseMarkup(meal, dinner) {
+  if (meal.cancelled || dinner.stage === 'past') return '';
+  if (responseReceipt===meal.id && !meal.myVote?.needsReconfirmation) return receiptView(meal, Boolean(meal.organizer));
+  return !meal.organizer || isPolling(meal) ? responseForm(meal) : '';
+}
+function dinnerResponseStatus(meal) {
+  if (meal.organizer || meal.cancelled) return '';
+  return finalPlan(meal)
+    ? 'Your RSVP: '+escape(meal.myVote?.needsReconfirmation?'Please reconfirm':attendanceLabels[meal.myVote?.attendance]||'Not sent yet')
+    : 'Availability: '+(availabilitySaved(meal.myVote)?'Saved':'Not sent yet');
+}
+function cancellationBanner(meal) {
+  return meal.cancelled ? '<section class="cancelled-banner stack" role="status"><strong>This dinner has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>' : '';
+}
+function dinnerFooter(meal) {
+  return meal.organizer && !meal.cancelled ? '<button type="button" data-action="cancel-dinner">Cancel dinner</button>' : dinnerReportButton(meal);
+}
+function repaintDinnerDetail(previousMeal, meal) {
+  if (meal.cancelled || !meal.organizer || meal.hostRemoved) panel.querySelector('dialog.invite-sheet[open]')?.close();
+  const detail = panel.querySelector('.dinner-detail');
+  if (!detail) return;
+  // Compare projected markup, not the live DOM. A loaded profile, checked radio,
+  // calendar result, or expanded disclosure can legitimately differ from its HTML.
+  function update(selector, before, after) {
+    const slot = detail.querySelector(selector);
+    if (slot && before !== after) slot.innerHTML = after;
+  }
+  const previous = dinnerState(previousMeal), current = dinnerState(meal);
+  const lostHostAccess = previousMeal.organizer && !meal.organizer;
+  update('[data-host-removed]', previousMeal.hostRemoved ? 'The host has removed the app.' : '', meal.hostRemoved ? 'The host has removed the app.' : '');
+  if (meal.hostRemoved) detail.querySelector('.connection-receipt')?.remove();
+  if (lostHostAccess) {
+    // Detach every host-only projection before a pending host lookup can paint.
+    for (const selector of ['.organizer-details', '.poll-tallies', '[data-agent-card]']) {
+      detail.querySelector(selector)?.remove();
+    }
+    const diets = detail.querySelector('[data-dinner-diets]');
+    if (diets) diets.outerHTML = '<details class="dinner-diet" data-lazy-diet><summary>Diet &amp; allergies</summary>'+dietCardMarkup()+'</details>';
+  }
+  update('.dinner-glance-when', dinnerDateMarkup(previousMeal), dinnerDateMarkup(meal));
+  update('.dinner-glance-where', dinnerPlaceMarkup(previousMeal), dinnerPlaceMarkup(meal));
+  const roster = detail.querySelector('.dinner-roster');
+  if (roster) {
+    const targets = roster.dinnerTargets || [];
+    if (lostHostAccess) delete roster.dinnerTargets;
+    const before = dinnerRosterMarkup(previousMeal, targets), after = dinnerRosterMarkup(meal, roster.dinnerTargets);
+    if (before !== after) {
+      roster.innerHTML = after;
+      loadSocialProfiles(roster, {cachedOnly:true});
+    }
+  }
+  update('[data-dinner-status]', statusPill(previous.statusLabel), statusPill(current.statusLabel));
+  update('[data-response-status]', dinnerResponseStatus(previousMeal), dinnerResponseStatus(meal));
+  update('[data-cancellation]', cancellationBanner(previousMeal), cancellationBanner(meal));
+  update('.dinner-footer', dinnerFooter(previousMeal), dinnerFooter(meal));
+  detail.classList.toggle('is-cancelled', Boolean(meal.cancelled));
+  const response = detail.querySelector('[data-dinner-response]');
+  const form = response?.querySelector('form');
+  if (lostHostAccess || (!form?.dataset.edited && !form?.contains(document.activeElement))) {
+    update('[data-response-body]', dinnerResponseMarkup(previousMeal,previous), dinnerResponseMarkup(meal,current));
+  }
+  // A cancelled or finished dinner cannot accept a vote. Retain drafts in the DOM.
+  response.hidden = Boolean(meal.cancelled || current.stage==='past');
+  const action = detail.querySelector('[data-detail-action]');
+  const next = dinnerNextMarkup(meal,current,Boolean(response.querySelector('form')),responseReceipt===meal.id);
+  if (action.dinnerAction !== next) {
+    action.innerHTML = next;
+    action.dinnerAction = next;
+    syncPinnedActionLayout();
+  }
+  if (previousMeal.restaurant !== meal.restaurant || previousMeal.location !== meal.location) {
+    // A poll tick uses only the bundled photo or the already populated cache.
+    const hero = detail.querySelector('.dinner-detail-photo');
+    const currentSource = hero.querySelector('img')?.getAttribute('src');
+    const nextImage = dashboardDinnerPhoto(meal, meal.restaurant && guideVenue(meal.restaurant,meal.location));
+    const placeId = plan => plan.venues?.find(place => place.name === plan.restaurant)?.placeId;
+    const sameLivePlace = hero.querySelector('[data-live-dinner-photo]') && placeId(meal) && placeId(meal)===placeId(previousMeal);
+    if (!currentSource || (nextImage ? currentSource !== nextImage.url : !sameLivePlace)) {
+      hero.outerHTML = detailPhotoMarkup(meal, true);
+    }
+  }
+  const agent = detail.querySelector('[data-agent-card]');
+  if (agent && (meal.cancelled || meal.selectedTime || !meal.organizer)) agent.hidden = true;
+  const edit = detail.querySelector('.organizer-details');
+  if (edit && (!meal.organizer || meal.cancelled)) edit.hidden = true;
+}
+function dinnerManageForm(meal,dinner) {
+  const tally = (key, val) => dinner.tallies[key].find(row=>row.value===val)?.count || 0;
+  const options = meal.times.map(t=>`<option value="${escape(t)}" ${t===meal.selectedTime?'selected':''}>${escape(mealDateTime(t,meal))}</option>`).join('');
+  const restaurants = meal.restaurants.map(r=>`<option value="${escape(r)}" ${r===meal.restaurant?'selected':''}>${escape(r)} · ${tally('restaurants',r)} votes</option>`).join('');
+  return `<form class="stack" data-form="manage" data-version="${escape(meal.version)}"><p class="muted">Choose the group’s date and restaurant, then record the reservation separately.</p>
+      ${timeZoneSelector(meal.timeZone||EnkaiTime.guessZone(meal.location))}
+      <label>Dinner date<select name="selectedTime"><option value="">Keep polling</option>${options}</select></label>
+      <details><summary>Add or change the time</summary>${timeInput('','newTime',false)}<label class="option"><input type="checkbox" name="useNewTime"><span>Use this as the dinner time</span></label></details>
+      <label>Restaurant<select name="restaurant"><option value="">Decide later</option>${restaurants}</select></label>
+      ${dinner.stage==='needs-restaurant-options'?'<button type="button" data-action="group-finder">Find a place</button>':''}
+      ${meal.selectedTime&&!meal.restaurant?restaurantPicker():''}
+      <label>Restaurant reservation<select name="status">${statuses.map(s=>`<option value="${s}" ${s===meal.status?'selected':''}>${EnkaiDinnerState.reservationLabels[s]}</option>`).join('')}</select></label>
+      <small>Enkai doesn’t make restaurant reservations. Update this after contacting the restaurant.</small>
+      <label class="option"><input type="checkbox" name="calendarEnabled" ${meal.calendarEnabled?'checked':''}><span>Send and update calendar invitations for this dinner</span></label><small>A connected organizer calendar is needed. Changing the time asks guests to confirm again. Turning this off cancels the calendar invitation.</small>
+      <details><summary>Additional attendees</summary><label>Names without an app RSVP<input name="attending" maxlength="500" value="${escape(meal.attending.join(', '))}"></label></details>
+      <button type="submit">Save plan</button></form>`;
 }
 function mealDetails(meal) {
   if (!meal) {
@@ -1273,73 +1396,40 @@ function mealDetails(meal) {
   if (meal.hostRemoved) meal = {...meal, organizer:false};
   activeMeal = meal;
   setMealAddress(meal.id);
-  const vote = meal.myVote || { times: [], restaurants: [] };
   const dinner = dinnerState(meal);
-  const receiptRendered = !meal.cancelled && responseReceipt===meal.id && !meal.myVote?.needsReconfirmation;
-  const responseMarkup = ['cancelled','past'].includes(dinner.stage)?'':receiptRendered?receiptView(meal, dinner.nextAction?.id!=='respond'):
-    !meal.organizer||isPolling(meal)?responseForm(meal):'';
-  const formRendered = responseMarkup.includes('data-form="respond"');
-  const tally = (key, val) => dinner.tallies[key].find(row=>row.value===val)?.count || 0;
-  const options = meal.times.map(t=>`<option value="${escape(t)}" ${t===meal.selectedTime?'selected':''}>${escape(mealDateTime(t,meal))}</option>`).join('');
-  const restaurants = meal.restaurants.map(r=>`<option value="${escape(r)}" ${r===meal.restaurant?'selected':''}>${escape(r)} · ${tally('restaurants',r)} votes</option>`).join('');
-  const responses = (meal.attendanceResponses || []).filter(response=>response.attendance==='going');
-  show(meal.title, `<div class="stack dinner-detail">
-    <div class="dinner-hero dinner-facts">
-      ${dinnerFactRow(meal)}
-      ${dinnerPhotoMarkup(meal)}
-      <p>${statusPill(dinner.statusLabel)}</p>
-      ${meal.organizer?'':`<small>${finalPlan(meal)?'Your RSVP: '+escape(meal.myVote?.needsReconfirmation?'Please reconfirm':attendanceLabels[meal.myVote?.attendance]||'Not sent yet'):'Availability: '+(availabilitySaved(meal.myVote)?'Saved':'Not sent yet')}</small>`}
+  const responseMarkup = dinnerResponseMarkup(meal,dinner);
+  const primary = dinnerNextMarkup(meal,dinner,responseMarkup.includes('data-form="respond"'),responseReceipt===meal.id);
+  show(meal.title, `<div class="stack dinner-detail${meal.cancelled?' is-cancelled':''}">
+    ${detailPhotoMarkup(meal)}
+    <div data-cancellation>${cancellationBanner(meal)}</div>
+    <div class="dinner-glance">
+      <section class="dinner-glance-when" aria-label="Dinner date and time">${dinnerDateMarkup(meal)}</section>
+      <section class="dinner-glance-where" aria-label="Where">${dinnerPlaceMarkup(meal)}</section>
+      <section class="dinner-glance-who" aria-label="Who’s coming"><h3>Who’s coming</h3>
+        <small data-host-removed>${meal.hostRemoved?'The host has removed the app.':''}</small>
+        <ul class="dinner-roster" tabindex="0" aria-label="Dinner participants">${dinnerRosterMarkup(meal)}</ul>
+      </section>
     </div>
-    <nav class="dinner-jumps row" aria-label="Dinner sections"><a href="#dinner-who">Who</a><a href="#dinner-when">When</a><a href="#dinner-where">Where</a></nav>
-    ${socialReceiptMarkup(meal)}
-    <section id="dinner-who" class="stack guest-details" tabindex="-1"><h3>Who</h3>
-      ${meal.organizer?'<h4>Your planned guests</h4>'+((meal.guests || []).map(name=>'<p>'+socialPersonLabel(name)+'</p>').join('') || '<p>No names added.</p>'):
-        '<h4>Going</h4>'+((finalPlan(meal)?responses:[]).map(r=>'<p>'+socialPersonLabel(r.name,r.profileHandle)+'</p>').join('') || '<p>Names appear here when people choose Going.</p>')}
-      ${targetsMarkup(meal)}
-    </section>
-    <section id="dinner-when" class="stack" tabindex="-1"><h3>When</h3>
-      <p>${meal.selectedTime?escape(mealDateTime(meal.selectedTime,meal)):'Date to be decided'}</p>
-      ${meal.selectedTime?'<small>'+escape(durationLabel(meal.duration))+'</small>':''}
-      ${meal.organizer&&meal.selectedTime&&hostChoices.get(meal.id)===meal.selectedTime?'<small>Host choice</small>':''}
-      <small>${escape(destinationLabel(meal))}</small>${localTimeNote(meal)}
-      ${!meal.timeZone&&!meal.hostRemoved?'<p class="muted">Your host needs to confirm the destination time zone for this existing plan.</p>':''}
-    </section>
-    <section id="dinner-where" class="stack" tabindex="-1"><h3>Where</h3>
-      <p>${escape(meal.restaurant || 'Restaurant to be decided')}</p><p>${escape(meal.location)}</p>
-      ${meal.selectedTime && meal.restaurant ? privateSaveControl({name:meal.restaurant,location:meal.location,placeId:(meal.venues||[]).find(v=>v.name===meal.restaurant)?.placeId}) : ''}
-      ${meal.restaurant?`<a href="${venueMaps(meal.restaurant,meal)}" target="_blank" rel="noopener">Restaurant reviews & directions ↗</a>`:''}
-    </section>
-    ${meal.cancelled?`<section class="cancelled-banner stack" role="status"><strong>This dinner has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>`:dinnerNextMarkup(meal,dinner,formRendered,receiptRendered)}
-    ${agentCard(meal,dinner)}
+    <div data-dinner-response><small data-response-status>${dinnerResponseStatus(meal)}</small><div data-response-body>${responseMarkup}</div></div>
+    <div data-detail-action>${primary}</div>
+    <div data-dinner-status>${statusPill(dinner.statusLabel)}</div>
     ${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}
-    ${meal.organizer&&!meal.cancelled?`<section class="share-card stack"><h3>Share your invitation</h3><p>Share this link to invite your guests. Adding names doesn’t send messages.</p><div class="row">${dinner.nextAction?.id==='share-invitation'?'':'<button data-action="share">Share invitation</button>'}<button data-action="copy-invite">Copy invitation</button><a class="button" href="https://wa.me/?text=${encodeURIComponent(invitationMessage(meal))}" target="_blank" rel="noopener">WhatsApp</a></div><details><summary>Preview message</summary><p class="share-message">${escape(invitationMessage(meal))}</p></details><small>Enkai cannot tell who received a shared link. Responses are private.</small></section>`:''}
-    ${meal.organizer?'<section class="card stack" data-dinner-diets hidden></section>':dietCardMarkup()}
-    ${responseMarkup}
-    ${calendarOnboardingMarkup()}
-    ${calendarDinnerMarkup(meal)}
-    ${meal.selectedTime && meal.restaurant && meal.timeZone&&!meal.calendarEnabled&&!meal.cancelled?'<button type="button" data-action="calendar">Download calendar file</button><small>Manual fallback. This file does not sync updates.</small>':''}
-    ${meal.organizer&&!meal.cancelled?`<details class="organizer-details" ${meal.selectedTime&&!meal.restaurant&&!meal.restaurants.length?'open':''}><summary>Finalize the plan & reservation</summary>
-      <form class="stack" data-form="manage"><p class="muted">Choose the group’s date and restaurant, then record the reservation separately.</p>
-      ${timeZoneSelector(meal.timeZone||EnkaiTime.guessZone(meal.location))}
-      <label>Dinner date<select name="selectedTime"><option value="">Keep polling</option>${options}</select></label>
-      <details><summary>Add or change the time</summary>${timeInput('','newTime',false)}<label class="option"><input type="checkbox" name="useNewTime"><span>Use this as the dinner time</span></label></details>
-      <label>Restaurant<select name="restaurant"><option value="">Decide later</option>${restaurants}</select></label>
-      ${meal.selectedTime&&!meal.restaurant?restaurantPicker():''}
-      <label>Restaurant reservation<select name="status">${statuses.map(s=>`<option value="${s}" ${s===meal.status?'selected':''}>${EnkaiDinnerState.reservationLabels[s]}</option>`).join('')}</select></label>
-      <small>Enkai doesn’t make restaurant reservations. Update this after contacting the restaurant.</small>
-      <label class="option"><input type="checkbox" name="calendarEnabled" ${meal.calendarEnabled?'checked':''}><span>Send and update calendar invitations for this dinner</span></label><small>A connected organizer calendar is needed. Changing the time asks guests to confirm again. Turning this off cancels the calendar invitation.</small>
-      <details><summary>Additional attendees</summary><label>Names without an app RSVP<input name="attending" maxlength="500" value="${escape(meal.attending.join(', '))}"></label></details>
-      <button type="submit">Save plan</button></form></details><button data-action="cancel-dinner">Cancel dinner</button>`:''}
-    <button data-action="calendar-refresh">Refresh responses & calendar</button>
-    ${dinnerReportButton(meal)}
+    ${socialReceiptMarkup(meal)}
+    ${agentCard(meal,dinner)}
+    ${meal.organizer?'<section class="card stack" data-dinner-diets hidden></section>':'<details class="dinner-diet"><summary>Diet &amp; allergies</summary>'+dietCardMarkup()+'</details>'}
+    ${meal.organizer&&!meal.cancelled?`<details class="organizer-details"><summary>Edit plan</summary>
+      ${targetsMarkup(meal)}
+      ${dinnerManageForm(meal,dinner)}</details>`:''}
+    <footer class="dinner-footer">${dinnerFooter(meal)}</footer>
     </div>`);
-  if(meal.organizer)loadAgentConversation(meal);
+  const action = panel.querySelector('[data-detail-action]');
+  if (action) action.dinnerAction = primary;
   guardDinnerPrimaryAction(dinner);
-  if (typeof plannerAi !== 'undefined') plannerAi.dinner(meal, panel.querySelector('#dinner-where'));
+  if (meal.organizer && !meal.selectedTime && !meal.cancelled) loadAgentConversation(meal);
   restoreResponseDraft(meal);
   const manageForm=panel.querySelector('[data-form=manage]');
   if(manageForm) updateTimeInputs(manageForm);
-  checkDinnerCalendar(meal);
+  startDinnerRefresh(meal);
   loadDinnerPhoto(panel,{id:meal.id});
   loadDinnerTargets(meal);
   if(meal.organizer)loadDinnerDiets(meal,panel.querySelector('[data-dinner-diets]'));
@@ -1355,7 +1445,7 @@ function busyForm() {
     <label>Start <input type="datetime-local" name="start" required></label><label>End <input type="datetime-local" name="end" required></label><button class="primary">Add block</button></form>`);
 }
 
-panel.addEventListener('close',()=>{ stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
+panel.addEventListener('close',()=>{ if (!panel.open && panel.dinnerRefresh) stopDinnerRefresh(); stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
 panel.addEventListener('input',persistOpenDraft);
 panel.addEventListener('close',()=>{notificationScreen=false;notificationListRequest++;});
 panel.addEventListener('change',persistOpenDraft);
@@ -1379,7 +1469,26 @@ window.addEventListener('popstate',()=>{
   else if(panel.open) panel.close();
 });
 panel.addEventListener('cancel',event=>{ if(panel.querySelector('[data-deleting-account]')){event.preventDefault();return;} if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
+panel.addEventListener('toggle', event=>{
+  const disclosure = event.target;
+  if (disclosure.open && disclosure.hasAttribute('data-lazy-diet')) {
+    disclosure.removeAttribute('data-lazy-diet');
+    loadOwnDiet(disclosure.querySelector('[data-own-diet]'));
+  }
+  if (!disclosure.open || !disclosure.matches('.organizer-details') || !activeMeal?.organizer || activeMeal.cancelled) return;
+  const form = disclosure.querySelector('[data-form=manage]');
+  if (!form || form.dataset.edited || form.dataset.version === String(activeMeal.version)) return;
+  // A closed editor may predate a background update. Start a new edit on the
+  // current revision, retaining any previously started draft and its original revision.
+  form.outerHTML = dinnerManageForm(activeMeal,dinnerState(activeMeal));
+  updateTimeInputs(disclosure.querySelector('[data-form=manage]'));
+}, true);
+panel.addEventListener('error', event=>{
+  const image = event.target;
+  if (image.matches?.('.dinner-detail-photo img')) image.closest('figure')?.remove();
+}, true);
 panel.addEventListener('input',event=>{
+  if (['respond','manage'].includes(event.target.form?.dataset.form)) event.target.form.dataset.edited = 'true';
   if (event.target.form?.dataset.form === 'delete-account') {
     event.target.form.querySelector('[type=submit]').disabled = event.target.value !== 'DELETE';
     return;
@@ -1426,16 +1535,6 @@ panel.addEventListener('change',event=>{
   updateTimeInputs(options.closest('form'));
 });
 document.addEventListener('click', event=>{
-  const jump = event.target.closest('.dinner-jumps a');
-  if (jump?.tagName === 'A') {
-    const section = panel.querySelector(jump.getAttribute('href'));
-    if (section) {
-      event.preventDefault();
-      section.scrollIntoView({block:'start'});
-      section.focus({preventScroll:true});
-    }
-    return;
-  }
   const button = event.target.closest('button');
   if (!button) return;
   const { action, id, view: tab } = button.dataset;
@@ -1462,9 +1561,8 @@ document.addEventListener('click', event=>{
     case 'plan-next': if(validatePlanStep()){wizardStep++;renderWizard();} break;
     case 'plan-back': persistOpenDraft(); if(wizardStep){wizardStep--;renderWizard();}else chooseFlow(); break;
     case 'edit-response': responseReceipt=''; mealDetails(activeMeal); break;
-    case 'copy-invite': copyInvite(invitationMessage(activeMeal)); break;
     case 'dinner-next': dinnerNext(); break;
-    case 'copy-cancellation': copyInvite(cancellationMessage(activeMeal), true); break;
+    case 'copy-cancellation': copyCancellationMessage(activeMeal); break;
     case 'new': if (credential) chooseFlow(); else chooseSignIn(); break;
     case 'flow': mealForm(null,id); break;
     case 'search-cuisine': {
@@ -1526,6 +1624,7 @@ document.addEventListener('click', event=>{
       break;
     }
     case 'share': shareInvitation(); break;
+    case 'close-share': button.closest('.invite-sheet')?.close(); break;
     case 'agent-quick': checkAgentTime(id); break;
     case 'agent-reload': loadAgentConversation(activeMeal,true); break;
     case 'agent-change-preferences': panel.querySelector('[name=timePreferences]')?.focus(); break;
@@ -1542,7 +1641,6 @@ document.addEventListener('click', event=>{
     }
     case 'agent-check': checkAgentTime(); break;
     case 'agent-approve': approveAgentTime(button); break;
-    case 'calendar': downloadCalendar(activeMeal); break;
     case 'meal': responseReceipt=''; mealDetails(state.meals.find(m=>m.id===id)); break;
     case 'people': peopleForm(); break;
     case 'busy': busyForm(); break;
@@ -1606,7 +1704,7 @@ panel.addEventListener('submit',event=>{
     case 'respond': {
       if(!validatePollResponse(form,activeMeal))return;
       persistOpenDraft();
-      syncMeal('respond', {id:activeMeal.id, version:activeMeal.version,
+      syncMeal('respond', {id:activeMeal.id, version:Number(form.dataset.version)||activeMeal.version,
         calendarAccept:Boolean(finalPlan(activeMeal)&&!activeMeal.organizer&&!activeMeal.hostRemoved),
         ...(!activeMeal.organizer&&finalPlan(activeMeal)?{attendance:value('attendance')}:{}),
         vote:{times:activeMeal.selectedTime?(activeMeal.myVote?.times||[]):data.getAll('times'),
@@ -1635,7 +1733,7 @@ panel.addEventListener('submit',event=>{
       const details=mealPlanDetails({...activeMeal,times,restaurants,timeZone:destinationTimeZone,selectedTime:data.has('useNewTime') && time ? time : value('selectedTime'),restaurant:value('restaurant') || (additions.length && restaurants.length===1 ? restaurants[0] : ''),
         venues:JSON.parse(value('venues')||JSON.stringify(activeMeal.venues||[])).filter(v=>restaurants.includes(v.name)),
         status:value('status'),attending:split(value('attending')),calendarEnabled:data.has('calendarEnabled')});
-      syncMeal('manage', { id: activeMeal.id, version: activeMeal.version, details }, [], event.submitter); return;
+      syncMeal('manage', { id: activeMeal.id, version: Number(form.dataset.version)||activeMeal.version, details }, [], event.submitter); return;
     }
     case 'people': state.people=split(value('people')); break;
     case 'busy':
@@ -1704,18 +1802,36 @@ function inviteUrl(meal) {
 }
 function invitationMessage(meal) { return EnkaiInvites.message(meal,inviteUrl(meal)); }
 function shareInvitation() {
-  const url = inviteUrl(activeMeal);
-  if(navigator.share) navigator.share({ title: EnkaiInvites.title(activeMeal), text: EnkaiInvites.text(activeMeal), url }).catch(error=>{if(error.name!=='AbortError') copyInvite(invitationMessage(activeMeal));});
-  else copyInvite(invitationMessage(activeMeal));
+  if (!panel.open || !activeMeal?.organizer || activeMeal.hostRemoved || activeMeal.cancelled || panel.querySelector('.invite-sheet[open]')) return;
+  const message = invitationMessage(activeMeal);
+  const ios = window.Capacitor?.getPlatform?.() === 'ios' || /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 0);
+  const sms = EnkaiInvites.smsInviteHref(message, ios ? 'ios' : 'other');
+  const sheet = document.createElement('dialog');
+  sheet.className = 'invite-sheet';
+  sheet.setAttribute('aria-labelledby', 'invite-sheet-title');
+  sheet.innerHTML = `<div class="panel-heading row spread"><h2 id="invite-sheet-title">Share invitation</h2>
+    <button type="button" data-action="close-share" aria-label="Close">×</button></div>
+    <div class="row invite-channels">
+    <a class="button" href="${escape(sms)}">Text message</a>
+    <a class="button" href="https://wa.me/?text=${encodeURIComponent(message)}" target="_blank" rel="noopener">WhatsApp</a>
+    </div>`;
+  sheet.addEventListener('close', () => sheet.remove(), {once:true});
+  panel.append(sheet);
+  sheet.showModal();
 }
 function cancellationMessage(meal) {
   return meal.title+' has been cancelled.'+[meal.selectedTime?mealDateTime(meal.selectedTime,meal):'',meal.restaurant,meal.location].filter(Boolean).map(text=>'\n'+text).join('');
 }
-async function copyInvite(content, cancellation = false) {
-  try { await navigator.clipboard.writeText(content); message(cancellation?'Cancellation message copied.':'Invitation message and link copied.'); }
-  catch { show(cancellation?'Copy cancellation message':'Copy invitation', `<label>${cancellation?'Copy this cancellation message':'Copy this invitation'}<textarea readonly rows="7">${escape(content)}</textarea></label>`); }
+async function copyCancellationMessage(meal) {
+  const content = cancellationMessage(meal);
+  try { await navigator.clipboard.writeText(content); message('Cancellation message copied.'); }
+  catch { show('Copy cancellation message', `<label>Copy this cancellation message<textarea readonly rows="7">${escape(content)}</textarea></label>`); }
 }
 
+panel.addEventListener('close', () => {
+  if (!panel.open) panel.querySelector('.invite-sheet[open]')?.close();
+});
 panel.addEventListener('input',event=>{
   if(event.target.name==='timePreferences')panel.querySelector('[data-preference-preview]').innerHTML=agentPreferencePreview(event.target.value);
 });
@@ -1730,19 +1846,3 @@ initialSignIn.finally(()=>{
   if (restoringSignIn && !credential) {restoringSignIn=false;render();}
   if (window.EnkaiNativeApp?.native) window.EnkaiNativeInvites?.onOpen(openInvitation);
 });
-
-function downloadCalendar(meal) {
-  if (!meal?.selectedTime || !meal.restaurant || !EnkaiTime.validZone(meal.timeZone)) {
-    message('Confirm the destination time zone, dinner time, and restaurant first.');
-    return;
-  }
-  const blob = new Blob([EnkaiTime.calendar(meal)], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = 'enkai-dinner.ics';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
-}

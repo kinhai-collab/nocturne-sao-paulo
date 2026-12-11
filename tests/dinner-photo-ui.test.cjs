@@ -21,6 +21,7 @@ function photos(h) {
 }
 
 test('host thread updates in place, overlapping detail renders share the photo, and reopening renders the cached figure immediately', async () => {
+  const meal = baseMeal({organizer:true, restaurant:'Cedar', hasPhoto:true, version:1});
   const h = dinnerHarness(meal, false, {credential:'session'});
   const requests = photos(h), slots = [], agentCard = {};
   const mapsUrl = h.venueMaps(meal.restaurant, meal);
@@ -28,7 +29,7 @@ test('host thread updates in place, overlapping detail renders share the photo, 
     if (slots.length) slots.at(-1).isConnected = false;
     const image = {addEventListener(type, handler) {this[type] = handler;}, getAttribute: () => photo.url};
     const slot = {
-      dataset:{restaurant:meal.restaurant, mapsUrl}, isConnected:true, image,
+      dataset:{restaurant:meal.restaurant, mapsUrl, detailPhoto:''}, isConnected:true, image,
       innerHTML:html.match(/<div class="live-dinner-photo"[^>]*>([\s\S]*?)<\/div>/)[1],
       querySelector(selector) {return selector === 'img' && this.innerHTML.includes('<img') ? image : null;},
     };
@@ -53,7 +54,8 @@ test('host thread updates in place, overlapping detail renders share the photo, 
   assert.equal(slots[2].innerHTML, figure);
   assert.equal(requests.length, 2);
   slots[2].image.error();
-  assert.match(slots[2].innerHTML, /View photos on Google Maps/);
+  assert.equal(slots[2].innerHTML, '', 'failed detail images reveal the cuisine tile');
+  assert.match(h.dinnerPhotoMarkup(meal), /View photos on Google Maps/, 'the invitation landing retains its fallback');
   assert.doesNotMatch(h.dinnerPhotoMarkup(meal), /<figure>/);
 });
 
@@ -243,4 +245,23 @@ test('a broken dashboard image reveals its existing cuisine tile and invalidates
     assert.doesNotMatch(tile, /<img|Google Maps/);
   }
   assert.equal(requests.length, 1);
+});
+
+test('detail photo keeps a guide image across an area edit and falls back to a cuisine tile for an uncached new venue', () => {
+  const h = dinnerHarness(meal), requests = photos(h);
+  const guide = {image:'images/cedar.webp', source:'https://example.test'};
+  h.guideVenue = name => name === 'Cedar' ? guide : null;
+  const image = {getAttribute:()=>guide.image};
+  const hero = {outerHTML:'original photo node', querySelector:selector=>selector==='img'?image:null};
+  const response = {querySelector:()=>null};
+  const slots={'.dinner-detail-photo':hero,'[data-dinner-response]':response,'[data-detail-action]':{}};
+  h.panel.querySelector=selector=>selector==='.dinner-detail'?{querySelector:s=>slots[s],classList:{toggle(){}}}:null;
+  h.document={activeElement:null};
+  h.syncPinnedActionLayout=()=>{};
+  h.repaintDinnerDetail(meal,{...meal,location:'Toronto west'});
+  assert.equal(hero.outerHTML,'original photo node');
+  h.repaintDinnerDetail(meal,{...meal,restaurant:'Elm'});
+  assert.match(hero.outerHTML,/detail-cuisine-tile/);
+  assert.doesNotMatch(hero.outerHTML,/Opening restaurant photo|data-live-dinner-photo|google-maps-credit/);
+  assert.deepEqual(requests,[]);
 });

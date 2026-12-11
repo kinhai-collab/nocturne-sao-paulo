@@ -31,16 +31,17 @@ function dinnerHarness(meal, receipt = false, options = {}) {
     agentChecks: options.agentChecks || new Map(), hostChoices: options.hostChoices || new Map(),
     activeMeal: null, responseReceipt: receipt ? meal.id : '',
     panel: { querySelector: () => null }, show: (_, body) => { context.panel.innerHTML = body; },
-    setMealAddress() {}, restoreResponseDraft() {}, checkDinnerCalendar() {}, loadDinnerPhoto() {},
-    dinnerPhotoMarkup: () => '', mealDateTime, durationLabel: () => '90 minutes',
+    setMealAddress() {}, restoreResponseDraft() {}, startDinnerRefresh() {}, loadDinnerPhoto() {},
+    EnkaiTime: timeContext.window.EnkaiTime, guideVenue: () => null, dinnerPhotoMarkup: () => '', mealDateTime, durationLabel: () => '90 minutes',
     destinationLabel: () => 'Toronto time', localTimeNote: () => '', statusPill: escape,
     venueMaps: () => '#', invitationMessage: () => 'Invitation', attendingGuests: () => [],
     isPolling: meal => !finalPlan(meal), timeZoneSelector: () => '', restaurantPicker: () => '', timeInput: () => '',
     attendanceLabels: { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' }, statuses: ['Unbooked'],
     availabilitySaved: vote => Boolean(vote && (Array.isArray(vote.times) || Array.isArray(vote.restaurants))),
-    connectedCalendars: () => [], hasConflict: () => false,
+    calendarAccount: null, calendarChecks: new Map(), connectedCalendars: () => [], hasConflict: () => false,
     calendarOnboardingMarkup: () => '',
   });
+  vm.runInContext(section(planner, 'const mealZone =', '\nfunction save('), context);
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'), context);
   context.localStorage={getItem:key=>options.storage?.get(key)||null,setItem:(key,value)=>options.storage?.set(key,value)};
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8')+'\nconnectionReceipt=receiptData;', context);
@@ -70,7 +71,7 @@ function dashboardHarness(meals = [], options = {}) {
     state: { meals }, credential: options.credential ?? 'session',
     socialData: { invitations: options.invitations || [] }, socialPersonLabel: escape,
     calendarOnboardingMarkup: () => '', invitationsMarkup: () => '',
-    root: { innerHTML: '', querySelector: () => null }, document: { addEventListener() {}, querySelector: () => ({}), querySelectorAll: () => [] },
+    panel: {open:false}, root: { innerHTML: '', querySelector: () => null }, document: { addEventListener() {}, querySelector: () => ({}), querySelectorAll: () => [] },
     restoringSignIn: false, invite: null, view: options.view || 'dashboard',
     readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {}, writePlannerRoute() {},
     privateImportMarkup: () => '', discoverView: () => '<p>Discover</p>',

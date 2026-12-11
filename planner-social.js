@@ -70,7 +70,7 @@ function fillProfileCache(cache, keys, readBatch) {
   return Promise.all(requests);
 }
 
-async function loadSocialProfiles(container) {
+async function loadSocialProfiles(container, {cachedOnly = false} = {}) {
   if (!credential || typeof plannerProfile === 'undefined' || !container) return;
   const slots = [...container.querySelectorAll('[data-profile-handle], [data-profile-invite]')];
   if (!slots.length) return;
@@ -81,14 +81,14 @@ async function loadSocialProfiles(container) {
   const current = () => cache === socialProfileCache && cache.session === credential;
   const loadSelf = () => fillProfileCache(cache.profiles, ['self'], async () =>
     ({self: (await socialRequest('profile-get')).profile}));
-  const self = slots.some(slot => slot.dataset.profileHandle === 'self') ? loadSelf() : null;
+  const self = !cachedOnly && slots.some(slot => slot.dataset.profileHandle === 'self') ? loadSelf() : null;
   const invites = slots.map(slot => slot.dataset.profileInvite).filter(socialId);
-  await fillProfileCache(cache.invites, invites, async invites =>
+  if (!cachedOnly) await fillProfileCache(cache.invites, invites, async invites =>
     (await socialRequest('profile-invite-handles', {invites})).handles);
   if (!current()) return;
   const handleOf = slot => slot.dataset.profileHandle || profileEntry(cache.invites, slot.dataset.profileInvite)?.value;
   const handles = slots.map(handleOf);
-  await Promise.all([
+  if (!cachedOnly) await Promise.all([
     self || (handles.includes('self') && loadSelf()),
     fillProfileCache(cache.profiles, handles.filter(socialId), async connectionIds =>
       (await socialRequest('profile-list', {connectionIds})).profiles),
@@ -484,32 +484,45 @@ function socialReceiptMarkup(meal) {
   if(meal.hostRemoved)return '';
   return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
+function dinnerRosterMarkup(meal, targets = []) {
+  const {avatars} = goingSummary(meal);
+  const people = avatars.filter(person => person.status !== 'Invited');
+  if (meal.organizer && !meal.hostRemoved) {
+    // A typed name is never an account identifier. Merge only a matching profile handle.
+    const answered = new Set(people.map(person => person.handle).filter(Boolean));
+    people.push(...targets.filter(person => !person.handle || !answered.has(person.handle)),
+      ...avatars.filter(person => person.status === 'Invited'));
+  }
+  return people.map(({name, handle, status}) =>
+    '<li class="dinner-person">'+socialPersonLabel(name,handle,{preserveLabel:status==='Host'})+
+    '<span class="dinner-person-status">'+escape(status)+'</span></li>').join('');
+}
 function targetsMarkup(meal) {
-  return meal.organizer?'<div class="stack invited-enkai" data-social-targets><h4>Invited in Enkai</h4><p role="status">Opening invitations…</p></div>':'';
+  return meal.organizer ? '<div class="invited-enkai" data-social-targets></div>' : '';
 }
 async function loadDinnerTargets(meal) {
   if(!meal.organizer||!credential)return;
+  const roster=panel.querySelector('.dinner-roster');
+  if(!roster)return;
   const slot=panel.querySelector('[data-social-targets]');
-  if(!slot)return;
   try {
     const rows=await socialRequest('targets-list',{mealId:meal.id});
-    if(!slot.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
+    if(!roster.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
     const targets=socialPeople(rows);
-    const responseLabels={invited:'Invited',joined:'Joined',declined:attendanceLabels.declined};
-    const targetRows=targets.map(person=>{
-      const state=rows.find(row=>row?.id===person.id)?.state;
-      return '<p>'+socialPersonLabel(person.name,person.id)+' · '+(responseLabels[state]||'Invited')+'</p>';
-    });
-    // A private connection can share its decline without exposing an identity
-    // or providing a handle for the host's connection picker.
+    const labels={invited:'Invited',joined:'Joined',declined:attendanceLabels.declined};
+    const states=new Map((Array.isArray(rows)?rows:[]).map(row=>[row?.id,row?.state]));
+    roster.dinnerTargets=targets.map(person=>({name:person.name,handle:person.id,status:labels[states.get(person.id)]||'Invited'}));
     for (const row of Array.isArray(rows)?rows:[]) {
-      if (row?.state==='declined' && !row.id) targetRows.push('<p>'+socialPersonLabel('Enkai member')+' · '+attendanceLabels.declined+'</p>');
+      if (row?.state==='declined' && !row.id) roster.dinnerTargets.push({name:'Enkai member',status:attendanceLabels.declined});
     }
-    slot.innerHTML='<h4>Invited in Enkai</h4>'+(targetRows.join('')||'<p>No invitations in Enkai yet.</p>')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
-    loadSocialProfiles(slot);
-    slot.socialTargets=targets;
+    roster.innerHTML=dinnerRosterMarkup(activeMeal,roster.dinnerTargets);
+    loadSocialProfiles(roster);
+    if(slot) {
+      slot.socialTargets=targets;
+      slot.innerHTML=activeMeal.cancelled?'':socialButton('edit-targets','','Change invitations');
+    }
   } catch {
-    if(slot.isConnected)slot.innerHTML='<h4>Invited in Enkai</h4><p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
+    if(slot?.isConnected)slot.innerHTML='<p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
   }
 }
 function editDinnerTargets() {

@@ -191,7 +191,16 @@ test('R6/R7: Polls renders the same rows; CSS provides two columns, touch sizes 
   assert.match(css, /\.compact-dashboard \.meal-group>h2/);
 });
 
-test('Compact pills stay on one line and row copy truncates within shrinking grid tracks', () => {
+test('row descriptors omit cuisine words already present in the location', () => {
+  const h = dashboardHarness();
+  const descriptor = (restaurant, location) => h.card(baseMeal({restaurant, location})).match(/dash-row-descriptor"[^>]*>([^<]*)</)[1];
+  assert.equal(descriptor('', 'Home'), 'Home · Voting open');
+  assert.equal(descriptor('', 'At HOME'), 'At HOME · Voting open');
+  assert.equal(descriptor('Café Soleil', 'The Cafe District'), 'The Cafe District · Voting open');
+  assert.equal(descriptor('Wine Bar', 'Barn Hill'), 'Bar · Barn Hill · Voting open');
+});
+
+test('compact pills and descriptors stay on one line while the title can use two lines', () => {
   const css = fs.readFileSync('planner.css', 'utf8');
   const declarations = selector => {
     const rule = css.match(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]+)\\}'));
@@ -211,7 +220,11 @@ test('Compact pills stay on one line and row copy truncates within shrinking gri
   assert.equal(declarations('.next-up-copy')['min-width'], '0');
   assert.equal(declarations('.dash-row-copy')['min-width'], '0');
   assert.match(declarations('.dash-row')['grid-template-columns'], /minmax\(0,1fr\)/);
-  const copy = declarations('.dash-row .t,.dash-row .s');
+  const title = declarations('.dash-row .t');
+  assert.equal(title.display, '-webkit-box');
+  assert.equal(title['-webkit-line-clamp'], '2');
+  assert.notEqual(title['white-space'], 'nowrap');
+  const copy = declarations('.dash-row .s');
   assert.equal(copy.display, 'block');
   assert.equal(copy['white-space'], 'nowrap');
   assert.equal(copy.overflow, 'hidden');

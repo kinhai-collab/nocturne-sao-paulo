@@ -136,17 +136,17 @@ function dinnerPhotoFigure(photo, restaurant) {
     '" loading="eager" fetchpriority="high" decoding="async" referrerpolicy="no-referrer"><figcaption>'+
     googleCredit+authors+source+'</figcaption></figure>';
 }
-function dinnerPhotoMarkup(meal) {
-  if (!meal.restaurant || meal.cancelled) return '';
+function dinnerPhotoMarkup(meal, {detail = false, cachedOnly = false} = {}) {
+  if (!meal.restaurant) return '';
   const guide = venueImage(meal.restaurant,meal.location);
   if (guide) return guide;
-  if (!hasLiveDinnerPhoto(meal)) return '';
   const mapsUrl = venueMaps(meal.restaurant, meal);
   const photo = meal.id && cachedDinnerPhoto(meal.id, mapsUrl)?.photo;
-  const content = photo ? dinnerPhotoFigure(photo, meal.restaurant) :
+  if (!photo && (cachedOnly || !hasLiveDinnerPhoto(meal))) return '';
+  const content = photo ? dinnerPhotoFigure(photo, meal.restaurant) : detail ? '' :
     '<p class="photo-loading" role="status">Opening restaurant photo…</p>'+dinnerPhotoLink(mapsUrl);
   return '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(meal.restaurant)+
-    '" data-maps-url="'+escape(mapsUrl)+'"'+(photo?' data-source="'+escape(photo.kind || 'google')+'"':'')+'>'+content+'</div>';
+    '" data-maps-url="'+escape(mapsUrl)+'"'+(detail?' data-detail-photo':'')+(photo?' data-source="'+escape(photo.kind || 'google')+'"':'')+'>'+content+'</div>';
 }
 async function loadDinnerPhoto(container, payload) {
   const slot = container.querySelector('[data-live-dinner-photo]');
@@ -166,7 +166,7 @@ async function loadDinnerPhoto(container, payload) {
     }
     image.addEventListener('error', () => {
       if (session.entries.get(payload.id)?.photo?.url === image.getAttribute('src')) session.entries.delete(payload.id);
-      slot.innerHTML = dinnerPhotoLink(mapsUrl);
+      slot.innerHTML = slot.dataset.detailPhoto === undefined ? dinnerPhotoLink(mapsUrl) : '';
     }, {once:true});
   } catch {
     // A missing image or exhausted quota must never interrupt sign-in or RSVP.
@@ -311,6 +311,7 @@ function restoreResponseDraft(meal) {
   if (draft?.id !== meal.id) return;
   const form = panel.querySelector('[data-form=respond]');
   if (!form) return;
+  form.dataset.edited = 'true';
   for (const input of form.querySelectorAll('input')) {
     input.checked = draft.values.some(([name,value]) => name === input.name && value === input.value);
   }
@@ -475,13 +476,12 @@ function responseForm(meal) {
   const timesOpen = !meal.selectedTime && meal.times.length;
   const restaurantsOpen = !meal.restaurant && meal.restaurants.length;
   if(!finalPlan(meal)&&!timesOpen&&!restaurantsOpen)return '<p>RSVP opens once the date and restaurant are set.</p>';
-  return '<form class="stack response-form '+(!meal.organizer?'guest-response':'')+'" data-form="respond">' +
+  return '<form class="stack response-form '+(!meal.organizer?'guest-response':'')+'" data-form="respond" data-version="'+escape(meal.version)+'">' +
     (meal.organizer?'<h3>Your availability</h3>':'')+
-    (!meal.organizer && finalPlan(meal) ? '<div data-calendar-time="'+escape(meal.selectedTime)+'" class="calendar-check" aria-live="polite"></div><fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
+    (!meal.organizer && finalPlan(meal) ? '<fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
     Object.entries(attendanceLabels).map(([value,label])=>'<label class="option"><input type="radio" name="attendance" value="' + value +
       '" ' + (vote.attendance === value ? 'checked' : '') + ' required><span>' + label + '</span></label>').join('') + '</fieldset>' : '') +
     (!finalPlan(meal) ? '<p class="muted">Select all the options that work for you. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Restaurant totals are anonymous. RSVP opens once the date and restaurant are set.</p>' : '') +
-    (finalPlan(meal)&&!meal.organizer?'<small>Choosing Going shares your name with dinner participants. Maybe and Can’t make it are not shown to other participants in Enkai.</small>':'')+
     (finalPlan(meal)&&meal.myVote?.needsReconfirmation?'<p class="calendar-warning">The plan changed. Please confirm your attendance again.</p>':'')+
     (timesOpen ? '<fieldset class="poll-options"><legend>When works? · ' + escape(destinationLabel(meal)) + '</legend>' +
       calendarPollChoices(meal,vote) + noneChoice('times') + '</fieldset>' : '') +
@@ -489,7 +489,8 @@ function responseForm(meal) {
       escape(r) + '" ' + (vote.restaurants.includes(r) ? 'checked' : '') + '><span>' + escape(r) + '</span></label><a href="' +
       escape(venueMaps(r,meal)) + '" target="_blank" rel="noopener">Reviews & location ↗</a></div>').join('') + noneChoice('restaurants') +
       (!meal.organizer && !meal.suggested ? '<button type="button" data-action="suggest-restaurant">Suggest one restaurant</button>' : '') + '</fieldset>' : '') +
-    (finalPlan(meal)&&!meal.organizer&&!meal.hostRemoved?'<small>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</small>':'')+
+    (finalPlan(meal)&&!meal.organizer?'<details class="rsvp-privacy"><summary>RSVP privacy</summary><p>Choosing Going shares your name with dinner participants. Maybe and Can’t make it are not shown to other participants in Enkai.</p>'+
+      (meal.hostRemoved?'':'<p>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</p>')+'</details>':'')+
     '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
 }
 function receiptView(meal, showEdit = true) {

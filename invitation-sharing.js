@@ -15,6 +15,10 @@ window.EnkaiInvites = (() => {
     const bytes = invite.replaceAll('-','').match(/../g).map(pair=>String.fromCharCode(parseInt(pair,16))).join('');
     return btoa(bytes).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
   }
+  function smsInviteHref(message, platform) {
+    const separator = platform === 'ios' ? '&' : '?';
+    return 'sms:' + separator + 'body=' + encodeURIComponent(message);
+  }
   function url(meal, {base,theme,venue,previewBase}) {
     const code = compactCode(meal.invite);
     if (!code) throw Error('This invitation is unavailable.');
@@ -32,5 +36,5 @@ window.EnkaiInvites = (() => {
     if(preview)destination.searchParams.set('image','food1');
     return destination.href;
   }
-  return Object.freeze({title,text,url,compactCode,message:(meal,url)=>text(meal)+'\n'+url});
+  return Object.freeze({title,text,url,compactCode,smsInviteHref,message:(meal,url)=>text(meal)+'\n'+url});
 })();

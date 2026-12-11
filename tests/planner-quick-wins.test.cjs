@@ -5,14 +5,14 @@ const vm = require('node:vm');
 const { renderDinner, baseMeal, first, section, escape, finalPlan, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 const primaryCount = html => (html.match(/class="[^"]*\bprimary\b[^"]*"/g) || []).length;
 
-test('guest poll and RSVP forms own the single primary action and show a non-button prompt', () => {
+test('guest poll and RSVP forms own the single primary action immediately below the roster', () => {
   for (const meal of [baseMeal(), baseMeal({ selectedTime: first, restaurant: 'Cedar' })]) {
     const html = renderDinner(meal);
     assert.equal(primaryCount(html), 1);
     assert.match(html, /class="sticky-actions pinned-action"><button class="primary" type="submit">Save/);
     assert.doesNotMatch(html, /data-action="dinner-next"/);
-    assert.match(html, /Your turn:/);
-    if (finalPlan(meal)) assert.match(html, /Your turn: send your RSVP/);
+    assert(html.indexOf('class="dinner-roster"') < html.indexOf('data-form="respond"'));
+    assert.match(html, finalPlan(meal) ? /Will you be joining/ : /When works/);
   }
 });
 
@@ -38,12 +38,9 @@ test('organizer own availability and Save plan are secondary; sharing has no dup
     assert.match(html, /<button type="submit">Save availability/);
     assert.match(html, /<button type="submit">Save plan/);
     assert.doesNotMatch(html, /sticky-actions/);
-    if (!responses.length) {
-      assert.match(html, /data-action="dinner-next">Share invitation/);
-      assert.doesNotMatch(html, /data-action="share"/);
-      assert.match(html, /data-action="copy-invite"/);
-      assert.match(html, />WhatsApp</);
-    } else assert.match(html, /data-action="dinner-next">Pick the date/);
+    assert.equal((html.match(/data-action="share">Share invitation/g)||[]).length,1);
+    assert.equal((html.match(/data-action="cancel-dinner">Cancel dinner/g)||[]).length,1);
+    assert.doesNotMatch(html, /data-action="copy-invite"|>WhatsApp<|Preview message/);
   }
   const cancelled = renderDinner(baseMeal({ organizer: true, cancelled: true }));
   assert.equal(primaryCount(cancelled), 0);

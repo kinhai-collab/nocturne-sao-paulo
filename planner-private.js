@@ -302,7 +302,8 @@ function closeDeviceSheet() {
   panel.replaceChildren(...previous.nodes); panel.scrollTop = previous.scrollTop;
   if (!previous.open) { panel.close(); render(); }
   refreshPrivateSaveControls(); syncPinnedActionLayout();
-  previous.focus?.focus();
+  previous.focus?.focus({preventScroll:true});
+  if (previous.open && panel.querySelector('.dinner-detail') && activeMeal) startDinnerRefresh(activeMeal);
   return previous;
 }
 function listSelect(selected) {

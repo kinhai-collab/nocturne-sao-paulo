@@ -22,7 +22,7 @@ test('anonymous, nonmember and flag-off dinner views issue no AI action and crea
   context.state.meals = [meal];
   await render();
   assert.equal(lookups, 1);
-  assert.match(planner, /plannerAi\.dinner\(meal, panel\.querySelector\('#dinner-where'\)\)/);
+  assert.doesNotMatch(planner, /plannerAi\.dinner\s*\(/, 'opening a dinner never invokes Suggestions');
 });
 
 let chromium;
