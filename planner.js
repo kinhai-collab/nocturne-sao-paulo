@@ -30,6 +30,8 @@ let state;
 try { state = { ...structuredClone(blank), ...JSON.parse(localStorage.getItem(storageKey)) }; }
 catch { state = structuredClone(blank); }
 state.meals = [];
+state.dashboardStale = false;
+state.dashboardCacheFailed = false;
 let {view, segment: savedSegment} = readPlannerRoute();
 let activeMeal = null;
 let activeWish = null;
@@ -46,20 +48,31 @@ const hostChoices = new Map();
 function savedSession() {
   try {
     const tab=JSON.parse(sessionStorage.getItem(tabSessionKey));
-    if(tab)return tab;
+    if(tab)return {...tab,persistent:false};
     const saved=JSON.parse(localStorage.getItem(rememberedSessionKey));
     return saved ? {...saved,persistent:true} : null;
   }
   catch { return null; }
 }
-function forgetSession() {
+function removeStoredSession() {
   try { localStorage.removeItem(rememberedSessionKey); } catch {}
   try { sessionStorage.removeItem(tabSessionKey); } catch {}
 }
+function forgetSession() {
+  removeStoredSession();
+  globalThis.EnkaiDashboardCache?.clear();
+}
 function storeSession(token, persistent) {
+  if (savedSession()?.token !== token && state.dashboardStale) {
+    state.meals = [];
+    state.dashboardStale = false;
+    state.dashboardCacheFailed = false;
+    pendingMealId = null;
+  }
   const saved = JSON.stringify({ token, provider, persistent });
-  forgetSession();
+  removeStoredSession();
   (persistent ? localStorage : sessionStorage).setItem(persistent ? rememberedSessionKey : tabSessionKey, saved);
+  void globalThis.EnkaiDashboardCache?.selectSession(token, persistent, savedSession);
   if (panel.dinnerRefresh && token !== panel.dinnerRefresh.session) stopDinnerRefresh();
   credential = token;
 }
@@ -91,13 +104,27 @@ async function rememberSession(persistent = true) {
     storeSession(token, persistent);
   } catch {
     // Still survive a reload for the remaining lifetime of the provider token.
-    try { sessionStorage.setItem(tabSessionKey, JSON.stringify({ token: credential, provider, persistent: false })); } catch {}
+    try { if (credential) storeSession(credential, false); } catch {}
     message('Signed in for this visit. Longer sign-in could not be saved.');
   }
 }
 async function restoreSession() {
   const saved = savedSession();
-  if (!saved?.token) return;
+  const cache = globalThis.EnkaiDashboardCache;
+  if (!saved?.token) { cache?.clear(); return; }
+  const previousCredential = credential;
+  const hasEntries = cache?.hasEntries();
+  const selected = cache?.selectSession(saved.token, saved.persistent === true, savedSession);
+  if (hasEntries) {
+    await selected;
+    if (credential !== previousCredential || savedSession()?.token !== saved.token) return;
+    const meals = cache.read();
+    if (meals && view === 'dashboard' && !invite) {
+      state.meals = meals;
+      state.dashboardStale = true;
+      state.dashboardCacheFailed = false;
+    }
+  }
   credential = saved.token;
   provider = saved.provider === 'microsoft' ? 'microsoft' : 'google';
   try { await finishSignIn(); }
@@ -136,6 +163,9 @@ function finishSignOut() {
   clearSocialData();
   try { sessionStorage.removeItem(planDraftKey); sessionStorage.removeItem(responseDraftKey); } catch {}
   state.meals = [];
+  state.dashboardStale = false;
+  state.dashboardCacheFailed = false;
+  pendingMealId = null;
   calendarAccount=null;calendarStatusAt=0;calendarChecks.clear();
   agentChecks.clear();if(typeof agentConversations!=='undefined')agentConversations.clear();hostChoices.clear();
   view = 'dashboard';
@@ -200,9 +230,12 @@ async function plannerRequest(action, payload) {
   if (response.status === 401 && !action.startsWith('profile-') && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
     if (panel.dinnerRefresh) stopDinnerRefresh();
     if (credential === savedSession()?.token) forgetSession();
+    else globalThis.EnkaiDashboardCache?.clear();
     credential = '';
     restoringSignIn = false;
     state.meals = [];
+    state.dashboardStale = false;
+    state.dashboardCacheFailed = false;
     agentChecks.clear();if(typeof agentConversations!=='undefined')agentConversations.clear();hostChoices.clear();
     clearSocialData();
     clearAccountPlaceLists();
@@ -223,20 +256,56 @@ async function plannerRequest(action, payload) {
 async function refresh(inBackground = false, canApply, paint) {
   const currentCredential = credential;
   const request = ++mealRefreshId;
-  const meals = await api('list');
-  if (credential !== currentCredential || (inBackground && requestInFlight) ||
+  if (state.dashboardStale && state.dashboardCacheFailed) {
+    state.dashboardCacheFailed = false;
+    paintDashboardCacheStatus();
+  }
+  let meals;
+  try { meals = await api('list'); }
+  catch (error) {
+    if (currentCredential === credential && request === mealRefreshId && state.dashboardStale) {
+      state.dashboardCacheFailed = true;
+      if (pendingMealId) {
+        pendingMealId = null;
+        message('Couldn’t load this dinner. Try Refresh again.');
+      }
+      paintDashboardCacheStatus();
+    }
+    throw error;
+  }
+  if (credential !== currentCredential || request < lastAppliedMealRequest || (inBackground && requestInFlight) ||
       (canApply && (request !== mealRefreshId || !canApply()))) return false;
+  const wasStale = state.dashboardStale;
+  const waitingInPanel = wasStale && pendingMealId && panel.open &&
+    panel.querySelector('[data-meal-updating]')?.closest('[data-action="meal"]')?.dataset.id === pendingMealId;
+  const cache = globalThis.EnkaiDashboardCache;
+  const sameCards = wasStale && cache.matchesSnapshot(meals, state.meals);
   state.meals = meals;
+  lastAppliedMealRequest = request;
+  state.dashboardStale = false;
+  state.dashboardCacheFailed = false;
   lastMealRefresh = Date.now();
   restoringSignIn = false;
   if (paint) paint(meals);
-  else {
+  else if (wasStale) {
+    if (!sameCards && !invite && (view === 'dashboard' || view === 'polls')) renderFreshDashboard();
+    else {
+      paintDashboardCacheStatus();
+      paintDashboardCalendarOffer();
+      hydrateDashboardMedia();
+    }
+  } else {
     if (typeof plannerAi !== 'undefined') plannerAi.refreshDinner();
     render();
   }
+  if (wasStale && pendingMealId && !invite && (!panel.open || waitingInPanel)) {
+    mealDetails(meals.find(meal => meal.id === pendingMealId));
+  }
+  if (currentCredential) void cache?.save(meals, currentCredential);
   return true;
 }
 let mealRefreshId = 0;
+let lastAppliedMealRequest = 0;
 let lastDashboardRefreshAttempt = 0;
 function dashboardCanRefresh() {
   return credential && !restoringSignIn && !signingIn && !invite && !document.hidden &&
@@ -279,18 +348,22 @@ window.Capacitor?.Plugins?.App?.addListener?.('resume', () => refreshOnReturn())
 async function finishSignIn() {
   const session = credential;
   if (!session) return;
+  const fromCache = state.dashboardStale;
   clearSocialData();
   clearAccountPlaceLists();
   if(panel.open)panel.close();
   panel.innerHTML='';
-  restoringSignIn = true;
+  restoringSignIn = !fromCache;
   calendarAccount = null;
   calendarStatusAt = 0;
   render();
   startNotifications();
   void loadCalendarStatus(true, () => {
     if (restoringSignIn) return;
-    if (!invite && view === 'dashboard' && !panel.open && !document.querySelector('dialog[open], #planner form')) render();
+    if (fromCache) {
+      if (!state.dashboardStale) paintDashboardCalendarOffer();
+      paintLoadedCalendarStatus();
+    } else if (!invite && view === 'dashboard' && !panel.open && !document.querySelector('dialog[open], #planner form')) render();
     else paintLoadedCalendarStatus();
   });
   void loadAccountPlaceLists({background: true});
@@ -299,6 +372,7 @@ async function finishSignIn() {
   } catch (error) {
     if (credential !== session) return;
     restoringSignIn = false;
+    if (fromCache) return;
     render();
     throw error;
   }
@@ -308,10 +382,15 @@ async function finishSignIn() {
     const clean=new URL(location.href);clean.searchParams.delete('calendar');history.replaceState(history.state,'',clean);
     message(calendarNoticeMessage(calendarNotice));
   }
-  loadSocialInvitations();
+  if (fromCache) {
+    // Invitations arrive separately from the dinners. Update just their section.
+    void loadSocialInvitations(() => false).then(loaded => {
+      if (loaded && session === credential && !invite && view === 'dashboard') paintDashboardInvitations();
+    });
+  } else loadSocialInvitations();
   if (panel.open && panel.querySelector('[data-form=delete-account]')) return;
   if (invite) await openInvitation(invite);
-  else if (pendingMealId) mealDetails(state.meals.find(meal => meal.id === pendingMealId));
+  else if (pendingMealId && !fromCache) mealDetails(state.meals.find(meal => meal.id === pendingMealId));
   else if (guideBooking) {
     const restaurant = guideBooking;
     guideBooking = null;
@@ -320,7 +399,7 @@ async function finishSignIn() {
     url.searchParams.delete('location');
     history.replaceState(history.state, '', url);
     mealForm(restaurant);
-  } else if (panel.open) panel.close();
+  } else if (panel.open && !fromCache) panel.close();
 }
 
 async function getMicrosoftClient() {
@@ -360,6 +439,10 @@ async function resumeMicrosoft() {
   if (!pending) return;
   sessionStorage.removeItem(microsoftFlowKey);
   try {
+    const saved = savedSession();
+    const cache = globalThis.EnkaiDashboardCache;
+    if (saved?.token) await cache?.selectSession(saved.token, saved.persistent === true, savedSession);
+    else cache?.clear();
     const { invite: savedInvite, meal, linking, remember, theme, guideBooking: savedBooking } = JSON.parse(pending);
     invite = savedInvite;
     pendingMealId = meal || pendingMealId;
@@ -518,6 +601,7 @@ function dinnerWhenParts(meal) {
 }
 
 function goingSummary(meal) {
+  if (meal.dashboardGuests) return meal.dashboardGuests;
   const avatars = [];
   if (!meal.hostRemoved) {
     const host = String(meal.hostName || '').trim();
@@ -543,7 +627,7 @@ function dinnerAvatarRow(summary, id) {
   if (!summary.avatars.length) return '';
   const badges = summary.avatars.slice(0, 5).map(({name, handle, status}) =>
     `<span class="dinner-avatar" data-status="${escape(status)}" title="${escape(status)}">${socialPersonLabel(name, handle, {preserveLabel: status === 'Host'})}<span class="dinner-avatar-status">, ${escape(status)}</span></span>`);
-  const extra = summary.avatars.length - badges.length;
+  const extra = summary.going + summary.invited - badges.length;
   if (extra) badges.push(`<span class="dinner-avatar-overflow" role="img" aria-label="${extra} more ${extra === 1 ? 'person' : 'people'}">+${extra}</span>`);
   return `<span class="dinner-avatars"${id ? ' id="' + escape(id) + '"' : ''}>${badges.join(' ')}</span>`;
 }
@@ -596,9 +680,12 @@ function card(meal, variant = 'row') {
     timeZone: mealZone(meal), weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
   }) : when.full;
   const title = meal.title || meal.restaurant || 'Dinner';
-  const action = `type="button" data-action="meal" data-id="${escape(meal.id)}"`;
+  const waiting = state.dashboardStale && !state.dashboardCacheFailed && meal.id === pendingMealId;
+  const waitNote = waiting ? mealUpdatingMarkup : '';
+  const action = `type="button" data-action="meal" data-id="${escape(meal.id)}"${waiting ? ' aria-busy="true"' : ''}`;
   if (variant === 'next-up') {
-    const attention = dinner.stage === 'rsvp-needed' ? 'Needs your reply' :
+    const needsReply = meal.needsReply ?? (dinner.stage === 'rsvp-needed');
+    const attention = needsReply ? 'Needs your reply' :
       dinner.nextAction?.id === 'record-reservation' ? dinner.statusLabel : '';
     const guests = `${summary.going} going` + (summary.invited ? ` · ${summary.invited} invited` : '');
     const label = ['Next up', title, fullDate, restaurant, area, attention, guests].filter(Boolean).join(', ');
@@ -606,11 +693,11 @@ function card(meal, variant = 'row') {
     const needsPhoto = !photo && hasLiveDinnerPhoto(meal);
     const whenText = when.time ? `<span>${escape(when.date)} ·</span> <span>${escape(when.time)}</span>` : escape(when.full);
     return `<button ${action} aria-label="${escape(label)}" class="next-up${needsPhoto ? ' no-photo' : ''}"${summary.avatars.length ? ` aria-describedby="${escape(avatarsId)}"` : ''}${needsPhoto || photo?.kind === 'google' ? ' data-live-photo' : ''} style="--cuisine-color:${cuisine.color}">
-      <span class="next-up-emoji" aria-hidden="true">${cuisine.emoji}</span>${photo ? nextUpPhotoMarkup(photo) : ''}
+      <span class="next-up-emoji" aria-hidden="true">${cuisine.emoji}</span>${photo ? nextUpPhotoMarkup(photo, state.dashboardStale) : ''}
       <span class="next-up-copy"><span class="pill">Next up${attention ? ' · ' + escape(attention) : ''}</span>
         <span class="when">${whenText}</span><span class="t">${escape(restaurant)}</span>
         ${area ? `<span class="s">${escape(area)}</span>` : ''}
-        <span class="next-up-guests">${dinnerAvatarRow(summary, avatarsId)}<span>${guests}</span></span></span></button>`;
+        <span class="next-up-guests">${dinnerAvatarRow(summary, avatarsId)}<span>${guests}</span></span></span>${waitNote}</button>`;
   }
   const label = [title, fullDate, restaurant, dinner.statusLabel].join(', ');
   const participation = isPolling(meal)
@@ -625,13 +712,14 @@ function card(meal, variant = 'row') {
     socialPersonLabel(String(meal.hostName || 'Host').trim().split(/\s+/)[0],meal.hostProfile,{preserveLabel:true})+'</span>' : '';
   return `<button ${action} aria-label="${escape(label)}" class="dash-row" aria-describedby="${descriptorId}" style="--cuisine-color:${cuisine.color}">
     <span class="dash-row-thumb" aria-hidden="true">${cuisine.emoji}
-      ${photo ? `<img src="${escape(photo.url)}" alt="" width="56" height="56" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+      ${photo ? `<img ${state.dashboardStale ? 'data-dashboard-src' : 'src'}="${escape(photo.url)}" alt="" width="56" height="56" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
       ${photo?.kind === 'google' ? '<span class="dash-thumb-credit" translate="no">Google Maps</span>' : ''}</span>
     <span class="dash-row-copy"><span class="t">${escape(title)}</span>
       <span class="s dash-row-descriptor" id="${descriptorId}">${escape(descriptor)}</span>
       <span class="s dash-row-when">${escape(when.full)}</span>${pollHost}</span>
-    ${statusPill(dinner.statusLabel)}</button>`;
+    ${statusPill(dinner.statusLabel)}${waitNote}</button>`;
 }
+const mealUpdatingMarkup = '<span class="pill" data-meal-updating>Updating…</span>';
 function dashboard() {
   if (!credential) return '';
   if (!state.meals.length) return `${invitationsMarkup()}<section class="card stack first-dinner">
@@ -667,15 +755,27 @@ function dashboard() {
     ? `<section class="meal-group"><h2>${title}</h2><div class="dash-list">${meals.map(card).join('')}</div></section>`
     : '';
 
-  const invitations = socialData.invitations.length ? '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item =>
-    `<article class="card row spread"><p>You're invited · ${escape(item.title)}</p><button type="button" data-action="social-open-invite" data-id="${escape(item.invite)}">Open</button></article>`).join('')+'</div></section>' : '';
-  return `${calendarOnboardingMarkup()}<div class="compact-dashboard">${invitations}<section class="meal-group next-dinner" aria-label="Next up">
+  return `${calendarOnboardingMarkup()}<div class="compact-dashboard">${dashboardInvitationsMarkup()}<section class="meal-group next-dinner" aria-label="Next up">
       ${next ? card(next, 'next-up') : '<p class="muted">Your next dinner will appear here once a date and restaurant are chosen.</p>'}</section>
     ${group('This week', week)}
     ${group('Later', future)}
     ${group('Still planning', polling)}
     ${state.meals.some(meal=>meal.cancelled)?`<details class="meal-group"><summary>Cancelled dinners</summary><div class="dash-list">${state.meals.filter(meal=>meal.cancelled).sort((a,b)=>(Date.parse(a.selectedTime)||Infinity)-(Date.parse(b.selectedTime)||Infinity)).map(card).join('')}</div></details>`:''}
     ${past.length ? `<details class="meal-group past-meals"><summary>Past meals</summary><div class="dash-list">${past.map(card).join('')}</div></details>` : ''}</div>`;
+}
+function dashboardInvitationsMarkup() {
+  if (!state.meals.length) return invitationsMarkup();
+  return socialData.invitations.length ? '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item =>
+    `<article class="card row spread"><p>You're invited · ${escape(item.title)}</p><button type="button" data-action="social-open-invite" data-id="${escape(item.invite)}">Open</button></article>`).join('')+'</div></section>' : '';
+}
+function paintDashboardInvitations() {
+  const markup = dashboardInvitationsMarkup();
+  const previous = root.querySelector('.meal-group.invitations');
+  if (previous) previous.outerHTML = markup;
+  else if (markup) {
+    const firstGroup = root.querySelector('.compact-dashboard .next-dinner, .first-dinner');
+    firstGroup?.insertAdjacentHTML('beforebegin', markup);
+  }
 }
 function wishlist() {
   if (savedSegment === 'places' && !credential) syncGuideSaves();
@@ -777,7 +877,9 @@ function render() {
   const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'My Circle',settings:'Settings',discover:'Find your next table'};
   const compact = credential && !invite && view==='dashboard' && state.meals.length;
   const segmentFocused = document.activeElement?.dataset?.savedSegment;
-  root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"${invite ? ' data-invite-landing' : ''}><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>
+  const cacheNote = state.dashboardStale && view === 'dashboard' && !invite ?
+    `<span data-dashboard-cache-status role="status" aria-live="polite"${state.dashboardCacheFailed ? '' : ' data-updating'}>${state.dashboardCacheFailed ? 'Showing saved dinners' : 'Updating…'}</span>` : '';
+  root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"${invite ? ' data-invite-landing' : ''}><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>${cacheNote}
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
@@ -792,10 +894,26 @@ function render() {
   });
   syncPinnedActionLayout();
   paintDashboardRefresh();
-  const nextLive = compact && root.querySelector('.next-up.no-photo');
+  hydrateDashboardMedia(false);
+  if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
+  if (view === 'settings' && !invite) {
+    loadAccountInfo(root.querySelector('[data-account-info]'));
+    plannerProfile.settings(root.querySelector('[data-account-profile]'));
+    loadOwnDiet(root.querySelector('[data-own-diet]'));
+  }
+}
+function hydrateDashboardMedia(activateSavedImages = true) {
+  if (state.dashboardStale && !invite && (view === 'dashboard' || view === 'polls')) return;
+  if (activateSavedImages) {
+    for (const image of root.querySelectorAll('[data-dashboard-src]')) {
+      image.src = image.dataset.dashboardSrc;
+      delete image.dataset.dashboardSrc;
+    }
+  }
+  const nextLive = root.querySelector('.next-up.no-photo');
   if (nextLive) prefetchDinnerPhoto(nextLive.dataset.id);
   if (typeof loadSocialProfiles === 'function') {
-    const dashboard = compact && root.querySelector('.compact-dashboard');
+    const dashboard = root.querySelector('.compact-dashboard');
     if (dashboard) {
       const session = credential;
       // Paint the initials first. Profile lookups use the existing session cache.
@@ -804,11 +922,55 @@ function render() {
       }, 0));
     } else loadSocialProfiles(root);
   }
-  if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
-  if (view === 'settings' && !invite) {
-    loadAccountInfo(root.querySelector('[data-account-info]'));
-    plannerProfile.settings(root.querySelector('[data-account-profile]'));
-    loadOwnDiet(root.querySelector('[data-own-diet]'));
+}
+function paintDashboardCacheStatus() {
+  const note = root.querySelector('[data-dashboard-cache-status]');
+  if (note) {
+    if (!state.dashboardStale) note.remove();
+    else {
+      note.toggleAttribute('data-updating', !state.dashboardCacheFailed);
+      const label = state.dashboardCacheFailed ? 'Showing saved dinners' : 'Updating…';
+      if (note.textContent !== label) note.textContent = label;
+    }
+  }
+  const cards = [...root.querySelectorAll('[data-action="meal"]')];
+  if (panel.open) cards.push(...panel.querySelectorAll('[data-action="meal"]'));
+  for (const card of cards) {
+    const waitNote = card.querySelector('[data-meal-updating]');
+    if (state.dashboardStale && !state.dashboardCacheFailed && card.dataset.id === pendingMealId) {
+      if (!waitNote) {
+        card.setAttribute('aria-busy', 'true');
+        card.insertAdjacentHTML('beforeend', mealUpdatingMarkup);
+      }
+    } else if (waitNote) {
+      waitNote.remove();
+      card.removeAttribute('aria-busy');
+    }
+  }
+}
+function renderFreshDashboard() {
+  const scroller = document.scrollingElement;
+  const scrollTop = scroller?.scrollTop, scrollLeft = scroller?.scrollLeft;
+  const focused = root.contains(document.activeElement) ? document.activeElement : null;
+  const openGroups = new Set([...root.querySelectorAll('details.meal-group[open]')]
+    .map(group => group.querySelector('summary').textContent));
+  render();
+  for (const group of root.querySelectorAll('details.meal-group')) {
+    if (openGroups.has(group.querySelector('summary').textContent)) group.open = true;
+  }
+  if (focused) {
+    const replacement = [...root.querySelectorAll('button, summary, a[href]')].find(el =>
+      el.tagName === focused.tagName && el.dataset.action === focused.dataset.action &&
+      el.dataset.id === focused.dataset.id && el.dataset.view === focused.dataset.view &&
+      el.getAttribute('href') === focused.getAttribute('href') &&
+      (el.tagName !== 'SUMMARY' || el.textContent === focused.textContent));
+    const group = replacement?.closest('details.meal-group');
+    if (group && replacement.tagName !== 'SUMMARY') group.open = true;
+    (replacement || root.querySelector('[data-action="refresh-dinners"]'))?.focus({preventScroll: true});
+  }
+  if (scroller) {
+    scroller.scrollLeft = scrollLeft;
+    scroller.scrollTop = scrollTop;
   }
 }
 function paintDashboardRefresh() {
@@ -1389,6 +1551,14 @@ function dinnerManageForm(meal,dinner) {
       <button type="submit">Save plan</button></form>`;
 }
 function mealDetails(meal) {
+  if (meal && state.dashboardStale) {
+    if (state.dashboardCacheFailed) message('Couldn’t load this dinner. Try Refresh again.');
+    else {
+      pendingMealId = meal.id;
+      paintDashboardCacheStatus();
+    }
+    return;
+  }
   if (!meal) {
     show('Dinner unavailable', '<p>We could not find this dinner. Reopen your invitation or refresh your dashboard.</p>');
     return;
@@ -1837,8 +2007,9 @@ panel.addEventListener('input',event=>{
 });
 
 restoringSignIn=Boolean(savedSession()?.token || sessionStorage.getItem(microsoftFlowKey));
-render();
-const initialSignIn=!window.EnkaiNativeApp?.native && sessionStorage.getItem(microsoftFlowKey) ? resumeMicrosoft().catch(error=>message(error.message)) : restoreSession().then(() => {
+const microsoftRedirect = !window.EnkaiNativeApp?.native && sessionStorage.getItem(microsoftFlowKey);
+if (!restoringSignIn || microsoftRedirect) render();
+const initialSignIn=microsoftRedirect ? resumeMicrosoft().catch(error=>message(error.message)) : restoreSession().then(() => {
   if(!credential && invite) loadInvitation();
   else if(openSignIn && !credential) chooseSignIn();
 });

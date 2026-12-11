@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { derive } = require('../dinner-state.js');
+const { createHash } = require('node:crypto');
+const { plannerPage, storage } = require('./helpers/planner-page.cjs');
 const { dashboardHarness, renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 
 const legacy = {
@@ -13,6 +15,42 @@ const legacy = {
 };
 const noPeerLeak = output => assert.doesNotMatch(output,
   /Private peer|PRIVATE_PEER_TIME|Tentative peer|Declined peer|can make it|Time options|Time votes|\d+ (?:time options|availability responses|saved responses|joined via link)|Waiting on \d|People & responses/i);
+
+test('a signed-in list can persist dinners only in its session-scoped dashboard projection', async () => {
+  const dinner = baseMeal({ ...legacy, title:'Saturday supper', version:3, bio:'PRIVATE_BIO',
+    invite:'PRIVATE_INVITE', diet:'PRIVATE_DIET', photo:{url:'https://photos.example/private'},
+    guests:['private@example.com'], myVote:{times:['PRIVATE_SCHEDULE']}, organizer:true });
+  for (const persistent of [true,false]) {
+    const localStorage = storage(), sessionStorage = storage();
+    const selected = persistent ? localStorage : sessionStorage;
+    const other = persistent ? sessionStorage : localStorage;
+    const sessionKey = persistent ? 'nocturne-planner-session' : 'enkai-tab-session';
+    const token = 'PRIVATE_TOKEN';
+    const owner = createHash('sha256').update(token).digest('hex').slice(0,32);
+    const cacheKey = 'enkai-dashboard-v1:' + owner;
+    selected.setItem(sessionKey, JSON.stringify({token, provider:'google', persistent}));
+    const page = await plannerPage(({action}) => action === 'list' ? Response.json([dinner]) : new Promise(() => {}),
+      {localStorage, sessionStorage});
+    const deadline = Date.now() + 5000;
+    while (!selected.getItem(cacheKey) && Date.now() < deadline) await new Promise(setImmediate);
+    const copy = selected.getItem(cacheKey);
+    assert.ok(copy, 'successful cold refresh saves its dashboard in the selected tier');
+    assert.deepEqual([...selected.values.keys()].sort(), [sessionKey, cacheKey].sort());
+    assert.equal(other.length, 0);
+    const payload = JSON.parse(copy);
+    assert.deepEqual(Object.keys(payload).sort(), ['v','owner','savedAt','meals'].sort());
+    assert.equal(payload.owner, owner);
+    assert.equal(payload.meals[0].title, dinner.title);
+    assert.doesNotMatch(copy, /PRIVATE_|private@example|photos\.example|Private peer|Tentative peer|Declined peer|"(?:invite|responses|myVote|attendanceResponses|photo|bio|diet|token)"/);
+    page.run('save()');
+    const device = JSON.parse(localStorage.getItem('nocturne-planner-preview-v1'));
+    assert.deepEqual(Object.keys(device).sort(), ['busy','people','wishes']);
+    page.run('finishSignOut()');
+    await page.run('refresh()');
+    assert.equal(selected.getItem(cacheKey), null);
+    assert.equal(other.getItem(cacheKey), null);
+  }
+});
 
 test('organizer and guest details ignore legacy peer availability in polls, receipts and final plans', () => {
   for (const organizer of [true, false]) for (const final of [true, false]) for (const receipt of [true, false]) {

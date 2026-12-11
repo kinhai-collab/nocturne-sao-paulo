@@ -40,7 +40,7 @@ function harness({native = true, config = {}, plugin, fetcher} = {}) {
 function plannerHarness(h = harness()) {
   const notices = [], effects = [], panel = {open: true, innerHTML: 'sign-in panel', close() {this.open = false;},
     querySelector: selector => selector.includes('remember') ? panel.remember : null};
-  Object.assign(h.context, {panel, notices, effects, show: (title, html) => {
+  Object.assign(h.context, {panel, notices, effects, state:{meals:[]}, show: (title, html) => {
     panel.title = title; panel.innerHTML = html;
     const input = html.match(/<input\b[^>]*data-(?:google-remember|remember-me)\b[^>]*>/)?.[0];
     panel.remember = input ? {checked: /\bchecked\b/.test(input)} : null;

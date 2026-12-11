@@ -47,11 +47,19 @@ function paintLoadedCalendarStatus() {
   for (const section of document.querySelectorAll('.calendar-settings')) section.outerHTML = calendarSettingsMarkup();
   if (panel.dinnerRefresh && panel.open) paintDinnerCalendarChip(activeMeal);
 }
+function paintDashboardCalendarOffer() {
+  if (state.dashboardStale || invite || view !== 'dashboard' || panel.open ||
+      document.querySelector('dialog[open], #planner form') || root.querySelector('.calendar-onboarding')) return;
+  const dashboard = root.querySelector('.compact-dashboard');
+  if (!dashboard) return;
+  const markup = calendarOnboardingMarkup();
+  if (markup) dashboard.insertAdjacentHTML('beforebegin', markup);
+}
 const calendarOnboardingKey = 'enkai-calendar-offer-seen';
 let calendarOnboardingActive = false;
 let calendarOnboardingSeen = false;
 function calendarOnboardingMarkup() {
-  if (!credential || !calendarAccount || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
+  if (!credential || state.dashboardStale || !calendarAccount || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
   if (!calendarOnboardingActive) {
     if (calendarOnboardingSeen) return '';
     try { if (localStorage.getItem(calendarOnboardingKey)) return ''; } catch {}

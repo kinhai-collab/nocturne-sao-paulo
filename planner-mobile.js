@@ -179,11 +179,12 @@ function dashboardDinnerPhoto(meal, venue) {
   const photo = cachedDinnerPhoto(meal.id, venueMaps(meal.restaurant, meal))?.photo;
   return photo ? {url: photo.url, kind: photo.kind === 'website' ? 'website' : 'google'} : null;
 }
-function nextUpPhotoMarkup(photo) {
+function nextUpPhotoMarkup(photo, defer = false) {
   const credit = photo.kind !== 'guide' && photo.kind !== 'website' ? '<span class="next-up-credit google-maps-credit" translate="no">Google Maps</span>' : '';
-  return '<img class="next-up-photo" src="'+escape(photo.url)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'+credit;
+  return '<img class="next-up-photo" '+(defer ? 'data-dashboard-src' : 'src')+'="'+escape(photo.url)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'+credit;
 }
 function prefetchDinnerPhoto(id) {
+  if (state.dashboardStale) return;
   const session = currentDinnerPhotos();
   const allowed = () => session === dinnerPhotoSession && session.token === credential &&
     !document.hidden && !navigator.connection?.saveData;
