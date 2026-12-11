@@ -421,7 +421,7 @@ button.dinner-calendar-chip { min-height:44px; }
 .dinner-footer { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem 1rem; }
 .dinner-footer [data-action=cancel-dinner] { color:#9b3545; }
 [data-planner-theme=after-hours] .dinner-footer [data-action=cancel-dinner] { color:#ffb0b8; }
-.invite-sheet { width:min(calc(100% - 2rem),24rem); height:auto; margin:auto; padding:1rem; border-radius:1rem; }
+.invite-sheet { width:min(calc(100% - 2rem),24rem); height:fit-content; margin:auto; padding:1rem; border-radius:1rem; }
 .invite-sheet .panel-heading { position:static; padding-top:0; }
 .invite-channels { display:grid; grid-template-columns:1fr 1fr; gap:.65rem; }
 .invite-channels a { display:grid; align-items:center; text-align:center; }
