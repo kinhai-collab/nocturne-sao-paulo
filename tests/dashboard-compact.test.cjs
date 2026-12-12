@@ -55,6 +55,26 @@ test('R2/R3: earliest eligible Next up is unique; remaining dinners group and so
   assert.doesNotMatch(html, /<h2>(Reserved|Pending|Polling)<\/h2>/);
 });
 
+test('Next Up paints initials before loading profiles and ignores a replaced dashboard or session', () => {
+  for (const change of ['none', 'dashboard', 'session']) {
+    const h = dashboardHarness([meal('next', '2026-12-04T00:00:00Z')]);
+    const dashboard = {isConnected:true}, frames = [], timers = [], loads = [];
+    h.root.querySelector = selector => selector === '.compact-dashboard' ? dashboard : null;
+    h.window = {requestAnimationFrame: fn => frames.push(fn)};
+    h.setTimeout = fn => timers.push(fn);
+    h.loadSocialProfiles = container => loads.push(container);
+    h.render();
+    assert.match(h.root.innerHTML, /dinner-avatars/);
+    assert.equal(loads.length, 0);
+    frames.shift()();
+    assert.equal(loads.length, 0);
+    if (change === 'dashboard') dashboard.isConnected = false;
+    if (change === 'session') h.credential = 'another account';
+    timers.shift()();
+    assert.deepEqual(loads, change === 'none' ? [dashboard] : []);
+  }
+});
+
 test('R3: Sunday night and Monday midnight use the dinner zone, including when now is already Monday in UTC', () => {
   const zone = { timeZone: 'America/Los_Angeles' };
   const h = dashboardHarness([
@@ -66,21 +86,29 @@ test('R3: Sunday night and Monday midnight use the dinner zone, including when n
   const html = h.dashboard();
   assert.deepEqual(ids(group(html, 'This week')), ['tokyo-monday', 'sunday']);
   assert.deepEqual(ids(group(html, 'Later')), ['monday']);
-  assert.match(h.card(h.state.meals[1]), /aria-hidden="true">Sun<b>6<\/b>Dec/);
-  assert.match(h.card(h.state.meals[2]), /aria-hidden="true">Mon<b>7<\/b>Dec/);
+  assert.match(h.card(h.state.meals[1]), />Sun, Dec 6 · 11:59 PM</);
+  assert.match(h.card(h.state.meals[2]), />Mon, Dec 7 · 12:00 AM</);
 });
 
-test('R2: Next up uses only guide images, omits empty photo space, and keeps the no-plan placeholder', () => {
-  const dinner = meal('next', '2026-12-04T00:00:00Z');
-  const photo = dashboardHarness([dinner], { guideVenue: () => ({ image: 'assets/cedar.jpg' }) }).dashboard();
-  assert.match(photo, /<img src="assets\/cedar.jpg" alt="" loading="lazy">/);
-  assert.match(photo, /aria-label="[^"]*, Reservation reconfirmed"/);
-  assert.match(photo, /Next up · Reservation reconfirmed/);
-  assert.match(photo, /class="when">Thu, Dec 3 · 7:00 PM/);
-  assert.match(photo, /Cedar · Toronto/);
+test('Next Up is one labeled photo button with date, venue, area and people in reading order', () => {
+  const dinner = meal('next', '2026-12-04T00:00:00Z', {title:'Book club', restaurant:'Spring Sushi', hasPhoto:true});
+  const h = dashboardHarness([dinner], {guideVenue: () => ({image:'assets/restaurants/spring-sushi-photo-1.webp'})});
+  const card = h.card(dinner, 'next-up');
+  assert.match(card, /^<button type="button" data-action="meal" data-id="next"/);
+  assert.equal((card.match(/<button\b/g) || []).length, 1);
+  assert.match(card, /aria-label="[^"]*Book club[^"]*December 3[^"]*7:00 PM[^"]*Spring Sushi/);
+  const body = card.slice(card.indexOf('>') + 1);
+  assert.match(body, /<img\b[^>]*src="assets\/restaurants\/spring-sushi-photo-1.webp"[^>]*>/);
+  assert.match(body, /loading="lazy"/);
+  assert.doesNotMatch(body, /Google Maps|Reservation reconfirmed/);
+  const copy = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(copy, /Next up Thu, Dec 3 · 7:00 PM Spring Sushi Toronto .+1 going/);
+  assert.match(body, /dinner-avatars[\s\S]+1 going/);
+  assert.match(h.card({...dinner, organizer:false}, 'next-up'), /Needs your reply/);
   const noPhoto = dashboardHarness([dinner]).dashboard();
   assert.match(noPhoto, /class="next-up no-photo"/);
-  assert.doesNotMatch(noPhoto, /<img|<figure/);
+  assert.match(noPhoto, /🍣/u);
+  assert.doesNotMatch(noPhoto, /<img|Google Maps/);
   const noNext = dashboardHarness([meal('poll', null), meal('no-place', '2026-12-04T00:00:00Z', { restaurant: '' })]).dashboard();
   assert.match(noNext, /Your next dinner will appear here once a date and restaurant are chosen/);
   assert.doesNotMatch(noNext, /<h2>This week|<h2>Later|class="next-up/);
@@ -99,8 +127,8 @@ test('R3: cancelled and past dinners remain in closed details with rows', () => 
   }
 });
 
-test('R4/R5: row allowlist, privacy, button actions and full accessible dates', () => {
-  const dinner = meal('book-club', '2026-12-04T00:00:00Z', { title: 'Book club dinner', location: 'PRIVATE_LOCATION',
+test('rows show a thumbnail, title, attendance descriptor, date and status in a single button', () => {
+  const dinner = meal('book-club', '2026-12-04T00:00:00Z', { title: 'Book club dinner', restaurant:'Cedar Bistro', location: 'Toronto',
     guests: ['Private peer'], attending: ['Manual member'], hostName: 'Private host',
     joinedCount: 37, attendanceResponses: [{ name: 'Going peer', attendance: 'going' }],
     responses: [{ name: 'Private peer', vote: { times: ['PRIVATE_TIME'] } }], myVote: { attendance: 'going', times: [] } });
@@ -108,18 +136,25 @@ test('R4/R5: row allowlist, privacy, button actions and full accessible dates', 
   for (const organizer of [true, false]) {
     const row = h.card({ ...dinner, organizer });
     assert.match(row, /^<button type="button" data-action="meal" data-id="book-club"/);
-    assert.match(row, /aria-label="Book club dinner, Thursday, December 3 at 7:00 PM, Cedar, Reservation reconfirmed"/);
-    assert.match(row, /class="date-chip" aria-hidden="true">Thu<b>3<\/b>Dec/);
-    assert.match(row, /class="s">7:00 PM · Cedar/);
+    assert.match(row, /aria-label="Book club dinner, Thursday, December 3 at 7:00 PM, Cedar Bistro, Reservation reconfirmed"/);
+    const body = row.slice(row.indexOf('>') + 1);
+    assert.match(body, /dash-row-thumb[\s\S]+🥐[\s\S]+Book club dinner[\s\S]+French · Toronto · 2 going[\s\S]+Thu, Dec 3 · 7:00 PM[\s\S]+class="pill">Reservation reconfirmed/);
     assert.equal((row.match(/<button\b/g) || []).length, 1);
-    assert.equal(row.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim(), 'Thu3Dec Book club dinner7:00 PM · CedarReservation reconfirmed');
-    assert.doesNotMatch(row, /RSVP|Going|Availability|\d+\s+(guests|people|going)|Private|Manual member|peer|Host choice|time zone|<img|<small/i);
+    assert.doesNotMatch(row, /RSVP|Availability|Private|Manual member|peer|37|Host choice|time zone|<img|undefined/i);
   }
-  assert.doesNotMatch(h.dashboard(), /Private peer|Manual member|Going peer|Private host|Private inviter|RSVP|Availability|37/);
+  assert.doesNotMatch(h.dashboard(), /Manual member|Private inviter|PRIVATE_TIME|37 going/);
+  const guestCard = h.card({...dinner, organizer:false}, 'next-up');
+  assert.match(guestCard, /Going peer/);
+  assert.doesNotMatch(guestCard, /Private peer|Manual member|PRIVATE_TIME|\d+ invited/i);
+  assert.match(h.card(dinner, 'next-up'), /2 going · 1 invited/);
   const tbd = h.card({ ...dinner, selectedTime: null, restaurant: '', restaurants: ['Cedar', 'Oak'] });
   assert.match(tbd, /Date to be decided/);
-  assert.match(tbd, /aria-hidden="true">TBD/);
-  assert.match(tbd, /class="s">Cedar · Oak/);
+  assert.match(tbd, /Toronto · 1 invited/);
+  assert.match(tbd, /aria-label="[^"]*Cedar · Oak/);
+  assert.match(h.card({...dinner, selectedTime:null, organizer:false}), /Voting open/);
+  const sparse = h.card(meal('unknown', null, {restaurant:'', restaurants:[], location:undefined}));
+  assert.match(sparse, />Voting open</);
+  assert.doesNotMatch(sparse, /undefined| · </);
   assert.match(h.card({ ...dinner, selectedTime: null, restaurant: '', restaurants: [] }), /Restaurant to be decided/);
   const unsafe = h.card({ ...dinner, id: 'x" onclick="bad', title: '<script>' });
   assert.doesNotMatch(unsafe, /<script>|data-id="x" onclick=/);
@@ -156,7 +191,16 @@ test('R6/R7: Polls renders the same rows; CSS provides two columns, touch sizes 
   assert.match(css, /\.compact-dashboard \.meal-group>h2/);
 });
 
-test('Compact pills stay on one line and row copy truncates within shrinking grid tracks', () => {
+test('row descriptors omit cuisine words already present in the location', () => {
+  const h = dashboardHarness();
+  const descriptor = (restaurant, location) => h.card(baseMeal({restaurant, location})).match(/dash-row-descriptor"[^>]*>([^<]*)</)[1];
+  assert.equal(descriptor('', 'Home'), 'Home · Voting open');
+  assert.equal(descriptor('', 'At HOME'), 'At HOME · Voting open');
+  assert.equal(descriptor('Café Soleil', 'The Cafe District'), 'The Cafe District · Voting open');
+  assert.equal(descriptor('Wine Bar', 'Barn Hill'), 'Bar · Barn Hill · Voting open');
+});
+
+test('compact pills and descriptors stay on one line while the title can use two lines', () => {
   const css = fs.readFileSync('planner.css', 'utf8');
   const declarations = selector => {
     const rule = css.match(new RegExp(selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{([^}]+)\\}'));
@@ -176,7 +220,11 @@ test('Compact pills stay on one line and row copy truncates within shrinking gri
   assert.equal(declarations('.next-up-copy')['min-width'], '0');
   assert.equal(declarations('.dash-row-copy')['min-width'], '0');
   assert.match(declarations('.dash-row')['grid-template-columns'], /minmax\(0,1fr\)/);
-  const copy = declarations('.dash-row .t,.dash-row .s');
+  const title = declarations('.dash-row .t');
+  assert.equal(title.display, '-webkit-box');
+  assert.equal(title['-webkit-line-clamp'], '2');
+  assert.notEqual(title['white-space'], 'nowrap');
+  const copy = declarations('.dash-row .s');
   assert.equal(copy.display, 'block');
   assert.equal(copy['white-space'], 'nowrap');
   assert.equal(copy.overflow, 'hidden');
@@ -192,10 +240,10 @@ test('R9: all HTML assets and preview generator use the current cache version', 
   let versions = 0;
   for (const file of [...visit('.'), 'scripts/build_invite_previews.py']) {
     for (const [, version] of fs.readFileSync(file, 'utf8').matchAll(/\bv=(\d+)/g)) {
-      assert.equal(version, '20261210', file);
+      assert.equal(version, '20261211', file);
       versions++;
     }
   }
   assert(versions > 100);
-  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261210/);
+  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261211/);
 });

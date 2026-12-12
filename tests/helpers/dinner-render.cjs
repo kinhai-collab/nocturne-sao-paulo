@@ -24,32 +24,36 @@ const baseMeal = overrides => ({ id: 'dinner', title: 'Dinner', location: 'Toron
   timeZone: 'America/Toronto', times: [first], restaurants: ['Cedar'], guests: [], attending: [], responses: [],
   duration: 90, status: 'Unbooked', ...overrides });
 
-function renderDinner(meal, receipt = false, options = {}) {
-  let html;
+function dinnerHarness(meal, receipt = false, options = {}) {
   const context = vm.createContext({ escape, finalPlan, EnkaiDinnerState: dinnerState,
     credential: options.credential || '', plannerProfile: options.plannerProfile, receiptData: options.connectionReceipt || null,
     dinnerState: meal => dinnerState.derive(meal, { now: '2026-11-26T12:00:00Z' }),
     agentChecks: options.agentChecks || new Map(), hostChoices: options.hostChoices || new Map(),
-    activeMeal: null, responseReceipt: receipt ? meal.id : '',
-    panel: { querySelector: () => null }, show: (_, body) => { html = body; },
-    setMealAddress() {}, restoreResponseDraft() {}, checkDinnerCalendar() {}, loadDinnerPhoto() {},
-    dinnerPhotoMarkup: () => '', mealDateTime, durationLabel: () => '90 minutes',
+    activeMeal: null, state: { meals: [meal] }, responseReceipt: receipt ? meal.id : '',
+    panel: { querySelector: () => null }, show: (_, body) => { context.panel.innerHTML = body; },
+    setMealAddress() {}, restoreResponseDraft() {}, startDinnerRefresh() {}, loadDinnerPhoto() {},
+    EnkaiTime: timeContext.window.EnkaiTime, guideVenue: () => null, dinnerPhotoMarkup: () => '', mealDateTime, durationLabel: () => '90 minutes',
     destinationLabel: () => 'Toronto time', localTimeNote: () => '', statusPill: escape,
     venueMaps: () => '#', invitationMessage: () => 'Invitation', attendingGuests: () => [],
     isPolling: meal => !finalPlan(meal), timeZoneSelector: () => '', restaurantPicker: () => '', timeInput: () => '',
     attendanceLabels: { going: 'Going', maybe: 'Maybe', declined: 'Can’t make it' }, statuses: ['Unbooked'],
     availabilitySaved: vote => Boolean(vote && (Array.isArray(vote.times) || Array.isArray(vote.restaurants))),
-    connectedCalendars: () => [], hasConflict: () => false,
+    calendarAccount: null, calendarChecks: new Map(), connectedCalendars: () => [], hasConflict: () => false,
     calendarOnboardingMarkup: () => '',
   });
+  vm.runInContext(section(planner, 'const mealZone =', '\nfunction save('), context);
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'), context);
   context.localStorage={getItem:key=>options.storage?.get(key)||null,setItem:(key,value)=>options.storage?.set(key,value)};
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8')+'\nconnectionReceipt=receiptData;', context);
   vm.runInContext(section(mobile, 'function noneChoice(', '\nfunction wizardGuests('), context);
   vm.runInContext(section(calendar, 'function calendarPollChoices(', '\nfunction paintCalendarChecks('), context);
   vm.runInContext(section(planner, 'function mealPlanDetails(', '\nfunction peopleForm('), context);
+  return context;
+}
+function renderDinner(meal, receipt, options) {
+  const context = dinnerHarness(meal, receipt, options);
   context.mealDetails(meal);
-  return html;
+  return context.panel.innerHTML;
 }
 function dashboardHarness(meals = [], options = {}) {
   const now = Date.parse(options.now || '2026-12-03T12:00:00Z');
@@ -58,7 +62,8 @@ function dashboardHarness(meals = [], options = {}) {
     static now() { return now; }
   }
   const derive = meal => dinnerState.derive(meal, { now });
-  const context = vm.createContext({ Date: FixedDate, Intl, escape,
+  const context = vm.createContext({ Date: FixedDate, Intl, URL, escape, finalPlan,
+    maps: (name, area) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([name, area].filter(Boolean).join(' ')),
     EnkaiTime: timeContext.window.EnkaiTime, dinnerState: derive,
     isPolling: meal => ['choosing-date','choosing-restaurant'].includes(derive(meal).stage),
     statusPill: text => `<span class="pill">${escape(text)}</span>`,
@@ -66,14 +71,15 @@ function dashboardHarness(meals = [], options = {}) {
     state: { meals }, credential: options.credential ?? 'session',
     socialData: { invitations: options.invitations || [] }, socialPersonLabel: escape,
     calendarOnboardingMarkup: () => '', invitationsMarkup: () => '',
-    root: { innerHTML: '', querySelector: () => null }, document: { querySelector: () => ({}), querySelectorAll: () => [] },
+    panel: {open:false}, root: { innerHTML: '', querySelector: () => null }, document: { addEventListener() {}, querySelector: () => ({}), querySelectorAll: () => [] },
     restoringSignIn: false, invite: null, view: options.view || 'dashboard',
     readPlanDraft: () => options.draft || null, syncPinnedActionLayout() {}, writePlannerRoute() {},
     privateImportMarkup: () => '', discoverView: () => '<p>Discover</p>',
   });
   vm.runInContext(section(planner, 'const mealZone =', '\nfunction save('), context);
+  vm.runInContext(section(mobile, 'function venueImage(', '\nfunction setMealAddress('), context);
   vm.runInContext(section(planner, 'function card(', '\nfunction wishlist('), context);
   vm.runInContext(section(planner, 'function render(', '\nfunction timeZoneSelector('), context);
   return context;
 }
-module.exports = { renderDinner, dashboardHarness, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar };
+module.exports = { renderDinner, dinnerHarness, dashboardHarness, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar };

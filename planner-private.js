@@ -55,7 +55,7 @@ async function listRequest(action, payload = {}) {
   if (session !== credential || epoch !== placeListsEpoch) throw Error('session_changed');
   return result;
 }
-async function loadAccountPlaceLists() {
+async function loadAccountPlaceLists({background = false} = {}) {
   if (!credential) return false;
   if (!accountListsCurrent()) {
     clearAccountPlaceLists(); accountPlaces.session = credential;
@@ -66,9 +66,25 @@ async function loadAccountPlaceLists() {
   refreshPrivateSaveControls();
   try { acceptAccountPlaces(await listRequest('lists-get')); }
   catch (error) { if (epoch === placeListsEpoch && error.message !== 'session_changed') accountPlaces.offline = true; return false; }
-  finally { if (epoch === placeListsEpoch) { accountPlaces.busy = false; render(); refreshPrivateSaveControls(); } }
+  finally {
+    if (epoch === placeListsEpoch) {
+      accountPlaces.busy = false;
+      if (background) paintLoadedPlaceLists();
+      else render();
+      refreshPrivateSaveControls();
+    }
+  }
   void syncGuideSaves();
   return true;
+}
+function paintLoadedPlaceLists() {
+  if (restoringSignIn) return;
+  const places = root.querySelector('.saved-places');
+  if (places) places.outerHTML = privateListsMarkup();
+  const picker = panel.open && panel.querySelector('[data-from-your-lists]');
+  if (picker) picker.outerHTML = fromYourListsMarkup(picker.open);
+  const offer = privateImportMarkup();
+  if (offer && !root.querySelector('[data-place-import]')) root.insertAdjacentHTML('beforeend', offer);
 }
 async function accountListWrite(action, payload) {
   if (listsReadOnly()) throw Error(placeSyncCopy);
@@ -286,7 +302,8 @@ function closeDeviceSheet() {
   panel.replaceChildren(...previous.nodes); panel.scrollTop = previous.scrollTop;
   if (!previous.open) { panel.close(); render(); }
   refreshPrivateSaveControls(); syncPinnedActionLayout();
-  previous.focus?.focus();
+  previous.focus?.focus({preventScroll:true});
+  if (previous.open && panel.querySelector('.dinner-detail') && activeMeal) startDinnerRefresh(activeMeal);
   return previous;
 }
 function listSelect(selected) {
@@ -360,9 +377,9 @@ function privateListsMarkup() {
         places.map(place => savedPlaceRow(list, place)).join('') + (hasPlaces && !places.length ? '<small>No places in this list yet.</small>' : '') + '</section>';
     }).join('') + '</div>';
 }
-function fromYourListsMarkup() {
+function fromYourListsMarkup(open = false) {
   if (!credential) syncGuideSaves();
-  return '<details><summary>From your lists</summary><p>' + placeStorageCopy() + '</p>' + placeSyncMarkup() + privateImportMarkup() + placeLists().lists.map(list => '<div class="stack"><h4>' + escape(list.name) + '</h4>' +
+  return '<details data-from-your-lists' + (open ? ' open' : '') + '><summary>From your lists</summary><p>' + placeStorageCopy() + '</p>' + placeSyncMarkup() + privateImportMarkup() + placeLists().lists.map(list => '<div class="stack"><h4>' + escape(list.name) + '</h4>' +
     list.places.map(p => '<button type="button" data-action="private-use-place" data-list="' + escape(list.id) + '" data-id="' + escape(p.id) + '">' + escape(p.name) + '</button>').join('') + '</div>').join('') + '</details>';
 }
 function planningPreferences() {

@@ -76,32 +76,147 @@ function guideVenue(name, city) {
 }
 function venueImage(name,city) {
   const v=guideVenue(name,city);
-  return v?.image?'<figure class="dinner-photo"><img src="'+escape(v.image)+'" alt="'+escape(name)+'" loading="lazy"><figcaption><a href="'+escape(v.source)+'" target="_blank" rel="noopener">Photo source ↗</a></figcaption></figure>':'';
+  return v?.image?'<figure class="dinner-photo"><img src="'+escape(v.image)+'" alt="'+escape(name)+'" loading="eager" fetchpriority="high"><figcaption><a href="'+escape(v.source)+'" target="_blank" rel="noopener">Photo source ↗</a></figcaption></figure>':'';
 }
-function dinnerPhotoMarkup(meal) {
-  if (!meal.restaurant || meal.cancelled) return '';
+let dinnerPhotoSession;
+function clearDinnerPhotos() { dinnerPhotoSession = null; }
+function currentDinnerPhotos() {
+  if (dinnerPhotoSession?.token !== credential) {
+    dinnerPhotoSession = {token: credential, entries: new Map(), prefetched: new Map()};
+  }
+  return dinnerPhotoSession;
+}
+function dinnerPhotoFresh(entry) {
+  return entry.request || Date.now() - entry.at < (entry.photo ? 15 * 60_000 : 60_000);
+}
+function cachedDinnerPhoto(id, mapsUrl) {
+  const entry = currentDinnerPhotos().entries.get(id);
+  if (entry && entry.mapsUrl === mapsUrl && dinnerPhotoFresh(entry)) return entry;
+}
+function validDinnerPhoto(photo) {
+  return photo && /^https:\/\//.test(photo.url) &&
+    (photo.kind === 'website' || /^https:\/\/([\w-]+\.)*googleusercontent\.com\//.test(photo.url));
+}
+function requestDinnerPhoto(id, mapsUrl) {
+  const cached = cachedDinnerPhoto(id, mapsUrl);
+  if (cached) return cached.request || cached.photo;
+  const {entries} = currentDinnerPhotos();
+  const entry = {mapsUrl};
+  entries.set(id, entry);
+  entry.request = api('dinner-photo', {id}).then(({photo}) => {
+    if (validDinnerPhoto(photo)) entry.photo = photo;
+    return entry.photo;
+  }).catch(error => {
+    if (error.status === 429 || error.status === 502) entry.photo = null;
+  }).finally(() => {
+    delete entry.request;
+    entry.at = Date.now();
+    if (entry.photo === undefined && entries.get(id) === entry) entries.delete(id);
+    for (const [key, value] of entries) {
+      if (!dinnerPhotoFresh(value)) entries.delete(key);
+    }
+  });
+  return entry.request;
+}
+function hasLiveDinnerPhoto(meal) {
+  return meal.restaurant && !meal.cancelled &&
+    (meal.hasPhoto || meal.venues?.some(v => v.name === meal.restaurant && v.placeId));
+}
+function dinnerPhotoLink(mapsUrl) {
+  return '<a href="'+escape(mapsUrl)+'" target="_blank" rel="noopener noreferrer">View photos on Google Maps ↗</a>';
+}
+function dinnerPhotoFigure(photo, restaurant) {
+  const googleCredit = photo.kind === 'website' ? '' : '<span class="google-maps-credit" translate="no">Google Maps</span>';
+  const authors = (photo.authors || []).map(author => '<span>Photo: ' + (author.uri
+    ? '<a href="'+escape(author.uri)+'" target="_blank" rel="noopener noreferrer">'+escape(author.name)+'</a>'
+    : escape(author.name)) + '</span>').join('');
+  const source = photo.source ? '<a href="'+escape(photo.source)+'" target="_blank" rel="noopener noreferrer">'+
+    (photo.kind === 'website' ? 'Image: restaurant website' : 'View original photo')+' ↗</a>' : '';
+  return '<figure><img src="'+escape(photo.url)+'" alt="'+escape(restaurant || 'Restaurant')+
+    '" loading="eager" fetchpriority="high" decoding="async" referrerpolicy="no-referrer"><figcaption>'+
+    googleCredit+authors+source+'</figcaption></figure>';
+}
+function dinnerPhotoMarkup(meal, {detail = false, cachedOnly = false} = {}) {
+  if (!meal.restaurant) return '';
   const guide = venueImage(meal.restaurant,meal.location);
   if (guide) return guide;
-  const live = meal.hasPhoto || meal.venues?.some(v=>v.name===meal.restaurant && v.placeId);
-  return live ? '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(meal.restaurant)+'"><p class="photo-loading" role="status">Opening restaurant photo…</p><a href="'+escape(venueMaps(meal.restaurant,meal))+'" target="_blank" rel="noopener noreferrer">View photos on Google Maps ↗</a></div>' : '';
+  const mapsUrl = venueMaps(meal.restaurant, meal);
+  const photo = meal.id && cachedDinnerPhoto(meal.id, mapsUrl)?.photo;
+  if (!photo && (cachedOnly || !hasLiveDinnerPhoto(meal))) return '';
+  const content = photo ? dinnerPhotoFigure(photo, meal.restaurant) : detail ? '' :
+    '<p class="photo-loading" role="status">Opening restaurant photo…</p>'+dinnerPhotoLink(mapsUrl);
+  return '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(meal.restaurant)+
+    '" data-maps-url="'+escape(mapsUrl)+'"'+(detail?' data-detail-photo':'')+(photo?' data-source="'+escape(photo.kind || 'google')+'"':'')+'>'+content+'</div>';
 }
 async function loadDinnerPhoto(container, payload) {
   const slot = container.querySelector('[data-live-dinner-photo]');
   if (!slot || slot.dataset.loading) return;
-  slot.dataset.loading='true';
-  const fallback=slot.querySelector('a')?.outerHTML || '';
+  slot.dataset.loading = 'true';
+  const {mapsUrl, restaurant} = slot.dataset;
+  const session = currentDinnerPhotos();
   try {
-    const {photo} = await api(payload.invite?'preview-photo':'dinner-photo',payload);
-    if (!slot.isConnected) return;
-    if (!photo || !/^https:\/\//.test(photo.url) || (photo.kind!=='website' && !/^https:\/\/([\w-]+\.)*googleusercontent\.com\//.test(photo.url))) throw Error('Photo unavailable');
-    slot.dataset.source=photo.kind||'google';
-    slot.innerHTML='<figure><img src="'+escape(photo.url)+'" alt="'+escape(slot.dataset.restaurant || 'Restaurant')+'" decoding="async" referrerpolicy="no-referrer"><figcaption>'+(photo.kind==='website'?'':'<span class="google-maps-credit" translate="no">Google Maps</span>')+ (photo.authors||[]).map(author=>'<span>Photo: '+(author.uri?'<a href="'+escape(author.uri)+'" target="_blank" rel="noopener noreferrer">'+escape(author.name)+'</a>':escape(author.name))+'</span>').join('')+(photo.source?'<a href="'+escape(photo.source)+'" target="_blank" rel="noopener noreferrer">'+(photo.kind==='website'?'Image: restaurant website':'View original photo')+' ↗</a>':'')+'</figcaption></figure>';
-    const image=slot.querySelector('img');
-    image.addEventListener('error',()=>{slot.innerHTML=fallback;},{once:true});
+    let image = slot.querySelector('img');
+    if (!image) {
+      const photo = payload.invite ? (await api('preview-photo', payload)).photo : await requestDinnerPhoto(payload.id, mapsUrl);
+      if (!slot.isConnected || session !== dinnerPhotoSession || session.token !== credential) return;
+      if (!validDinnerPhoto(photo)) throw Error('Photo unavailable');
+      slot.dataset.source = photo.kind || 'google';
+      slot.innerHTML = dinnerPhotoFigure(photo, restaurant);
+      image = slot.querySelector('img');
+    }
+    image.addEventListener('error', () => {
+      if (session.entries.get(payload.id)?.photo?.url === image.getAttribute('src')) session.entries.delete(payload.id);
+      slot.innerHTML = slot.dataset.detailPhoto === undefined ? dinnerPhotoLink(mapsUrl) : '';
+    }, {once:true});
   } catch {
     // A missing image or exhausted quota must never interrupt sign-in or RSVP.
     if (slot.isConnected) slot.querySelector('.photo-loading')?.remove();
   }
+}
+function dashboardDinnerPhoto(meal, venue) {
+  if (venue?.image) return {url: venue.image, kind: 'guide'};
+  if (!meal.id || !meal.restaurant) return null;
+  const photo = cachedDinnerPhoto(meal.id, venueMaps(meal.restaurant, meal))?.photo;
+  return photo ? {url: photo.url, kind: photo.kind === 'website' ? 'website' : 'google'} : null;
+}
+function nextUpPhotoMarkup(photo, defer = false) {
+  const credit = photo.kind !== 'guide' && photo.kind !== 'website' ? '<span class="next-up-credit google-maps-credit" translate="no">Google Maps</span>' : '';
+  return '<img class="next-up-photo" '+(defer ? 'data-dashboard-src' : 'src')+'="'+escape(photo.url)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'+credit;
+}
+function prefetchDinnerPhoto(id) {
+  if (state.dashboardStale) return;
+  const session = currentDinnerPhotos();
+  const allowed = () => session === dinnerPhotoSession && session.token === credential &&
+    !document.hidden && !navigator.connection?.saveData;
+  const mealById = () => state.meals.find(item => item.id === id);
+  const meal = mealById();
+  if (!allowed() || !meal || !hasLiveDinnerPhoto(meal)) return;
+  const previous = session.prefetched.get(id);
+  if (previous === null || previous === venueMaps(meal.restaurant, meal)) return;
+  session.prefetched.set(id, null); // One queued callback reads the latest venue after paint.
+  const run = async () => {
+    const meal = mealById();
+    if (!allowed() || root.querySelector('.next-up.no-photo')?.dataset.id !== id || !meal || !hasLiveDinnerPhoto(meal)) {
+      session.prefetched.delete(id);
+      return;
+    }
+    const mapsUrl = venueMaps(meal.restaurant, meal);
+    session.prefetched.set(id, mapsUrl);
+    const photo = await requestDinnerPhoto(id, mapsUrl);
+    if (!photo) return;
+    if (!allowed()) {
+      // Foregrounding can attach this cached photo even when the list is still fresh.
+      if (session.prefetched.get(id) === mapsUrl) session.prefetched.delete(id);
+      return;
+    }
+    const card = root.querySelector('.next-up.no-photo');
+    const current = mealById();
+    if (card?.dataset.id !== id || !current || venueMaps(current.restaurant, current) !== mapsUrl) return;
+    card.insertAdjacentHTML('afterbegin', nextUpPhotoMarkup(photo));
+    card.classList.remove('no-photo');
+  };
+  if (window.requestIdleCallback) window.requestIdleCallback(run);
+  else setTimeout(run, 100);
 }
 function venueMaps(name,meal) {
   const venue=(meal.venues||[]).find(v=>v.name===name);
@@ -197,6 +312,7 @@ function restoreResponseDraft(meal) {
   if (draft?.id !== meal.id) return;
   const form = panel.querySelector('[data-form=respond]');
   if (!form) return;
+  form.dataset.edited = 'true';
   for (const input of form.querySelectorAll('input')) {
     input.checked = draft.values.some(([name,value]) => name === input.name && value === input.value);
   }
@@ -361,13 +477,12 @@ function responseForm(meal) {
   const timesOpen = !meal.selectedTime && meal.times.length;
   const restaurantsOpen = !meal.restaurant && meal.restaurants.length;
   if(!finalPlan(meal)&&!timesOpen&&!restaurantsOpen)return '<p>RSVP opens once the date and restaurant are set.</p>';
-  return '<form class="stack response-form '+(!meal.organizer?'guest-response':'')+'" data-form="respond">' +
+  return '<form class="stack response-form '+(!meal.organizer?'guest-response':'')+'" data-form="respond" data-version="'+escape(meal.version)+'">' +
     (meal.organizer?'<h3>Your availability</h3>':'')+
-    (!meal.organizer && finalPlan(meal) ? '<div data-calendar-time="'+escape(meal.selectedTime)+'" class="calendar-check" aria-live="polite"></div><fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
+    (!meal.organizer && finalPlan(meal) ? '<fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
     Object.entries(attendanceLabels).map(([value,label])=>'<label class="option"><input type="radio" name="attendance" value="' + value +
       '" ' + (vote.attendance === value ? 'checked' : '') + ' required><span>' + label + '</span></label>').join('') + '</fieldset>' : '') +
     (!finalPlan(meal) ? '<p class="muted">Select all the options that work for you. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Restaurant totals are anonymous. RSVP opens once the date and restaurant are set.</p>' : '') +
-    (finalPlan(meal)&&!meal.organizer?'<small>Choosing Going shares your name with dinner participants. Maybe and Can’t make it are not shown to other participants in Enkai.</small>':'')+
     (finalPlan(meal)&&meal.myVote?.needsReconfirmation?'<p class="calendar-warning">The plan changed. Please confirm your attendance again.</p>':'')+
     (timesOpen ? '<fieldset class="poll-options"><legend>When works? · ' + escape(destinationLabel(meal)) + '</legend>' +
       calendarPollChoices(meal,vote) + noneChoice('times') + '</fieldset>' : '') +
@@ -375,7 +490,8 @@ function responseForm(meal) {
       escape(r) + '" ' + (vote.restaurants.includes(r) ? 'checked' : '') + '><span>' + escape(r) + '</span></label><a href="' +
       escape(venueMaps(r,meal)) + '" target="_blank" rel="noopener">Reviews & location ↗</a></div>').join('') + noneChoice('restaurants') +
       (!meal.organizer && !meal.suggested ? '<button type="button" data-action="suggest-restaurant">Suggest one restaurant</button>' : '') + '</fieldset>' : '') +
-    (finalPlan(meal)&&!meal.organizer&&!meal.hostRemoved?'<small>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</small>':'')+
+    (finalPlan(meal)&&!meal.organizer?'<details class="rsvp-privacy"><summary>RSVP privacy</summary><p>Choosing Going shares your name with dinner participants. Maybe and Can’t make it are not shown to other participants in Enkai.</p>'+
+      (meal.hostRemoved?'':'<p>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</p>')+'</details>':'')+
     '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
 }
 function receiptView(meal, showEdit = true) {

@@ -5,10 +5,19 @@ let calendarStatusAt = 0;
 let calendarStatusRequest = 0;
 let calendarRefreshing = false;
 let calendarQueueAt = 0;
+let calendarQueueSession = '';
 let nativeCalendarConnection = null;
 const calendarChecks = new Map();
 const calendarNames = {google:'Google',microsoft:'Outlook'};
 const calendarNotice = new URLSearchParams(location.search).get('calendar');
+async function queueCalendarRefresh() {
+  if (!credential || (calendarQueueAt && (!calendarQueueSession || calendarQueueSession === credential) &&
+      Date.now() - calendarQueueAt < 60_000)) return;
+  const session = calendarQueueSession = credential;
+  calendarQueueAt = Date.now();
+  try { await api('calendar-refresh'); }
+  catch { if (session === calendarQueueSession) calendarQueueAt = 0; }
+}
 function calendarNoticeMessage(status) {
   switch (status) {
     case 'connected': return 'Calendar connected.';
@@ -18,21 +27,39 @@ function calendarNoticeMessage(status) {
   }
 }
 function connectedCalendars() { return calendarAccount?.connections?.filter(c=>c.status==='connected') || []; }
-async function loadCalendarStatus(force=false) {
+async function loadCalendarStatus(force=false, onLoaded) {
   if(!credential)return;
   if(!force&&Date.now()-calendarStatusAt<60000)return;
   const session = credential;
   const request = ++calendarStatusRequest;
   try {
     const account = await api('calendar-status');
-    if (session === credential && request === calendarStatusRequest) {calendarAccount = account; calendarStatusAt = Date.now();}
-  } catch {if (session === credential && request === calendarStatusRequest) calendarAccount = null;}
+    if (session !== credential || request !== calendarStatusRequest) return;
+    calendarAccount = account;
+    calendarStatusAt = Date.now();
+  } catch {
+    if (session === credential && request === calendarStatusRequest) calendarAccount = null;
+    return;
+  }
+  onLoaded?.();
+}
+function paintLoadedCalendarStatus() {
+  for (const section of document.querySelectorAll('.calendar-settings')) section.outerHTML = calendarSettingsMarkup();
+  if (panel.dinnerRefresh && panel.open) paintDinnerCalendarChip(activeMeal);
+}
+function paintDashboardCalendarOffer() {
+  if (state.dashboardStale || invite || view !== 'dashboard' || panel.open ||
+      document.querySelector('dialog[open], #planner form') || root.querySelector('.calendar-onboarding')) return;
+  const dashboard = root.querySelector('.compact-dashboard');
+  if (!dashboard) return;
+  const markup = calendarOnboardingMarkup();
+  if (markup) dashboard.insertAdjacentHTML('beforebegin', markup);
 }
 const calendarOnboardingKey = 'enkai-calendar-offer-seen';
 let calendarOnboardingActive = false;
 let calendarOnboardingSeen = false;
 function calendarOnboardingMarkup() {
-  if (!credential || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
+  if (!credential || state.dashboardStale || !calendarAccount || !state.meals.length || connectedCalendars().length) {calendarOnboardingActive=false;return '';}
   if (!calendarOnboardingActive) {
     if (calendarOnboardingSeen) return '';
     try { if (localStorage.getItem(calendarOnboardingKey)) return ''; } catch {}
@@ -120,25 +147,62 @@ function calendarPollChoices(meal,vote) {
     ((vote.times || []).includes(t)?'checked':'')+'><span>'+escape(mealDateTime(t,meal))+'</span></label><div data-calendar-time="'+escape(t)+'" class="calendar-check" aria-live="polite">'+
     (hasConflict(t,meal.duration)?'<small class="calendar-warning">⚠ Overlaps a calendar block you added</small>':'')+'</div></div>').join('');
 }
+function calendarCheckKey(meal) {
+  // Attendance updates leave a check valid. Changing the time or length does not.
+  return JSON.stringify([meal.id, meal.selectedTime || meal.times, meal.duration, meal.timeZone]);
+}
+function dinnerCalendarState(meal, result, scheduleChanged) {
+  const sync = meal.calendarSync?.status, mine = meal.myCalendar?.status;
+  const warn = text => ({tone:'warn', text:'⚠ ' + text});
+  if (meal.hostRemoved) return warn('Calendar invitations for this dinner are no longer synced.');
+  if (mine === 'reconnect' || (result?.status !== 'checked' && calendarAccount?.connections?.some(c => c.status !== 'connected')))
+    return warn('Reconnect your calendar to sync');
+  if (result?.status === 'not_connected' || (result?.status !== 'checked' && calendarAccount && !connectedCalendars().length))
+    return {tone:'neutral', text:'Calendar not connected'};
+  const option = result?.options?.find(o => o.time === meal.selectedTime);
+  const count = option?.conflicts?.length || 0;
+  if (count) return warn('Conflicts with ' + count + (count === 1 ? ' event' : ' events'));
+  if (meal.selectedTime && hasConflict(meal.selectedTime, meal.duration)) return warn('Overlaps a calendar block you added');
+  if (sync === 'reconnect_host') return warn('Host needs to reconnect their calendar');
+  if (sync === 'retrying') return warn('Calendar sync delayed — will retry');
+  if (meal.calendarEnabled && finalPlan(meal)) {
+    if (sync !== 'sent' && sync !== 'pending') return warn('Calendar invitation not sent');
+    const responses = {accept_in_email:'Accept the invitation in your email', restore_in_email:'Respond to the invitation in Deleted Items',
+      needs_confirmation:'Confirm your attendance for this date', changed_in_calendar:'Calendar invitation changed or was removed',
+      tentative:'Tentative in your calendar', declined:'Declined in your calendar'};
+    if (!meal.organizer && responses[mine]) return warn(responses[mine]);
+    if (sync === 'pending' || (!meal.organizer && mine !== 'accepted')) return {tone:'pending', text:'Syncing…'};
+  }
+  if (result?.status === 'incomplete' || result?.status === 'unavailable') return warn('Calendar could not be checked');
+  if (result?.status === 'checked' && option)
+    return {tone:'ok', text:meal.calendarEnabled && finalPlan(meal) ? '✓ On your calendar · No conflicts' : '✓ No conflicts'};
+  if (!meal.selectedTime && result?.status === 'checked') return null;
+  if (scheduleChanged && !result) return warn('New time has not been checked');
+  return {tone:'pending', text:'Checking calendar…'};
+}
+function calendarChipContent(meal) {
+  if (meal.cancelled) return '';
+  const check = calendarChecks.get(calendarCheckKey(meal));
+  const watch = panel.dinnerRefresh;
+  const result = check?.session === credential ? check?.data : undefined;
+  const chip = dinnerCalendarState(meal, result, watch?.opened && watch.checkedSchedule !== calendarCheckKey(meal));
+  if (!chip) return '';
+  const classes = 'class="dinner-calendar-chip calendar-' + chip.tone + '"';
+  return chip.tone === 'neutral' ? '<button type="button" data-action="calendar-settings" ' + classes + '>' + escape(chip.text) + '</button>'
+    : '<span ' + classes + '>' + escape(chip.text) + '</span>';
+}
 function calendarDinnerMarkup(meal) {
-  if(meal.cancelled)return '';
-  const connected=connectedCalendars().length>0;
-  const labels={sent:'Calendar invitations sent',pending:'Calendar syncing…',retrying:'Calendar sync delayed — will retry',reconnect_host:'Host needs to reconnect their calendar',cancelled:'Calendar invitation cancelled'};
-  const mine={accepted:'Accepted in your calendar',tentative:'Tentative in your calendar',declined:'Declined in your calendar',pending:'Your calendar response is syncing…',reconnect:'Reconnect your calendar to sync',accept_in_email:'Accept the invitation in your email',restore_in_email:'Outlook removed the declined invitation. To change your answer, open the original invitation in Deleted Items and respond, then refresh here.',needs_confirmation:'Confirm your attendance for this date',changed_in_calendar:'Your calendar invitation changed or was removed — review your attendance'};
-  const hostConnected=connectedCalendars().length>0;
-  let text=meal.cancelled?'This dinner is cancelled.':!finalPlan(meal)?'Calendar invitations wait until the date and restaurant are final.':
-    meal.organizer&&!hostConnected?'Calendar invitations need a connected calendar.':labels[meal.calendarSync?.status]||'Calendar invitations are preparing.';
-  if(!meal.calendarEnabled&&!meal.calendarSync?.status)text=meal.organizer?'Turn on invitations under Finalize the plan.':'Your host hasn’t enabled calendar invitations.';
-  if(finalPlan(meal)&&!meal.cancelled&&meal.calendarSync?.status!=='cancelled'&&!meal.organizer&&meal.myCalendar?.status)text=mine[meal.myCalendar.status]||text;
-  if(meal.hostRemoved)text='Calendar invitations for this dinner are no longer synced.';
-  return '<section class="calendar-dinner stack" data-calendar-dinner><div class="row spread"><strong>Calendar</strong><button type="button" data-action="calendar-refresh">Refresh</button></div><p role="status">'+escape(text)+'</p><small data-calendar-status role="status">'+(connected?'Calendar connected.':'Calendar not connected. You can still respond.')+'</small>'+
-    (!meal.cancelled&&!connectedCalendars().length?'<button type="button" data-action="calendar-settings">Connect calendar</button>':'')+
-    (meal.selectedTime&&(meal.organizer||responseReceipt===meal.id)?'<div data-calendar-time="'+escape(meal.selectedTime)+'" class="calendar-check" aria-live="polite"></div>':'')+'</section>';
+  return '<span data-calendar-dinner aria-live="polite">' + calendarChipContent(meal) + '</span>';
+}
+function paintDinnerCalendarChip(meal) {
+  const slot = panel.querySelector('[data-calendar-dinner]');
+  if (!slot) return;
+  const content = calendarChipContent(meal);
+  if (slot.innerHTML !== content) slot.innerHTML = content;
 }
 function paintCalendarChecks(meal,result) {
-  if(!panel.open||activeMeal?.id!==meal.id)return;
-  const summary=panel.querySelector('[data-calendar-status]');
-  if(summary)summary.textContent=result.status==='checked'?'Calendar connected. Times checked.':result.status==='not_connected'?'Calendar not connected. You can still respond.':connectedCalendars().length?'Calendar connected. Some times could not be checked.':'Calendar not connected. You can still respond.';
+  if(!panel.open||!activeMeal||calendarCheckKey(activeMeal)!==calendarCheckKey(meal))return;
+  paintDinnerCalendarChip(activeMeal);
   for(const target of panel.querySelectorAll('[data-calendar-time]')) {
     const time=target.dataset.calendarTime,option=result.options?.find(o=>o.time===time),overlaps=option?.conflicts||[];
     const manual=hasConflict(time,meal.duration)?'<small class="calendar-warning">⚠ Overlaps a calendar block you added</small>':'';
@@ -153,50 +217,96 @@ function paintCalendarChecks(meal,result) {
 }
 async function checkDinnerCalendar(meal,force=false) {
   if(!credential||meal.cancelled)return;
-  const key=meal.id+':'+meal.version;
+  const key=calendarCheckKey(meal);
   const cached=calendarChecks.get(key);
-  if(!force&&cached&&Date.now()-cached.at<60000){paintCalendarChecks(meal,cached.data);return;}
+  if(!force&&cached?.session===credential&&Date.now()-cached.at<60000){paintCalendarChecks(meal,cached.data);return;}
   const session=credential;
+  let data;
   try {
-    const data=await api('calendar-conflicts',{id:meal.id});
-    if(session!==credential)return;
-    calendarChecks.set(key,{at:Date.now(),data});paintCalendarChecks(meal,data);
-  }catch {if(session===credential)paintCalendarChecks(meal,{status:'unavailable'});}
+    data=await api('calendar-conflicts',{id:meal.id});
+  }catch {data={status:'unavailable'};}
+  if(session!==credential)return;
+  calendarChecks.set(key,{at:Date.now(),session,data});
+  paintCalendarChecks(meal,data);
+}
+function stopDinnerRefresh() {
+  const watch = panel.dinnerRefresh;
+  if (watch) clearTimeout(watch.timer);
+  panel.dinnerRefresh = null;
+}
+function currentDinnerWatch(watch) {
+  return watch === panel.dinnerRefresh && watch.session === credential && panel.open &&
+    activeMeal?.id === watch.id && panel.querySelector('.dinner-detail') === watch.detail;
+}
+function editingDinner() {
+  return panel.querySelector('details[open] > form[data-form="manage"]') ||
+    document.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
+}
+function scheduleDinnerRefresh(watch, delay) {
+  clearTimeout(watch.timer);
+  if (currentDinnerWatch(watch) && !document.hidden)
+    watch.timer = setTimeout(() => pollDinner(watch), delay);
+}
+async function pollDinner(watch) {
+  if (!currentDinnerWatch(watch) || document.hidden || watch.loading) return;
+  const epoch = watch.epoch;
+  const canApply = () => currentDinnerWatch(watch) && !document.hidden && epoch === watch.epoch &&
+    !requestInFlight && !editingDinner();
+  if (pendingPlannerRequests || !canApply()) {
+    scheduleDinnerRefresh(watch, 2000);
+    return;
+  }
+  watch.loading = true;
+  try {
+    await refresh(true, canApply, meals => {
+      const next = meals.find(meal => meal.id === watch.id);
+      if (!next) { activeMeal = null; mealDetails(); return; }
+      const previous = activeMeal;
+      activeMeal = next.hostRemoved ? {...next, organizer:false} : next;
+      repaintDinnerDetail(previous, activeMeal);
+    });
+  } catch { /* Keep the displayed plan available offline. */ }
+  finally {
+    watch.loading = false;
+    scheduleDinnerRefresh(watch, epoch === watch.epoch ? 30_000 : 0);
+  }
+}
+function startDinnerRefresh(meal) {
+  stopDinnerRefresh();
+  const detail = panel.open && panel.querySelector('.dinner-detail');
+  if (!credential || !detail) return;
+  const watch = panel.dinnerRefresh = {session:credential, id:meal.id, detail, epoch:0, loading:false};
+  if (!document.hidden) openDinnerRefresh(watch);
+}
+function openDinnerRefresh(watch) {
+  if (!lastMealRefresh || Date.now() - lastMealRefresh >= 15_000) pollDinner(watch);
+  else scheduleDinnerRefresh(watch, 30_000);
+  watch.opened = true;
+  watch.checkedSchedule = calendarCheckKey(activeMeal);
+  checkDinnerCalendar(activeMeal);
+  if (activeMeal.calendarEnabled && !activeMeal.cancelled && !activeMeal.hostRemoved) queueCalendarRefresh();
+}
+function dinnerRefreshVisibilityChanged() {
+  const watch = panel.dinnerRefresh;
+  if (!watch) return;
+  if (!currentDinnerWatch(watch)) { stopDinnerRefresh(); return; }
+  clearTimeout(watch.timer);
+  if (document.hidden) watch.epoch++;
+  else if (!watch.opened) openDinnerRefresh(watch);
+  else pollDinner(watch);
 }
 async function refreshCalendars(force=false, {calendarOnly=false}={}) {
-  if(!credential||calendarRefreshing||requestInFlight||(calendarOnly&&panel.open))return;
+  if(!credential||calendarRefreshing||requestInFlight||panel.open)return;
   const session=credential;
   calendarRefreshing=true;
-  const previous=[];
-  const markRefreshing=()=>{
-    for(const button of document.querySelectorAll('[data-action=calendar-refresh]')) {
-      if(previous.some(saved=>saved.button===button))continue;
-      previous.push({button,text:button.textContent,disabled:button.disabled});
-      button.textContent='Refreshing…';button.disabled=true;button.setAttribute('aria-busy','true');
-    }
-  };
-  markRefreshing();
-  const id=panel.open?activeMeal?.id:null;
-  const detail=panel.open?panel.querySelector('.dinner-detail'):null;
-  // Preserve votes before updating dinner data; never rebuild an open planning form.
-  persistOpenDraft();
   try {
     await loadCalendarStatus(force);
-    if(session!==credential)return;
-    if(force||Date.now()-calendarQueueAt>60000) {
-      await api('calendar-refresh');
-      if(session!==credential)return;
-      calendarQueueAt=Date.now();
-    }
+    if(session!==credential||panel.open)return;
+    await queueCalendarRefresh();
     // The dashboard's foreground listener owns the throttled dinner reload.
-    if(calendarOnly)return;
-    await refresh(true);
-    if(session!==credential)return;
-    if(id&&detail&&panel.open&&activeMeal?.id===id&&panel.querySelector('.dinner-detail')===detail) {
-      const meal=state.meals.find(m=>m.id===id);if(meal){mealDetails(meal);markRefreshing();if(force)await checkDinnerCalendar(meal,true);}
-    }
+    if(!calendarOnly&&session===credential&&!panel.open)await refresh(true,()=>!panel.open);
   }catch {if(force&&session===credential)message('Could not refresh. Your selections are still here.');}
-  finally {calendarRefreshing=false;previous.forEach(({button,text,disabled})=>{button.textContent=text;button.disabled=disabled;button.removeAttribute('aria-busy');});}
+  finally {calendarRefreshing=false;}
 }
 document.addEventListener('click',async event=>{
   const button=event.target.closest('button[data-action]');if(!button)return;
@@ -206,7 +316,6 @@ document.addEventListener('click',async event=>{
   if(action==='calendar-settings') {await loadCalendarStatus();showCalendarSettings();}
   if(action==='calendar-connect')connectCalendar(p,button);
   if(action==='calendar-back'&&activeMeal)mealDetails(state.meals.find(m=>m.id===activeMeal.id)||activeMeal);
-  if(action==='calendar-refresh')refreshCalendars(true);
   if(action==='calendar-prefer') {
     try {calendarAccount=await api(action,{provider:p});calendarStatusAt=Date.now();if(panel.open)showCalendarSettings();else render();}catch(error){message(error.message);}
   }

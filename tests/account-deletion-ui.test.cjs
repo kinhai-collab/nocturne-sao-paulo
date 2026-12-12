@@ -1,64 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
+const {plannerPage} = require('./helpers/planner-page.cjs');
 const {baseMeal, first, renderDinner} = require('./helpers/dinner-render.cjs');
-
-function storage() {
-  const values = new Map();
-  return {values, get length(){return values.size;}, key:index=>[...values.keys()][index] ?? null,
-    getItem:key=>values.get(key) ?? null, setItem:(key,value)=>values.set(key,value),
-    removeItem:key=>values.delete(key)};
-}
-
-function surface() {
-  const listeners = new Map();
-  return {innerHTML:'', querySelector:()=>null, querySelectorAll:()=>[],
-    addEventListener(type, callback) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(callback);
-    },
-    emit(type, event) { for (const callback of listeners.get(type) || []) callback(event); }};
-}
-
-async function plannerPage(reply = async () => Response.json({ok:true})) {
-  const root = surface(), panel = surface(), document = surface(), window = surface();
-  const notice = {}, dialogNotice = {scrollIntoView() {}}, accountButton = {};
-  const location = new URL('https://app.example/planner.html'), requests = [];
-  const localStorage = storage(), sessionStorage = storage();
-  const confirm = {disabled:true}, input = {value:'', name:'confirmation', matches:()=>false};
-  const form = {dataset:{form:'delete-account'}, elements:{confirmation:input},
-    querySelector: selector => selector === '[type=submit]' ? confirm : null};
-  input.form = form;
-  Object.assign(panel, {open:false, showModal(){this.open=true;}, close(){this.open=false;},
-    querySelector: selector => selector === '.dialog-notice' ? dialogNotice
-      : selector === '[data-deleting-account]' && form.dataset.deletingAccount ? form : null,
-    querySelectorAll: selector => selector === 'button, input' ? [confirm,input] : []});
-  Object.assign(document, {body:{dataset:{}},
-    querySelector: selector => ({'#planner':root,'#panel':panel,'#notice':notice,'[data-view=settings]':accountButton}[selector] || null)});
-  window.POLL_CONFIG = {endpoint:'https://example.invalid/functions/v1/',pollId:'test-poll'};
-  window.ENKAI_VENUES = [{id:'old-place',savedKey:'mesa-favorites',name:'Old place',location:'Toronto'}];
-  const context = vm.createContext({document,window,location,history:{replaceState(_,__,url){location.href=url.href;}},
-    URL, URLSearchParams, Response, localStorage, sessionStorage, structuredClone,
-    setTimeout:()=>1, clearTimeout(){}, setInterval:()=>1, clearInterval(){}, crypto:require('node:crypto').webcrypto,
-    fetch: async (_,options) => {
-      const body = JSON.parse(options.body);
-      requests.push({body,authorization:options.headers.Authorization});
-      return reply(body);
-    }});
-  for (const file of ['planner-calendar.js','planner-mobile.js','planner-social.js','planner-notifications.js',
-    'planner-private.js','planner-profile.js','planner.js','group-finder.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context,{filename:file});
-  const run = code => vm.runInContext(code, context);
-  await run('initialSignIn');
-  function click(action) {
-    document.emit('click',{target:{closest:selector=>selector==='button' ? {dataset:{action}} : null}});
-  }
-  function open() { click('delete-account'); }
-  function type(value) { input.value=value; panel.emit('input',{target:input}); }
-  function submit() { panel.emit('submit',{target:form,preventDefault(){}}); }
-  function signIn() { run("credential='session-A'; view='settings'; render()"); }
-  return {open,click,type,submit,signIn,run,panel,confirm,form,root,notice,dialogNotice,location,requests,localStorage,sessionStorage};
-}
 
 test('Settings opens a deletion confirmation only for a signed-in account', async () => {
   const page=await plannerPage();
@@ -96,8 +39,10 @@ test('deletion is single-submit and clears both Enkai sessions, drafts, legacy p
     'enkai-guide-imported-v1:account-A':'{"mesa-favorites:old-place":true}',
     'enkai-guide-imported-v1:account-B':'{"nocturne-beyond-saved:old-place":true}',
     'enkai-planning-preferences-v1':'{}','enkai-recent-connections-v1':'{}','enkai-calendar-offer-seen':'1',
+    ['enkai-dashboard-v1:' + 'a'.repeat(32)]:'saved dashboard', ['enkai-dashboard-v1:' + 'b'.repeat(32)]:'older dashboard',
     ...otherStorage})) page.localStorage.setItem(key,value);
-  for (const key of ['enkai-tab-session','enkai-plan-draft','enkai-response-draft','nocturne-microsoft-flow']) page.sessionStorage.setItem(key,'saved');
+  for (const key of ['enkai-tab-session','enkai-plan-draft','enkai-response-draft','nocturne-microsoft-flow',
+    'enkai-dashboard-v1:' + 'c'.repeat(32), 'enkai-dashboard-v1:' + 'd'.repeat(32)]) page.sessionStorage.setItem(key,'saved');
   page.run(`state.busy.push({start:'old'}); state.meals=[{id:'old'}]; activeMeal=state.meals[0];
     socialData.groups=[{title:'Old group'}]; notificationItems=[{id:'old'}]; agentChecks.set('old',{});
     calendarAccount={connections:[{email:'old'}]}; accountPlaces.data.lists=[{name:'Old list'}];`);

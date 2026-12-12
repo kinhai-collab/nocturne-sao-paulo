@@ -147,13 +147,13 @@ test('NT5/NT7: browser JavaScript has no push or email delivery; notification co
 
 test('DI6/cache: privacy covers each change and every versioned HTML asset uses the new version',()=>{
   const privacy=fs.readFileSync('privacy.html','utf8');
-  for(const pattern of [/December 6, 2026/,/60 days/,/other people’s availability, answers or attendance/,
+  for(const pattern of [/December 11, 2026/,/less than seven days old/,/60 days/,/other people’s availability, answers or attendance/,
     /private to the host/,/30 days after the dinner/,/Place lists.*readable only by you/,/one-time Move/,
     /Signed-out lists stay on the device/,/only hosts of upcoming dinners you have joined.*by name/,
     /kept until you remove them/,/never names, allergies or notes/])assert.match(privacy,pattern);
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/time-preferences\.js\?v=20261210/);assert.match(html,/planner-notifications\.js\?v=20261210/);
+  assert.match(html,/time-preferences\.js\?v=20261211/);assert.match(html,/planner-notifications\.js\?v=20261211/);
   const files=fs.readdirSync('.').filter(f=>f.endsWith('.html')).concat(fs.readdirSync('invite').filter(f=>f.endsWith('.html')).map(f=>'invite/'+f));
-  for(const file of files)for(const [,version] of fs.readFileSync(file,'utf8').matchAll(/\?v=(\d+)/g))assert.equal(version,'20261210',file);
-  assert.match(fs.readFileSync('scripts/build_invite_previews.py','utf8'),/v=20261210/);
+  for(const file of files)for(const [,version] of fs.readFileSync(file,'utf8').matchAll(/\?v=(\d+)/g))assert.equal(version,'20261211',file);
+  assert.match(fs.readFileSync('scripts/build_invite_previews.py','utf8'),/v=20261211/);
 });

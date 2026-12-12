@@ -24,7 +24,7 @@ function harness(responses = {}) {
     querySelectorAll:()=>[],addEventListener:(name,fn)=>{handlers[name]=fn;},close(){this.open=false;}};
   const context=vm.createContext({ escape, URL, URLSearchParams, Date, Intl, FormData:FormValues,
     credential:'session-A',provider:'google',state:{meals:[],people:['Local only'],wishes:[],busy:[]},
-    panel,root:{innerHTML:'',querySelectorAll:()=>[]},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
+    panel,root:{innerHTML:'',querySelector:()=>null,querySelectorAll:()=>[]},requestInFlight:false,invite:null,invitationPreview:null,inviteError:'',
     pendingMealId:null,activeMeal:null,guideBooking:null,view:'dashboard',lastMealRefresh:0,
     location:{href:'https://synthetic.invalid/planner.html',hash:''},history:{pushState(){},replaceState(){}},
     show(title,html){screens.push({title,html});panel.innerHTML=html;panel.open=true;},
@@ -93,12 +93,80 @@ test('profile badges resolve invite and connection handles, never typed names, a
   assert.match(slots[0].innerHTML,/I like ramen/);
   assert.match(slots[1].innerHTML,/images\.invalid/);
   assert.doesNotMatch(slots[1].innerHTML,/I like ramen/);
+  h.context.clearSocialData();
   const stale = h.context.loadSocialProfiles(container);
   await new Promise(setImmediate);
   slots[0].innerHTML = 'Signed out';
   h.context.credential='session-B';
   finish(); await stale;
   assert.equal(slots[0].innerHTML,'Signed out');
+});
+
+test('overlapping profile renders share requests and read self alongside the invite-to-profile lookup', async () => {
+  const invite = id(21), connection = id(22), additional = id(23);
+  let sendSelf, sendHandles;
+  const h = harness({
+    'profile-get': () => new Promise(resolve => { sendSelf = resolve; }),
+    'profile-invite-handles': () => new Promise(resolve => { sendHandles = resolve; }),
+    'profile-list': ({connectionIds}) => ({profiles: Object.fromEntries(connectionIds.map(key => [key, {name:key}]))}),
+  });
+  h.context.plannerProfile = {person: (label, profile) => profile?.name || label};
+  const slot = dataset => ({dataset, isConnected:true, hasAttribute:() => false});
+  const containers = Array.from({length:2}, () => {
+    const slots = [slot({profileHandle:'self'}), slot({profileInvite:invite})];
+    return {slots, querySelectorAll:() => slots};
+  });
+  const renders = containers.map(container => h.context.loadSocialProfiles(container));
+  assert.deepEqual(h.calls.map(call => call.action).sort(), ['profile-get','profile-invite-handles']);
+  sendHandles({handles:{[invite]:connection}});
+  await new Promise(setImmediate);
+  assert.deepEqual(h.calls.slice(2), [{action:'profile-list',payload:{connectionIds:[connection]}}]);
+  sendSelf({profile:{name:'My profile'}});
+  await Promise.all(renders);
+  for (const {slots} of containers) assert.deepEqual(slots.map(slot => slot.innerHTML), ['My profile',connection]);
+
+  const more = [slot({profileInvite:invite}), slot({profileHandle:connection}), slot({profileHandle:additional})];
+  await h.context.loadSocialProfiles({querySelectorAll:() => more});
+  assert.deepEqual(h.calls.slice(3), [{action:'profile-list',payload:{connectionIds:[additional]}}]);
+  assert.deepEqual(more.map(slot => slot.innerHTML), [connection,connection,additional]);
+});
+
+test('profile handles and signed photos expire at 120 seconds and are discarded on sign-out and account switch', async () => {
+  const invite = id(31), connection = id(32);
+  let now = 0, revision = 0;
+  const h = harness({
+    'profile-invite-handles': {handles:{[invite]:connection}},
+    'profile-list': () => ({profiles:{[connection]:{url:'photo-'+revision}}}),
+    'profile-get': () => ({profile:{url:'self-'+revision}}),
+  });
+  h.context.Date = class extends Date { static now() { return now; } };
+  h.context.plannerProfile = {person: (_, profile) => profile?.url, clear() {}};
+  async function renderProfiles() {
+    const slots = [{profileHandle:'self'}, {profileInvite:invite}].map(dataset =>
+      ({dataset, isConnected:true, hasAttribute:() => false}));
+    await h.context.loadSocialProfiles({querySelectorAll:() => slots});
+    return slots.map(slot => slot.innerHTML);
+  }
+  assert.deepEqual(await renderProfiles(), ['self-0','photo-0']);
+  revision++;
+  now = 119_999;
+  assert.deepEqual(await renderProfiles(), ['self-0','photo-0']);
+  assert.equal(h.calls.length, 3);
+  now++;
+  assert.deepEqual(await renderProfiles(), ['self-1','photo-1']);
+  assert.equal(h.calls.length, 6);
+
+  Object.assign(h.context, {savedSession:() => null, forgetSession(){}, window:{}, microsoftClient:null});
+  vm.runInContext(section(planner, 'async function signOut(', '\nconst rememberSelected'), h.context);
+  await h.context.signOut();
+  revision++;
+  h.context.credential = 'session-A';
+  assert.deepEqual(await renderProfiles(), ['self-2','photo-2']);
+  assert.equal(h.calls.length, 9);
+  revision++;
+  h.context.credential = 'session-B';
+  assert.deepEqual(await renderProfiles(), ['self-3','photo-3']);
+  assert.equal(h.calls.length, 12);
 });
 
 test('Settings offers Friends & groups, with accurate separate device names', () => {
@@ -257,7 +325,7 @@ test('dashboard invitations use title without the host name and Open goes to the
 test('invite hash after sign-in performs membership lookup and preview, with no join until explicit Join',async()=>{
   const h=harness({'invitation-member':{id:null},join:{id:id(90),connected:true},list:[baseMeal({id:id(90)})]});
   h.context.invite=id(70);
-  Object.assign(h.context,{loadCalendarStatus:async()=>{},calendarQueueAt:Date.now(),calendarNotice:'',});
+  Object.assign(h.context,{loadCalendarStatus:async()=>{},queueCalendarRefresh() {},calendarNotice:''});
   vm.runInContext(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),h.context);
   await h.context.finishSignIn();
   assert(h.calls.some(call=>call.action==='invitation-member'));
@@ -286,7 +354,7 @@ test('signed-out invite returns after sign-in to an explicit Join, then sends co
   assert.equal(signIns,1);
   assert(!h.calls.some(call=>call.action==='join'));
   h.context.credential='session-after-signin';
-  Object.assign(h.context,{loadCalendarStatus:async()=>{},calendarQueueAt:Date.now(),calendarNotice:''});
+  Object.assign(h.context,{loadCalendarStatus:async()=>{},queueCalendarRefresh() {},calendarNotice:''});
   vm.runInContext(section(planner,'async function finishSignIn(','\nasync function getMicrosoftClient('),h.context);
   await h.context.finishSignIn();
   assert.equal(h.context.invite,id(70));
@@ -345,14 +413,15 @@ test('connected:true alone yields a quiet dismissible receipt; false and absent 
 test('the host sees invited, joined and declined guests in Who and can edit invitations',async()=>{
   const h=harness({'targets-list':[{...people[0],state:'joined'},{...people[1],state:'invited'},
     {...people[2],state:'declined'},{state:'declined'}]});
-  const slot={isConnected:true,innerHTML:''};
-  h.panel.querySelector=selector=>selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
+  const slot={isConnected:true,innerHTML:''}, roster={isConnected:true,innerHTML:''};
+  vm.runInContext(section(planner,'function goingSummary(', '\nfunction dinnerAvatarRow('),h.context);
+  h.panel.querySelector=selector=>selector==='.dinner-roster'?roster:selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
   const host=baseMeal({organizer:true});h.context.activeMeal=host;
   await h.context.loadDinnerTargets(host);
-  assert.match(slot.innerHTML,/Friend 01 · Joined/);assert.match(slot.innerHTML,/Friend 02 · Invited/);
-  assert.match(slot.innerHTML,/Friend 03 · Can’t make it/);
-  assert.match(slot.innerHTML,/Enkai member · Can’t make it/);
-  assert.doesNotMatch(slot.innerHTML,privateFields);
+  for (const [name,status] of [['Friend 01','Joined'],['Friend 02','Invited'],['Friend 03','Can’t make it'],['Enkai member','Can’t make it']]) {
+    assert(roster.innerHTML.includes(name+'<span class="dinner-person-status">'+status+'</span>'));
+  }
+  assert.doesNotMatch(roster.innerHTML,privateFields);
   await h.context.editDinnerTargets();await new Promise(resolve=>setImmediate(resolve));
   await h.context.submitSocialForm({dataset:{form:'social-targets',id:host.id},querySelector:()=>h.picker},{});
   assert.deepEqual(h.calls.find(call=>call.action==='targets-set').payload,{mealId:host.id,targets:people.slice(0,3).map(p=>p.id)});
@@ -360,7 +429,7 @@ test('the host sees invited, joined and declined guests in Who and can edit invi
   await h.context.loadDinnerTargets({...host,organizer:false});assert.equal(h.calls.length,before);
   assert.equal(h.context.targetsMarkup({...host,organizer:false}),'');
   assert.doesNotMatch(renderDinner(baseMeal()),/Invited in Enkai|social-targets/);
-  assert.match(renderDinner(host),/<h3>Who<\/h3>(?:(?!<\/section>)[\s\S])*Invited in Enkai/);
+  assert.match(renderDinner(host),/Who’s coming[\s\S]*dinner-roster[\s\S]*Edit plan[\s\S]*data-social-targets/);
 });
 
 test('report explains every reason, protects identity, and offers blocking only after success',async()=>{
@@ -501,9 +570,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261210/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261210/);
-  assert.match(html,/planner-notifications\.js\?v=20261210/);
+  assert.match(html,/planner-social\.js\?v=20261211/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261211/);
+  assert.match(html,/planner-notifications\.js\?v=20261211/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

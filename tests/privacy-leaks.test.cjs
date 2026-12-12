@@ -3,7 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { derive } = require('../dinner-state.js');
-const { renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
+const { createHash } = require('node:crypto');
+const { plannerPage, storage } = require('./helpers/planner-page.cjs');
+const { dashboardHarness, renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 
 const legacy = {
   hasOtherResponses: true, joinedCount: 37,
@@ -13,6 +15,42 @@ const legacy = {
 };
 const noPeerLeak = output => assert.doesNotMatch(output,
   /Private peer|PRIVATE_PEER_TIME|Tentative peer|Declined peer|can make it|Time options|Time votes|\d+ (?:time options|availability responses|saved responses|joined via link)|Waiting on \d|People & responses/i);
+
+test('a signed-in list can persist dinners only in its session-scoped dashboard projection', async () => {
+  const dinner = baseMeal({ ...legacy, title:'Saturday supper', version:3, bio:'PRIVATE_BIO',
+    invite:'PRIVATE_INVITE', diet:'PRIVATE_DIET', photo:{url:'https://photos.example/private'},
+    guests:['private@example.com'], myVote:{times:['PRIVATE_SCHEDULE']}, organizer:true });
+  for (const persistent of [true,false]) {
+    const localStorage = storage(), sessionStorage = storage();
+    const selected = persistent ? localStorage : sessionStorage;
+    const other = persistent ? sessionStorage : localStorage;
+    const sessionKey = persistent ? 'nocturne-planner-session' : 'enkai-tab-session';
+    const token = 'PRIVATE_TOKEN';
+    const owner = createHash('sha256').update(token).digest('hex').slice(0,32);
+    const cacheKey = 'enkai-dashboard-v1:' + owner;
+    selected.setItem(sessionKey, JSON.stringify({token, provider:'google', persistent}));
+    const page = await plannerPage(({action}) => action === 'list' ? Response.json([dinner]) : new Promise(() => {}),
+      {localStorage, sessionStorage});
+    const deadline = Date.now() + 5000;
+    while (!selected.getItem(cacheKey) && Date.now() < deadline) await new Promise(setImmediate);
+    const copy = selected.getItem(cacheKey);
+    assert.ok(copy, 'successful cold refresh saves its dashboard in the selected tier');
+    assert.deepEqual([...selected.values.keys()].sort(), [sessionKey, cacheKey].sort());
+    assert.equal(other.length, 0);
+    const payload = JSON.parse(copy);
+    assert.deepEqual(Object.keys(payload).sort(), ['v','owner','savedAt','meals'].sort());
+    assert.equal(payload.owner, owner);
+    assert.equal(payload.meals[0].title, dinner.title);
+    assert.doesNotMatch(copy, /PRIVATE_|private@example|photos\.example|Private peer|Tentative peer|Declined peer|"(?:invite|responses|myVote|attendanceResponses|photo|bio|diet|token)"/);
+    page.run('save()');
+    const device = JSON.parse(localStorage.getItem('nocturne-planner-preview-v1'));
+    assert.deepEqual(Object.keys(device).sort(), ['busy','people','wishes']);
+    page.run('finishSignOut()');
+    await page.run('refresh()');
+    assert.equal(selected.getItem(cacheKey), null);
+    assert.equal(other.getItem(cacheKey), null);
+  }
+});
 
 test('organizer and guest details ignore legacy peer availability in polls, receipts and final plans', () => {
   for (const organizer of [true, false]) for (const final of [true, false]) for (const receipt of [true, false]) {
@@ -36,12 +74,8 @@ test('organizer and guest details ignore legacy peer availability in polls, rece
   }
 });
 
-test('home rows contain no counts, response status or peer choices and tolerate absent legacy fields', () => {
-  const context = vm.createContext({ hostChoices: new Map(), escape, dinnerState: meal => derive(meal, { now: '2026-11-26' }),
-    mealZone: meal => meal.timeZone, statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
-    destinationLabel: () => 'Toronto time', finalPlan: meal => Boolean(meal.selectedTime && meal.restaurant),
-    availabilitySaved: vote => Boolean(vote), attendanceLabels: { going: 'Going' } });
-  vm.runInContext(section(planner, 'function card(', '\nfunction dashboard('), context);
+test('home rows keep private responses and peer choices out of attendance summaries and tolerate absent legacy fields', () => {
+  const context = dashboardHarness();
   for (const organizer of [true, false]) {
     const html = context.card(baseMeal({ ...legacy, organizer }));
     noPeerLeak(html);
@@ -52,11 +86,7 @@ test('home rows contain no counts, response status or peer choices and tolerate 
 });
 
 test('current dashboard, details and derived state never read compatibility fields', () => {
-  const context = vm.createContext({ hostChoices: new Map(), escape, dinnerState: meal => derive(meal, { now: '2026-11-26' }),
-    mealZone: meal => meal.timeZone, statusPill: escape, mealDateTime: value => value, durationLabel: () => '90 minutes',
-    destinationLabel: () => 'Toronto time', finalPlan, availabilitySaved: vote => Boolean(vote),
-    attendanceLabels: { going: 'Going' } });
-  vm.runInContext(section(planner, 'function card(', '\nfunction dashboard('), context);
+  const context = dashboardHarness();
   for (const organizer of [true, false]) for (const final of [true, false]) {
     const meal = baseMeal({ organizer, hasOtherResponses: true,
       ...(final ? { selectedTime: first, restaurant: 'Cedar' } : {}) });
@@ -176,7 +206,7 @@ function agentHarness(overrides = {}) {
   const calls = [], screens = [], messages = [];
   const context = vm.createContext({ activeMeal: meal, state: { meals: [meal] }, credential: 'session',
     requestInFlight: false, agentChecks: new Map(), hostChoices: new Map(), escape, mealDateTime, finalPlan,
-    panel: { open: true, querySelectorAll: () => [] }, persistOpenDraft() {}, render() {},
+    panel: { open: true, querySelector: () => null, querySelectorAll: () => [] }, persistOpenDraft() {}, render() {},
     setMealAddress() {}, sessionStorage: { removeItem() {} }, message: text => messages.push(text),
     mealDetails(current) { context.activeMeal = current; screens.push(current); },
     api: async (action, payload) => {
@@ -271,7 +301,7 @@ test('calendar conflict UI ignores even injected event titles', () => {
   const context = vm.createContext({ panel: { open: true, querySelector: () => null, querySelectorAll: () => [target] },
     activeMeal: baseMeal(), connectedCalendars: () => [{}], hasConflict: () => false, escape,
     EnkaiTime: { format: value => value }, mealZone: meal => meal.timeZone, calendarNames: { google: 'Google' } });
-  vm.runInContext(section(calendar, 'function paintCalendarChecks(', '\nasync function checkDinnerCalendar('), context);
+  vm.runInContext(section(calendar, 'function calendarCheckKey(', '\nasync function checkDinnerCalendar('), context);
   const conflict = { start: first, end: first, provider: 'google' };
   Object.defineProperty(conflict, 'title', { get() { assert.fail('Never read event titles'); } });
   context.paintCalendarChecks(baseMeal(), { status: 'checked', options: [{ time: first, conflicts: [conflict] }] });

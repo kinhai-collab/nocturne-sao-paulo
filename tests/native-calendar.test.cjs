@@ -201,8 +201,9 @@ test('an older background status and dinner refresh preserve the returned status
   let detail = null;
   h.context.panel.querySelector = selector => selector === '.dinner-detail' ? detail : h.button;
   h.context.mealDetails = meal => {detail = {}; h.screens.push(meal?.id);};
-  h.run('calendarStatusAt = 0');
+  h.run('calendarStatusAt = 0; panel.open = false');
   const background = h.run('refreshCalendars()');
+  h.run('panel.open = true');
   await h.run("connectCalendar('google')");
   oldStatus.resolve({connections: []});
   await background;

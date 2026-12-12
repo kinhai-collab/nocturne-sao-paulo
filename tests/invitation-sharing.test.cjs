@@ -21,6 +21,63 @@ test('Share text stays generic even for a finalized dinner',()=>{
   const text=sharing.text(meal);assert.doesNotMatch(text,/6:00|EST|2026|Dec|RSVP|vote/i);assert.match(text,/view your invitation/);assert(!text.includes('Hai'));assert(!text.includes('booked'));
   assert.equal(sharing.message(meal,'https://example.com/invite').split('https://example.com/invite').length,2);
 });
+test('SMS invitation links keep the complete encoded message on iOS, Android and desktop', () => {
+  const message = 'Zoë & André + 🍣\nhttps://example.com/i?code=abc&theme=supper-club#dinner';
+  for (const [platform, prefix] of [['ios', 'sms:&body='], ['android', 'sms:?body='], ['desktop', 'sms:?body=']]) {
+    const href = sharing.smsInviteHref(message, platform);
+    assert.equal(href, prefix + encodeURIComponent(message));
+    assert.equal(decodeURIComponent(href.slice(prefix.length)), message);
+  }
+});
+
+test('host share sheet offers only Text message and WhatsApp, with the same invitation and preview URL', () => {
+  const host = {...meal, organizer: true, hostName: 'André', restaurant: 'Sushi + 🍣 & Co #1',
+    version: 3, venues: [{name: 'Sushi + 🍣 & Co #1', placeId: 'place'}]};
+  const previewBase = 'https://preview.example/i';
+  const link = sharing.url(host, {base: 'https://web.example/planner.html', theme: 'after-hours', previewBase});
+  const expected = sharing.message(host, link);
+  for (const [userAgent, platform, maxTouchPoints, native, separator] of [
+    ['iPhone', '', 0, '', '&'], ['iPad', '', 0, '', '&'], ['iPod', '', 0, '', '&'],
+    ['Macintosh', 'MacIntel', 5, '', '&'], ['desktop', '', 0, 'ios', '&'],
+    ['Android', '', 1, 'android', '?'], ['Macintosh', 'MacIntel', 0, '', '?'],
+    ['Windows', 'Win32', 1, '', '?'],
+  ]) {
+    const sheets = [];
+    const document = {body: {dataset: {plannerTheme: 'after-hours'}}, createElement(tag) {
+      assert.equal(tag, 'dialog');
+      return {setAttribute(name, value) {this[name] = value;}, addEventListener() {}, showModal() {this.open = true;}};
+    }};
+    const context = vm.createContext({activeMeal: host, EnkaiInvites: sharing, escape,
+      window: {POLL_CONFIG: {invitePreviewBase: previewBase}, Capacitor: native ? {getPlatform: () => native} : undefined},
+      location: {href: 'https://web.example/planner.html'}, document,
+      guideVenue: () => null, navigator: {userAgent, platform, maxTouchPoints},
+      panel: {open: true, querySelector: () => sheets.find(sheet => sheet.open), append: sheet => sheets.push(sheet)}});
+    vm.runInContext(section(planner, 'function inviteUrl(', '\nfunction cancellationMessage('), context);
+    context.shareInvitation();
+    assert.equal(sheets.length, 1);
+    const sheet = sheets[0], html = sheet.innerHTML;
+    assert(sheet.open);
+    assert.equal(sheet['aria-labelledby'], 'invite-sheet-title');
+    assert.match(html, /<h2 id="invite-sheet-title">Share invitation<\/h2>/);
+    assert.deepEqual([...html.matchAll(/<(a|button)\b[^>]*>([^<]*)<\//g)].map(match => match[2]), ['×', 'Text message', 'WhatsApp']);
+    assert.equal(html.replace(/<[^>]*>/g, '').trim().replace(/\s+/g, ' '), 'Share invitation × Text message WhatsApp');
+    assert.doesNotMatch(html, /<img\b|<textarea\b|<input\b/);
+    const sms = html.match(/href="(sms:[^"]+)"/)[1].replaceAll('&amp;', '&');
+    assert.equal(sms, 'sms:' + separator + 'body=' + encodeURIComponent(expected));
+    const whatsapp = html.match(/<a[^>]+href="(https:\/\/wa\.me\/\?text=[^"]+)"[^>]*>/)[0];
+    assert.match(whatsapp, /target="_blank"/);
+    assert.match(whatsapp, /rel="noopener"/);
+    assert.equal(new URL(whatsapp.match(/href="([^"]+)"/)[1]).searchParams.get('text'), expected);
+    context.shareInvitation();
+    assert.equal(sheets.length, 1);
+    sheet.open = false;
+    for (const unauthorized of [null, {...host, organizer: false}, {...host, cancelled: true}, {...host, hostRemoved: true}]) {
+      context.activeMeal = unauthorized;
+      context.shareInvitation();
+    }
+    assert.equal(sheets.length, 1);
+  }
+});
 test('Share messages ignore injected rosters, answers, counts, times and group metadata',()=>{
   const privateMeal={...meal,guests:['PRIVATE_GUEST'],attending:['PRIVATE_ATTENDEE'],joinedCount:987,
     times:['PRIVATE_TIME'],responses:[{name:'PRIVATE_RESPONSE',vote:{times:['PRIVATE_ANSWER']}}],
@@ -150,3 +207,70 @@ test('the planner shares public HTTPS links from the app and keeps the current w
       'https://enkai-invites.vercel.app/i'+query+'&v=3&image=food1');
   }
 });
+
+let chromium;
+try { ({chromium} = require('playwright')); }
+catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
+
+test('X and Escape dismiss only the share sheet, preserving the host’s plan draft, scroll and refresh timer',
+  {skip: !chromium && 'Playwright is unavailable'}, async () => {
+    const browser = await chromium.launch({channel: process.env.ENKAI_TEST_BROWSER || undefined});
+    try {
+      const page = await browser.newPage({viewport:{width:390,height:844}});
+      await page.route(/^https?:/, route => route.abort());
+      await page.goto(require('node:url').pathToFileURL(require.resolve('../planner.html')).href);
+      const dinner = baseMeal({...meal, selectedTime:'2099-12-24T23:00:00Z', organizer:true, version:1, status:'Booked'});
+      await page.evaluate(meal => {
+        credential = 'test-session';
+        state.meals = [meal];
+        lastMealRefresh = Date.now();
+        api = async () => [];
+        render();
+      }, dinner);
+      await page.locator('[data-action=meal]').first().click();
+      await page.locator('.organizer-details > summary').click();
+      await page.locator('[data-form=manage] [name=status]').selectOption('Confirmed');
+      const scroll = await page.evaluate(() => {
+        window.originalWatch = panel.dinnerRefresh;
+        window.originalTimer = originalWatch.timer;
+        window.originalForm = panel.querySelector('[data-form=manage]');
+        panel.scrollTop = 200;
+        return panel.scrollTop;
+      });
+      const share = page.getByRole('button', {name:'Share invitation', exact:true});
+      for (const close of ['X','Escape']) {
+        await share.click();
+        const sheet = page.getByRole('dialog', {name:'Share invitation', exact:true});
+        assert.deepEqual(await sheet.getByRole('link').allTextContents(), ['Text message','WhatsApp']);
+        if (close === 'X') await sheet.getByRole('button', {name:'Close'}).click();
+        else await page.keyboard.press('Escape');
+        await sheet.waitFor({state:'detached'});
+        assert.deepEqual(await page.evaluate(() => ({
+          open: panel.open, sameForm: originalForm === panel.querySelector('[data-form=manage]'),
+          choice:originalForm.elements.status.value, editOpen: originalForm.closest('details').open,
+          sameWatch:panel.dinnerRefresh === originalWatch && panel.dinnerRefresh.timer === originalTimer,
+          focus:document.activeElement.dataset.action, scroll:panel.scrollTop,
+        })), {open:true, sameForm:true, choice:'Confirmed', editOpen:true, sameWatch:true, focus:'share', scroll});
+      }
+      await share.click();
+      await page.evaluate(() => panel.close());
+      await page.waitForFunction(() => !panel.dinnerRefresh && !panel.querySelector('.invite-sheet'));
+      for (const update of [{cancelled:true}, {organizer:false}, {hostRemoved:true}]) {
+        await page.evaluate(meal => {
+          state.meals = [meal];
+          lastMealRefresh = Date.now();
+          render();
+        }, dinner);
+        await page.locator('[data-action=meal]').first().click();
+        await share.click();
+        await page.evaluate(async update => {
+          const changed = {...activeMeal, ...update};
+          api = async action => action === 'list' ? [changed] : [];
+          await pollDinner(panel.dinnerRefresh);
+        }, update);
+        await page.locator('dialog.invite-sheet').waitFor({state:'detached'});
+        assert.equal(await share.count(), 0);
+        await page.getByRole('button', {name:'Close', exact:true}).click();
+      }
+    } finally { await browser.close(); }
+  });

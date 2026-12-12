@@ -3,6 +3,9 @@
 // Social records and selections live only in memory, never in meal details or drafts.
 let socialEpoch = 0;
 let accountInfoCache = null;
+let socialProfileCache = null;
+const profileCacheTtl = 120_000; // Avatar URLs are signed for 300 seconds.
+const profileChanges = new Set(['profile-save', 'profile-remove', 'profile-upload', 'connection-remove', 'block', 'unblock', 'join', 'suggestion-confirm']);
 let socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
 let socialPickers = new WeakMap();
 let socialConfirmation = null;
@@ -36,33 +39,64 @@ function socialPersonLabel(name, handle, {inviteCode, showBio = false, preserveL
     (showBio ? ' data-include-bio' : '')+(preserveLabel ? ' data-preserve-label' : '')+'>'+label+'</span>' : label;
 }
 
-async function loadSocialProfiles(container) {
+function profileEntry(cache, key) {
+  const entry = cache.get(key);
+  if (entry && !entry.pending && Date.now() - entry.at >= profileCacheTtl) {
+    cache.delete(key);
+    return;
+  }
+  return entry;
+}
+
+function fillProfileCache(cache, keys, readBatch) {
+  const missing = [], requests = new Set();
+  for (const key of new Set(keys)) {
+    const entry = profileEntry(cache, key);
+    if (!entry) missing.push(key);
+    else if (entry.pending) requests.add(entry.pending);
+  }
+  for (let offset = 0; offset < missing.length; offset += 50) {
+    const batch = missing.slice(offset, offset + 50);
+    const at = Date.now();
+    const pending = readBatch(batch).then(values => {
+      for (const key of batch) cache.set(key, {value: values[key], at});
+    }).catch(() => {
+      // Keep legacy labels on a failed read and retry on the next render.
+      for (const key of batch) cache.delete(key);
+    });
+    for (const key of batch) cache.set(key, {pending});
+    requests.add(pending);
+  }
+  return Promise.all(requests);
+}
+
+async function loadSocialProfiles(container, {cachedOnly = false} = {}) {
   if (!credential || typeof plannerProfile === 'undefined' || !container) return;
   const slots = [...container.querySelectorAll('[data-profile-handle], [data-profile-invite]')];
   if (!slots.length) return;
-  const epoch = socialEpoch, session = credential;
-  const handles = new Map(slots.map(slot=>[slot, slot.dataset.profileHandle]));
-  const invites = [...new Set(slots.map(slot=>slot.dataset.profileInvite).filter(socialId))];
-  const profiles = new Map();
-  try {
-    for (let offset = 0; offset < invites.length; offset += 50) {
-      const {handles: byInvite} = await socialRequest('profile-invite-handles', {invites: invites.slice(offset, offset + 50)});
-      for (const slot of slots) {
-        const handle = byInvite[slot.dataset.profileInvite];
-        if (handle === 'self' || socialId(handle)) handles.set(slot, handle);
-      }
-    }
-    const ids = [...new Set(handles.values())].filter(socialId);
-    if ([...handles.values()].includes('self')) profiles.set('self', (await socialRequest('profile-get')).profile);
-    for (let offset = 0; offset < ids.length; offset += 50) {
-      const batch = await socialRequest('profile-list', {connectionIds: ids.slice(offset, offset + 50)});
-      for (const [id, profile] of Object.entries(batch.profiles)) profiles.set(id, profile);
-    }
-  } catch { /* Render legacy labels for unavailable profiles, including previously hydrated slots. */ }
-  if (epoch !== socialEpoch || session !== credential) return;
-  for (const [slot, handle] of handles) {
+  if (socialProfileCache?.session !== credential) {
+    socialProfileCache = {session: credential, invites: new Map(), profiles: new Map()};
+  }
+  const cache = socialProfileCache;
+  const current = () => cache === socialProfileCache && cache.session === credential;
+  const loadSelf = () => fillProfileCache(cache.profiles, ['self'], async () =>
+    ({self: (await socialRequest('profile-get')).profile}));
+  const self = !cachedOnly && slots.some(slot => slot.dataset.profileHandle === 'self') ? loadSelf() : null;
+  const invites = slots.map(slot => slot.dataset.profileInvite).filter(socialId);
+  if (!cachedOnly) await fillProfileCache(cache.invites, invites, async invites =>
+    (await socialRequest('profile-invite-handles', {invites})).handles);
+  if (!current()) return;
+  const handleOf = slot => slot.dataset.profileHandle || profileEntry(cache.invites, slot.dataset.profileInvite)?.value;
+  const handles = slots.map(handleOf);
+  if (!cachedOnly) await Promise.all([
+    self || (handles.includes('self') && loadSelf()),
+    fillProfileCache(cache.profiles, handles.filter(socialId), async connectionIds =>
+      (await socialRequest('profile-list', {connectionIds})).profiles),
+  ]);
+  if (!current()) return;
+  for (const slot of slots) {
     if (slot.isConnected) {
-      slot.innerHTML = plannerProfile.person(slot.dataset.profileLabel, profiles.get(handle),
+      slot.innerHTML = plannerProfile.person(slot.dataset.profileLabel, profileEntry(cache.profiles, handleOf(slot))?.value,
         {showBio: slot.hasAttribute('data-include-bio'), preserveLabel: slot.hasAttribute('data-preserve-label')});
     }
   }
@@ -152,11 +186,13 @@ async function dietSearchPayload(form) {
 }
 
 function clearSocialData() {
+  if (typeof clearDinnerPhotos === 'function') clearDinnerPhotos();
   if (typeof plannerProfile !== 'undefined') plannerProfile.clear();
   if (typeof plannerAi !== 'undefined') plannerAi.clear();
   if(typeof clearNotifications==='function')clearNotifications();
   socialEpoch++;
   accountInfoCache = null;
+  socialProfileCache = null;
   socialData = { connections: [], groups: [], blocks: [], invitations: [], suggestions: [], optedOut: false, suggestionStatusLoaded: false, loaded: false };
   socialPickers = new WeakMap();
   socialConfirmation = null;
@@ -212,6 +248,8 @@ async function socialRequest(action, payload = {}) {
     throw error;
   }
   if(epoch!==socialEpoch || session!==credential || !credential) throw Error('session_changed');
+  // Account edits and relationship changes can immediately change visible photos and bios.
+  if (profileChanges.has(action)) socialProfileCache = null;
   return result;
 }
 async function loadSocialChoices(force = false, canApply) {
@@ -446,32 +484,45 @@ function socialReceiptMarkup(meal) {
   if(meal.hostRemoved)return '';
   return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
+function dinnerRosterMarkup(meal, targets = []) {
+  const {avatars} = goingSummary(meal);
+  const people = avatars.filter(person => person.status !== 'Invited');
+  if (meal.organizer && !meal.hostRemoved) {
+    // A typed name is never an account identifier. Merge only a matching profile handle.
+    const answered = new Set(people.map(person => person.handle).filter(Boolean));
+    people.push(...targets.filter(person => !person.handle || !answered.has(person.handle)),
+      ...avatars.filter(person => person.status === 'Invited'));
+  }
+  return people.map(({name, handle, status}) =>
+    '<li class="dinner-person">'+socialPersonLabel(name,handle,{preserveLabel:status==='Host'})+
+    '<span class="dinner-person-status">'+escape(status)+'</span></li>').join('');
+}
 function targetsMarkup(meal) {
-  return meal.organizer?'<div class="stack invited-enkai" data-social-targets><h4>Invited in Enkai</h4><p role="status">Opening invitations…</p></div>':'';
+  return meal.organizer ? '<div class="invited-enkai" data-social-targets></div>' : '';
 }
 async function loadDinnerTargets(meal) {
   if(!meal.organizer||!credential)return;
+  const roster=panel.querySelector('.dinner-roster');
+  if(!roster)return;
   const slot=panel.querySelector('[data-social-targets]');
-  if(!slot)return;
   try {
     const rows=await socialRequest('targets-list',{mealId:meal.id});
-    if(!slot.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
+    if(!roster.isConnected||activeMeal?.id!==meal.id||!activeMeal.organizer)return;
     const targets=socialPeople(rows);
-    const responseLabels={invited:'Invited',joined:'Joined',declined:attendanceLabels.declined};
-    const targetRows=targets.map(person=>{
-      const state=rows.find(row=>row?.id===person.id)?.state;
-      return '<p>'+socialPersonLabel(person.name,person.id)+' · '+(responseLabels[state]||'Invited')+'</p>';
-    });
-    // A private connection can share its decline without exposing an identity
-    // or providing a handle for the host's connection picker.
+    const labels={invited:'Invited',joined:'Joined',declined:attendanceLabels.declined};
+    const states=new Map((Array.isArray(rows)?rows:[]).map(row=>[row?.id,row?.state]));
+    roster.dinnerTargets=targets.map(person=>({name:person.name,handle:person.id,status:labels[states.get(person.id)]||'Invited'}));
     for (const row of Array.isArray(rows)?rows:[]) {
-      if (row?.state==='declined' && !row.id) targetRows.push('<p>'+socialPersonLabel('Enkai member')+' · '+attendanceLabels.declined+'</p>');
+      if (row?.state==='declined' && !row.id) roster.dinnerTargets.push({name:'Enkai member',status:attendanceLabels.declined});
     }
-    slot.innerHTML='<h4>Invited in Enkai</h4>'+(targetRows.join('')||'<p>No invitations in Enkai yet.</p>')+(!meal.cancelled?socialButton('edit-targets','','Change invitations'):'');
-    loadSocialProfiles(slot);
-    slot.socialTargets=targets;
+    roster.innerHTML=dinnerRosterMarkup(activeMeal,roster.dinnerTargets);
+    loadSocialProfiles(roster);
+    if(slot) {
+      slot.socialTargets=targets;
+      slot.innerHTML=activeMeal.cancelled?'':socialButton('edit-targets','','Change invitations');
+    }
   } catch {
-    if(slot.isConnected)slot.innerHTML='<h4>Invited in Enkai</h4><p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
+    if(slot?.isConnected)slot.innerHTML='<p>Invitations could not be loaded.</p>'+socialButton('retry-targets','','Try again');
   }
 }
 function editDinnerTargets() {

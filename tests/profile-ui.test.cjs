@@ -322,6 +322,8 @@ test('connections, attendees, polls and invitations keep their legacy names and 
   const connection = '00000001-1111-4111-8111-111111111111', inviteCode = '00000002-1111-4111-8111-111111111111';
   const poll = baseMeal({hostName:'Robin Hale', hostProfile:'self'});
   const h = dashboardHarness([poll], {view:'polls'});
+  let now = h.Date.now();
+  h.Date = class extends h.Date { static now() { return now; } };
   const messages = [], requests = [];
   const profile = {...sample, url:'https://images.example/photo'};
   let failAction, outcome;
@@ -359,6 +361,7 @@ test('connections, attendees, polls and invitations keep their legacy names and 
     ['Connections', h.friendsGroupsMarkup(), 'Alex Jin', 'AJ', ['profile-list']],
     ['Going attendees', attendee, 'Mara Diaz', 'MD', ['profile-list']],
     ['Poll', h.card(poll,'poll'), 'Robin', 'R', ['profile-get']],
+    ['Next Up', h.card({...poll, selectedTime:first, restaurant:'Cedar'},'next-up'), 'Robin', 'R', ['profile-get']],
     ['Invitation landing', h.invitationLanding(), 'Kimi', 'K', ['profile-invite-handles','profile-list']],
     ['Dashboard invitations', h.invitationsMarkup(), 'Kimi', 'K', ['profile-invite-handles','profile-list']],
   ]) {
@@ -371,11 +374,13 @@ test('connections, attendees, polls and invitations keep their legacy names and 
     for (const action of actions) {
       for (const failure of [401, 409, 503, 'network', 'empty']) {
         // The same slot may already have a photo or a connection bio from a successful read.
+        now += 120_000;
         failAction = undefined;
         await h.loadSocialProfiles(container);
         assert.match(slot.innerHTML, /<img/, view);
         if (view === 'Connections') assert.match(slot.innerHTML, /I love lime/);
         requests.length = 0;
+        now += 120_000;
         failAction = action;
         outcome = failure;
         await h.loadSocialProfiles(container);
