@@ -14,7 +14,8 @@
     "ios:open": "npx cap open ios",
     "ios:configure": "node scripts/configure-ios.mjs",
     "ios:team-check": "node scripts/apple-team-preflight.mjs",
-    "ios:team-test": "node --test tests/apple-team-preflight.test.mjs"
+    "ios:team-test": "node --test tests/apple-team-preflight.test.mjs",
+    "qa": "node tests/qa/qa.mjs"
   },
   "dependencies": {
     "@enkai/auth-plugin": "file:native/enkai-auth-plugin",
