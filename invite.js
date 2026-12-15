@@ -21,7 +21,7 @@ if(!/^[A-Za-z0-9_-]{22}$/.test(code)) {
   if(['supper-club','after-hours'].includes(fallbackTheme))fallback.searchParams.set('theme',fallbackTheme);
   document.querySelector('#open-invite').href=fallback.href;
   const help=document.querySelector("#invite-help");
-  if(help)help.textContent="Use the full invitation link your host shared to join this dinner. You can also plan your own evening in Enkai.";
+  if(help)help.textContent=help.dataset?.incompleteLink || "Use the full invitation link your host shared to join this date. You can also plan your own evening in Enkai.";
 }
 
 const themes = {

@@ -15,7 +15,7 @@ let savedPeopleView = null;
 let decliningInvitations = new Set();
 let invitationRevision = 0;
 const socialSelectionError = "Some people can't be added right now.";
-const socialConnectionCopy = 'When someone joins a dinner from your link, you two become dinner connections. Either of you can remove this any time.';
+const socialConnectionCopy = 'When someone joins a date from your link, you two become connections. Either of you can remove this any time.';
 const socialGroupCopy = "Only you can see your groups. People are never told which groups they're in.";
 const socialId = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
 const socialName = value => typeof value === 'string' ? value.slice(0,100) : '';
@@ -114,7 +114,7 @@ function paintOwnDiet(container, diet) {
     '<fieldset><legend>Optional preferences</legend><div class="row">'+Object.entries(dietLabels).map(([tag,label])=>
       '<label class="option pill"><input type="checkbox" name="dietTag" value="'+tag+'" '+(diet?.tags?.includes(tag)?'checked':'')+'><span>'+label+'</span></label>').join('')+'</div></fieldset>'+
     '<label>Note (optional, up to 200 characters)<textarea name="dietNote" maxlength="200">'+escape(diet?.note||'')+'</textarea></label>'+
-    '<p>Your host will see this, with your name, for dinners you\'re on. Other guests won\'t.</p>'+
+    '<p>Your host will see this, with your name, for dates you\'ve joined. Other guests won\'t.</p>'+
     '<button type="submit">Save and share with my hosts</button>'+
     (diet?'<button type="button" data-action="diet-remove">Remove my diet</button>':'')+'<p data-diet-status role="status"></p></form>';
 }
@@ -268,7 +268,7 @@ async function loadSocialChoices(force = false, canApply) {
 function invitationsMarkup() {
   if(!credential||!socialData.invitations.length)return '';
   return '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item=>
-    '<article class="card row spread"><p>'+socialPersonLabel(item.hostName,null,{inviteCode:item.invite})+' invited you · '+escape(item.title)+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
+    '<article class="card row spread"><p>'+socialPersonLabel(item.hostName,null,{inviteCode:item.invite})+' invited you · '+escape(planDisplayTitle(item))+'</p><button data-action="social-open-invite" data-id="'+escape(item.invite)+'">Open</button></article>').join('')+'</div></section>';
 }
 async function loadSocialInvitations(canRender, canApply, justDeclined) {
   if(!credential)return false;
@@ -289,22 +289,22 @@ function socialButton(action, id, label) {
 }
 
 function savedPeopleMarkup() {
-  if (!credential) return '<section class="card stack saved-people-prompt"><h2>Your dinner connections</h2><p>Sign in to see your connections, invitations and saved groups.</p><button type="button" class="primary" data-action="choose-signin">Sign in</button></section>';
+  if (!credential) return '<section class="card stack saved-people-prompt"><h2>Your connections</h2><p>Sign in to see your connections, invitations and saved groups.</p><button type="button" class="primary" data-action="choose-signin">Sign in</button></section>';
   return '<div class="saved-people stack" data-saved-people><p role="status">Loading your people…</p></div>';
 }
 
 function savedConnectionMarkup(person) {
   const name = person.name;
   return '<details class="saved-connection"><summary>'+socialPersonLabel(name, person.id, {showBio:true})+'</summary>'+
-    '<div class="row saved-connection-actions">'+socialButton('plan-with', person.id, 'Plan a dinner with '+name)+
+    '<div class="row saved-connection-actions">'+socialButton('plan-with', person.id, 'Set up a date')+
     socialButton('connection-remove', person.id, 'Remove')+socialButton('block', person.id, 'Block')+
     socialButton('report', person.id, 'Report')+'</div></details>';
 }
 
 function savedInvitationCards() {
   if (!socialData.invitations.length) return '';
-  return '<h2>Dinner invitations</h2>'+socialData.invitations.map(item =>
-    '<article class="card row spread saved-invitation"><strong>'+escape(item.title)+'</strong><div class="row">'+
+  return '<h2>Date invitations</h2>'+socialData.invitations.map(item =>
+    '<article class="card row spread saved-invitation"><strong>'+escape(planDisplayTitle(item))+'</strong><div class="row">'+
     socialButton('open-invite', item.invite, 'Open invitation')+socialButton('decline-invite', item.invite, 'Decline')+'</div></article>'
   ).join('');
 }
@@ -314,7 +314,7 @@ function savedPeopleContent([choices, invites, suggestions]) {
   const invitations = '<section class="stack saved-people-section" data-people-invitations>'+(invites ? savedInvitationCards() : '')+'</section>';
   const connections = '<section class="stack saved-people-section"><div class="row spread"><h2>Connections</h2>'+inviteFriend+'</div>'+
     (choices ? (socialData.connections.length ? '<div class="card saved-connection-list">'+socialData.connections.map(savedConnectionMarkup).join('')+'</div>' :
-      '<div class="card stack"><h3>No dinner connections yet</h3><p>'+socialConnectionCopy+'</p></div>') : '')+'</section>';
+      '<div class="card stack"><h3>No connections yet</h3><p>'+socialConnectionCopy+'</p></div>') : '')+'</section>';
   const groups = choices ? '<section class="stack saved-people-section"><div class="row spread"><h2>Saved groups</h2>'+
     socialButton('home', '', 'Manage groups')+'</div>'+
     (socialData.groups.length ? '<ul class="card saved-group-list">'+socialData.groups.map(group=>
@@ -352,28 +352,28 @@ function inviteFriend() {
   const hosted = state.meals.filter(meal=>meal.organizer && !meal.cancelled &&
     (!meal.selectedTime || Date.parse(meal.selectedTime) >= Date.now()));
   show('Invite a friend', '<div class="stack"><p>'+socialConnectionCopy+'</p>'+
-    (hosted.length ? '<h3>Open a dinner to share its invitation</h3>'+hosted.map(meal=>
-      '<button type="button" data-action="meal" data-id="'+escape(meal.id)+'">'+escape(meal.title)+'</button>').join('') : '')+
-    '<button type="button" class="primary" data-action="new">Plan a new dinner</button></div>');
+    (hosted.length ? '<h3>Open a date to share its invitation</h3>'+hosted.map(meal=>
+      '<button type="button" data-action="meal" data-id="'+escape(meal.id)+'">'+escape(planDisplayTitle(meal))+'</button>').join('') : '')+
+    '<button type="button" class="primary" data-action="new">Set up a date</button></div>');
 }
 function friendsGroupsMarkup() {
   return '<div class="stack social-screen">'+suggestionsMarkup()+'<section class="stack"><h3>My connections</h3><p>'+socialConnectionCopy+'</p>'+socialData.connections.map(person=>
     '<details class="social-person"><summary>'+socialPersonLabel(person.name,person.id,{showBio:true})+'</summary><div class="row">'+
     socialButton('connection-remove',person.id,'Remove')+socialButton('block',person.id,'Block')+socialButton('report',person.id,'Report')+
     socialButton('stop-inclusion',person.id,"Stop inclusion in "+person.name+"'s saved groups")+socialButton('allow-inclusion',person.id,'Allow again')+'</div><small>They won’t be notified.</small></details>').join('')+
-    (!socialData.connections.length?'<p class="muted">No dinner connections yet.</p>'+(!socialData.suggestions.length||socialData.optedOut?'<button type="button" data-action="new">Plan a dinner</button>':''):'')+'</section><section class="stack"><h3>Saved groups</h3><p>'+socialGroupCopy+' Groups are made from your connections.</p>'+
+    (!socialData.connections.length?'<p class="muted">No connections yet.</p>'+(!socialData.suggestions.length||socialData.optedOut?'<button type="button" data-action="new">Set up a date</button>':''):'')+'</section><section class="stack"><h3>Saved groups</h3><p>'+socialGroupCopy+' Groups are made from your connections.</p>'+
     socialData.groups.map(group=>'<div class="social-group stack"><h4>'+escape(group.title)+'</h4><div class="row">'+socialButton('group-members',group.id,'Edit people')+socialButton('group-rename',group.id,'Rename')+socialButton('group-delete',group.id,'Delete')+'</div></div>').join('')+
-    (!socialData.groups.length?'<p class="muted">Save a group to invite the same people again.</p>':'')+(!socialData.groups.length&&!socialData.connections.length?'<button type="button" data-action="new">Plan a dinner</button>':socialButton('group-create','','New group'))+'</section><section class="stack"><h3>Blocked</h3><p>Unblocking does not restore the connection.</p>'+
+    (!socialData.groups.length?'<p class="muted">Save a group to invite the same people again.</p>':'')+(!socialData.groups.length&&!socialData.connections.length?'<button type="button" data-action="new">Set up a date</button>':socialButton('group-create','','New group'))+'</section><section class="stack"><h3>Blocked</h3><p>Unblocking does not restore the connection.</p>'+
     socialData.blocks.map(person=>'<div class="row spread"><span>'+socialPersonLabel(person.name)+'</span>'+socialButton('unblock',person.id,'Unblock')+'</div>').join('')+
     (!socialData.blocks.length?'<p class="muted">No blocked connections.</p>':'')+'</section><section class="stack"><button type="button" data-action="people">Names on this device</button><small>These names stay on this device and are not accounts.</small></section></div>';
 }
 function suggestionsMarkup() {
-  const setting='<section class="stack"><button type="button" role="switch" aria-checked="'+(!socialData.optedOut)+'" data-action="social-suggestions-toggle" '+(!socialData.suggestionStatusLoaded?'disabled':'')+'>Suggest people from my past dinners <span aria-hidden="true">· '+(socialData.suggestionStatusLoaded?(socialData.optedOut?'Off':'On'):'Unavailable')+'</span></button></section>';
+  const setting='<section class="stack"><button type="button" role="switch" aria-checked="'+(!socialData.optedOut)+'" data-action="social-suggestions-toggle" '+(!socialData.suggestionStatusLoaded?'disabled':'')+'>Suggest people from my past dates <span aria-hidden="true">· '+(socialData.suggestionStatusLoaded?(socialData.optedOut?'Off':'On'):'Unavailable')+'</span></button></section>';
   return setting+suggestedPeopleMarkup();
 }
 function suggestedPeopleMarkup(saved = false) {
   if(!socialData.suggestions.length||socialData.optedOut)return '';
-  return '<section class="stack saved-people-section">'+(saved?'<h2>People from your past dinners</h2>':'<h3>People from your past dinners</h3>')+'<p>People you\'ve had dinner with on Enkai. You\'ll be connected only if you both confirm. They aren\'t notified, and suggestions expire after 90 days.</p>'+socialData.suggestions.map(person=>
+  return '<section class="stack saved-people-section">'+(saved?'<h2>People from your past dates</h2>':'<h3>People from your past dates</h3>')+'<p>People you\'ve shared a meal with on Enkai. You\'ll be connected only if you both confirm. They aren\'t notified, and suggestions expire after 90 days.</p>'+socialData.suggestions.map(person=>
     '<div class="row spread"><span>'+socialPersonLabel(person.name)+'</span><div class="row">'+socialButton('suggestion-confirm',person.id,saved?'Connect':'Confirm')+socialButton('suggestion-dismiss',person.id,saved?'Dismiss':'Not now')+'</div></div>').join('')+'</section>';
 }
 async function loadSocialSuggestions(canApply) {
@@ -428,7 +428,7 @@ function paintSocialPicker(container) {
   const focusId=focused?.dataset.socialPerson, focusGroup=focused?.dataset.id;
   const {selected,groups}=picker;
   const people=[...socialData.connections,...picker.previous.filter(person=>selected.has(person.id)&&!socialData.connections.some(active=>active.id===person.id))];
-  container.innerHTML='<h3>'+(groups?'From friends and groups':'Choose connections')+'</h3><p>Up to 11 people · <strong>'+selected.size+' of 11</strong></p><p class="muted">'+(groups?'Selected people receive an invitation in Enkai. No messages are sent.':'Only active dinner connections can be added.')+'</p>'+
+  container.innerHTML='<h3>'+(groups?'From friends and groups':'Choose connections')+'</h3><p>Up to 11 people · <strong>'+selected.size+' of 11</strong></p><p class="muted">'+(groups?'Selected people receive an invitation in Enkai. No messages are sent.':'Only active connections can be added.')+'</p>'+
     (groups?'<div class="row filter-chips" aria-label="Your saved groups">'+socialData.groups.map(group=>socialChip('pick-group',group.id,group.title,group.members.length>0&&group.members.every(p=>selected.has(p.id)))).join('')+'</div>'+
       '<div class="row filter-chips" aria-label="Recent connections on this device">'+recentSocialConnections().map(person=>socialChip('pick-person',person.id,person.name,selected.has(person.id))).join('')+'</div>':'')+
     '<div class="stack">'+people.map(person=>'<label class="option"><input type="checkbox" data-social-person="'+escape(person.id)+'" '+(selected.has(person.id)?'checked':selected.size>=11?'disabled':'')+'><span>'+socialPersonLabel(person.name,person.id)+'</span></label>').join('')+'</div>'+
@@ -482,7 +482,7 @@ function groupMembersForm(group) {
 }
 function socialReceiptMarkup(meal) {
   if(meal.hostRemoved)return '';
-  return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now dinner connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
+  return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
 function dinnerRosterMarkup(meal, targets = []) {
   const {avatars} = goingSummary(meal);
@@ -536,7 +536,7 @@ function dinnerReportButton(meal, invitation = false) {
   if(!credential||!meal||meal.hostRemoved||meal.organizer===true||(!invitation&&meal.organizer!==false))return '';
   const reference=invitation?invite:meal.id;
   if(!socialId(reference))return '';
-  return socialButton(invitation?'report-invitation':'report-dinner',reference,invitation?'Report this invitation':'Report this dinner');
+  return socialButton(invitation?'report-invitation':'report-dinner',reference,invitation?'Report this invitation':'Report this '+mealLabel(meal).toLowerCase());
 }
 function openSocialReport(name, target, invitation = false) {
   if(!credential)return;
@@ -671,7 +671,7 @@ async function socialAction(action, id, button) {
       const operation=action.slice(7), label=button.textContent;
       const fromPeople = Boolean(button.closest?.('[data-saved-people]'));
       socialConfirmation={action:operation,payload:{id},fromPeople};
-      show(label,'<p>'+escape(group?.title||person?.name)+'</p><p>'+(group?'Deleting a group never deletes connections or dinners.':operation==='unblock'?'Unblocking does not restore the connection. They won’t be notified.':'They won’t be notified. No reason is shared.')+'</p>'+socialButton('confirm','',label)+(fromPeople?'<button type="button" data-action="close">Cancel</button>':socialButton('home','','Cancel')));break;
+      show(label,'<p>'+escape(group?.title||person?.name)+'</p><p>'+(group?'Deleting a group never deletes connections or dates.':operation==='unblock'?'Unblocking does not restore the connection. They won’t be notified.':'They won’t be notified. No reason is shared.')+'</p>'+socialButton('confirm','',label)+(fromPeople?'<button type="button" data-action="close">Cancel</button>':socialButton('home','','Cancel')));break;
     }
     case 'social-confirm': {
       const pending=socialConfirmation;
@@ -693,7 +693,7 @@ async function socialAction(action, id, button) {
     case 'social-decline-invite': {
       const item = socialData.invitations.find(invitation => invitation.invite === id);
       if (!credential || !item || decliningInvitations.has(id)) return;
-      show('Decline invitation to '+item.title+'?', '<p>The host will see you as declined.</p><div class="row">'+
+      show('Decline invitation to '+planDisplayTitle(item)+'?', '<p>The host will see you as declined.</p><div class="row">'+
         socialButton('confirm-decline', id, 'Decline')+'<button type="button" data-action="close">Cancel</button></div>');
       break;
     }

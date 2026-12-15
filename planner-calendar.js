@@ -67,7 +67,7 @@ function calendarOnboardingMarkup() {
     calendarOnboardingSeen = true;
     try { localStorage.setItem(calendarOnboardingKey, '1'); } catch {}
   }
-  return '<section class="card stack calendar-onboarding"><h2>Want to connect your calendar?</h2><p>Connecting is optional. Enkai checks free/busy only: it reads only when you\'re busy (event start and end times and your own busy/response status), never event titles, descriptions, locations or other attendees. Only you see your conflicts; conflict details are not saved in the Enkai database.</p><p>Enkai stores your calendar account email, provider identifier, connection status and encrypted refresh credential in private server storage. Disconnect in Settings to remove Enkai’s stored calendar credential; existing calendar events remain. Event identifiers and sync status are stored to manage dinner invitations.</p><p>Your dinner availability is processed privately to find a time and deleted after the dinner.</p><div class="row"><button type="button" data-action="calendar-onboarding-connect">Connect calendar</button><button type="button" data-action="calendar-onboarding-dismiss">Not now</button></div><a href="privacy.html">Calendar privacy</a></section>';
+  return '<section class="card stack calendar-onboarding"><h2>Want to connect your calendar?</h2><p>Connecting is optional. Enkai checks free/busy only: it reads only when you\'re busy (event start and end times and your own busy/response status), never event titles, descriptions, locations or other attendees. Only you see your conflicts; conflict details are not saved in the Enkai database.</p><p>Enkai stores your calendar account email, provider identifier, connection status and encrypted refresh credential in private server storage. Disconnect in Settings to remove Enkai’s stored calendar credential; existing calendar events remain. Event identifiers and sync status are stored to manage invitations for your dates.</p><p>Your availability is processed privately to find a time and deleted after the date.</p><div class="row"><button type="button" data-action="calendar-onboarding-connect">Connect calendar</button><button type="button" data-action="calendar-onboarding-dismiss">Not now</button></div><a href="privacy.html">Calendar privacy</a></section>';
 }
 function dismissCalendarOnboarding() {
   calendarOnboardingActive = false;
@@ -76,19 +76,19 @@ function dismissCalendarOnboarding() {
   render();
 }
 function calendarSettingsMarkup() {
-  return '<section class="card stack calendar-settings"><h2>Your calendars</h2><p>Check your Google primary calendar and Outlook default calendar for conflicts. Confirmed dinners can send and accept calendar invitations.</p>'+
+  return '<section class="card stack calendar-settings"><h2>Your calendars</h2><p>Check your Google primary calendar and Outlook default calendar for conflicts. You can send and accept calendar invitations for confirmed dates.</p>'+
     '<small>Enkai checks free/busy only: it reads only when you\'re busy (event start and end times and your own busy/response status), never event titles, descriptions, locations or other attendees. Only you see your conflicts. Conflict details are not saved in the Enkai database. Connecting is optional; you can still vote and RSVP without it.</small>'+
     ['google','microsoft'].map(p=>{
       const c=calendarAccount?.connections?.find(c=>c.provider===p),primary=calendarAccount?.preferredProvider===p;
       return '<div class="calendar-provider stack"><strong>'+calendarNames[p]+'</strong>'+(c?'<small>'+escape(c.email)+' · '+(c.status==='connected'?'Connected':'Reconnect needed')+'</small>':'')+
         '<div class="row">'+(!c||c.status!=='connected'?'<button data-action="calendar-connect" data-provider="'+p+'">'+(c?'Reconnect ':'Connect ')+calendarNames[p]+'</button>':'<button data-action="calendar-prefer" data-provider="'+p+'" '+(primary?'disabled':'')+'>'+(primary?'Used for invitations':'Use for invitations')+'</button>')+
         (c?'<button data-action="calendar-disconnect" data-provider="'+p+'">Disconnect</button>':'')+'</div></div>';
-    }).join('')+'<small>Enkai uses calendar access to check free/busy times and manage your dinner invitations. You can disconnect here at any time. Existing calendar events stay in your calendar.</small></section>';
+    }).join('')+'<small>Enkai uses calendar access to check free/busy times and manage invitations for your dates. You can disconnect here at any time. Existing calendar events stay in your calendar.</small></section>';
 }
 function showCalendarSettings() {
   persistOpenDraft();
   if (window.EnkaiNativeApp?.native && !panel.open) activeMeal = null;
-  show('Connect your calendar','<div class="stack">'+calendarSettingsMarkup()+(activeMeal?'<button data-action="calendar-back">Back to dinner</button>':'')+'</div>');
+  show('Connect your calendar','<div class="stack">'+calendarSettingsMarkup()+(activeMeal?'<button data-action="calendar-back">Back to '+mealLabel(activeMeal).toLowerCase()+'</button>':'')+'</div>');
 }
 async function calendarAuthorizationUrl(request) {
   const {url} = await api('calendar-connect', request);
@@ -154,7 +154,7 @@ function calendarCheckKey(meal) {
 function dinnerCalendarState(meal, result, scheduleChanged) {
   const sync = meal.calendarSync?.status, mine = meal.myCalendar?.status;
   const warn = text => ({tone:'warn', text:'⚠ ' + text});
-  if (meal.hostRemoved) return warn('Calendar invitations for this dinner are no longer synced.');
+  if (meal.hostRemoved) return warn('Calendar invitations for this ' + mealLabel(meal).toLowerCase() + ' are no longer synced.');
   if (mine === 'reconnect' || (result?.status !== 'checked' && calendarAccount?.connections?.some(c => c.status !== 'connected')))
     return warn('Reconnect your calendar to sync');
   if (result?.status === 'not_connected' || (result?.status !== 'checked' && calendarAccount && !connectedCalendars().length))
@@ -319,11 +319,14 @@ document.addEventListener('click',async event=>{
   if(action==='calendar-prefer') {
     try {calendarAccount=await api(action,{provider:p});calendarStatusAt=Date.now();if(panel.open)showCalendarSettings();else render();}catch(error){message(error.message);}
   }
-  if(action==='calendar-disconnect')show('Disconnect '+calendarNames[p]+'?', '<div class="stack"><p>Enkai will stop checking this calendar and syncing its dinner invitations. Existing calendar events remain.</p><button data-action="calendar-confirm-disconnect" data-provider="'+p+'">Disconnect calendar</button><button data-action="calendar-settings">Keep connected</button></div>');
+  if(action==='calendar-disconnect')show('Disconnect '+calendarNames[p]+'?', '<div class="stack"><p>Enkai will stop checking this calendar and syncing invitations for your dates. Existing calendar events remain.</p><button data-action="calendar-confirm-disconnect" data-provider="'+p+'">Disconnect calendar</button><button data-action="calendar-settings">Keep connected</button></div>');
   if(action==='calendar-confirm-disconnect') {
     try {calendarAccount=await api('calendar-disconnect',{provider:p});calendarChecks.clear();showCalendarSettings();}catch(error){message(error.message);}
   }
-  if(action==='cancel-dinner'&&activeMeal?.organizer)show('Cancel this dinner?', '<div class="stack"><p>Guests will see that the dinner is cancelled. Any calendar invitation sent through Enkai will be cancelled too.</p><button data-action="confirm-cancel-dinner">Cancel dinner & notify guests</button><button data-action="calendar-back">Keep dinner</button></div>');
+  if(action==='cancel-dinner'&&activeMeal?.organizer) {
+    const name = mealLabel(activeMeal).toLowerCase();
+    show('Cancel this '+name+'?', '<div class="stack"><p>Guests will see that the '+name+' is cancelled. Any calendar invitation sent through Enkai will be cancelled too.</p><button data-action="confirm-cancel-dinner">Cancel '+name+' &amp; notify guests</button><button data-action="calendar-back">Keep '+name+'</button></div>');
+  }
   if(action==='confirm-cancel-dinner'&&activeMeal?.organizer)syncMeal('manage',{id:activeMeal.id,version:activeMeal.version,details:{...activeMeal,cancelled:true}},[],button);
 });
 // Native browser reload remains available; pull-to-refresh is an additional action.

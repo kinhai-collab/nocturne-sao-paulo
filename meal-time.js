@@ -26,6 +26,10 @@ window.EnkaiTime = (() => {
     return knownDestinations.find(([pattern]) => pattern.test(text))?.[1] || '';
   }
 
+  function mealZone(meal) {
+    return validZone(meal.timeZone) ? meal.timeZone : guessZone(meal.location) || 'UTC';
+  }
+
   function parts(epoch, zone) {
     if (!formatters.has(zone)) {
       formatters.set(zone, new Intl.DateTimeFormat('en-GB', {
@@ -77,6 +81,7 @@ window.EnkaiTime = (() => {
 
 
   function calendar(meal) {
+    const zone = mealZone(meal);
     const stamp = date => new Date(date).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
     const text = value => String(value || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, char => '\\' + char);
     const end = new Date(Date.parse(meal.selectedTime) + meal.duration * 60_000);
@@ -89,9 +94,9 @@ window.EnkaiTime = (() => {
       'BEGIN:VEVENT', 'UID:' + meal.id + '@enkai', 'DTSTAMP:' + stamp(Date.now()),
       'SEQUENCE:' + (Number.isSafeInteger(meal.version) ? meal.version : 0),
       'DTSTART:' + stamp(meal.selectedTime), 'DTEND:' + stamp(end),
-      'SUMMARY:' + text(meal.title),
+      'SUMMARY:' + text(window.EnkaiMealName.planTitle(meal, zone)),
       'LOCATION:' + text([meal.restaurant, meal.location].filter(Boolean).join(', ')),
-      'DESCRIPTION:' + text('Destination time: ' + format(meal.selectedTime, meal.timeZone) + ' (' + meal.timeZone +
+      'DESCRIPTION:' + text('Destination time: ' + format(meal.selectedTime, zone) + ' (' + zone +
         ')\nReservation: ' + meal.status + '\nDirections: ' + map.href),
       'STATUS:' + (['Booked', 'Confirmed'].includes(meal.status) ? 'CONFIRMED' : 'TENTATIVE'),
       'END:VEVENT', 'END:VCALENDAR',
@@ -118,5 +123,5 @@ window.EnkaiTime = (() => {
       'Asia/Singapore', 'Asia/Kolkata', 'Australia/Sydney', 'Pacific/Auckland',
     ]),
   ])];
-  return { validZone, guessZone, candidates, toInstant, format, zones, calendar };
+  return { validZone, guessZone, mealZone, candidates, toInstant, format, zones, calendar };
 })();

@@ -220,7 +220,7 @@ test('the dashboard header has no Refresh control; refreshing stays automatic', 
   const home = dashboardHarness([baseMeal()], {credential: 'session'});
   home.render();
   assert.doesNotMatch(home.root.innerHTML, /refresh-dinners|>Refresh</);
-  assert.match(home.root.innerHTML, /Plan an evening/);
+  assert.match(home.root.innerHTML, /Set up a date/);
   assert.doesNotMatch(planner, /refresh-dinners|paintDashboardRefresh/);
 });
 

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const {planner, section} = require('./helpers/dinner-render.cjs');
+const {planner, section, loadMealLabels} = require('./helpers/dinner-render.cjs');
 const ai = fs.readFileSync('planner-ai.js', 'utf8');
 const social = fs.readFileSync('planner-social.js', 'utf8');
 const escape = section(planner, 'const escape =', '\nconst format =');
@@ -64,6 +64,7 @@ test('a persisted decision gates recommendation requests and Settings edits upda
         if (action === 'ai-profile-remove') items = items.filter(item => item.id !== params.id);
         return {ok: true};
       }});
+    loadMealLabels(context);
     const ui = vm.runInContext(escape + '\n' + social + '\n' + ai + '\nplannerAi', context);
     await ui.dinner(meal, dinner);
     const section = dinner.siblings[0], body = section.children[1];
@@ -105,6 +106,9 @@ async function pageFixture(browser, viewport) {
     <body><main><section id="settings"><div data-account-info></div></section></main>
     <dialog id="panel" aria-label="Dinner details"><section id="dinner-where"><h2>Where</h2></section></dialog></body></html>`);
   await page.addStyleTag({content: fs.readFileSync('planner.css', 'utf8')});
+  await page.addScriptTag({path: 'meal-name.js'});
+  await page.addScriptTag({path: 'meal-time.js'});
+  await page.addScriptTag({content: section(planner, 'const mealZone =', 'const mealDateTime =')});
   await page.addScriptTag({content: escape + '\n' + social + '\n' + ai});
   await page.evaluate(() => {
     window.credential = 'session-A';
@@ -170,7 +174,7 @@ test('offline browser covers consent, rules cards, profile controls, late reads 
         assert.equal(await page.getByText('Written with AI').count(), 0);
         assert.equal(await page.getByRole('link', {name: 'View on Maps'}).count(), 1);
         assert.match(await page.getByRole('link', {name: 'View on Maps'}).getAttribute('href'), /query_place_id=p%26q%3D1$/);
-        assert.match(await page.locator('article').first().innerText(), /Farther away[\s\S]*Dinner option · high confidence/);
+        assert.match(await page.locator('article').first().innerText(), /Farther away[\s\S]*Date option · high confidence/);
         assert.deepEqual(await page.locator('article button').allTextContents(), ['Not for us', 'Not for us']);
         assert.equal(await page.evaluate(() => panel.scrollWidth <= panel.clientWidth &&
           document.documentElement.scrollWidth <= innerWidth && innerWidth === window.visualViewport.width), true);

@@ -18,7 +18,7 @@
     const target = themedLink('planner.html');
     target.searchParams.set('restaurant', restaurant);
     target.searchParams.set('location', location);
-    return '<a class="button primary guide-book" href="' + target.href.replaceAll('&', '&amp;') + '">Plan dinner here</a>';
+    return '<a class="button primary guide-book" href="' + target.href.replaceAll('&', '&amp;') + '">Set up a date</a>';
   };
 
   document.addEventListener('DOMContentLoaded', () => {

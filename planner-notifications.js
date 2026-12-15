@@ -15,7 +15,8 @@ function notificationHost(snapshot) {
   return typeof name === 'string' && name.trim() && !name.includes('@') ? name.trim() : 'Your host';
 }
 function notificationCopy(kind, snapshot = {}) {
-  const title=String(snapshot.title||''), restaurant=String(snapshot.restaurant||'');
+  const restaurant=String(snapshot.restaurant||'');
+  const title=planDisplayTitle({title:snapshot.title, selectedTime:snapshot.time, timeZone:snapshot.timeZone || 'UTC', restaurant});
   let date='', time='';
   if(snapshot.time) {
     try {
@@ -31,7 +32,7 @@ function notificationCopy(kind, snapshot = {}) {
     case 'place_changed': return title+' is now at '+restaurant;
     case 'cancelled': return notificationHost(snapshot)+' cancelled '+title;
     case 'reminder': return 'Tomorrow: '+title+' at '+time+', '+restaurant;
-    case 'suggestions': return 'You have new connection suggestions from past dinners';
+    case 'suggestions': return 'You have new connection suggestions from past dates';
     case 'suggestions_expiring': return 'Some connection suggestions expire next week';
     default: return '';
   }
@@ -125,11 +126,11 @@ async function notificationAction(action,id,button) {
         const meal=state.meals.find(item=>item.id===result.mealId);
         if(meal){mealDetails(meal);return;}
       }
-      show('Notifications','<p>This dinner is no longer available</p>');
+      show('Notifications','<p>This date is no longer available</p>');
     }
   } catch(error) {
     if(epoch!==notificationEpoch||error.message==='session_changed')return;
-    if(action==='notification-open')show('Notifications','<p>This dinner is no longer available</p>');
+    if(action==='notification-open')show('Notifications','<p>This date is no longer available</p>');
     else message('Couldn’t update notifications. Try again.');
   }
 }

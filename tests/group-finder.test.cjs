@@ -2,6 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const {loadMealLabels} = require('./helpers/dinner-render.cjs');
 
 const source = fs.readFileSync('group-finder.js','utf8');
 const ranking = fs.readFileSync('group-shortlist.js','utf8');
@@ -40,6 +41,7 @@ function harness(overrides = {}) {
     ];},
     syncMeal:(action,payload,newContacts,trigger)=>calls.push({action,payload,newContacts,trigger}),
   });
+  loadMealLabels(context);
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'),context);
   vm.runInContext(fs.readFileSync('planner-social.js','utf8'),context);
   context.localStorage={getItem:()=>null,setItem(){}};

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { derive } = require('../dinner-state.js');
-const { renderDinner, baseMeal, first, section, escape, planner, mobile } = require('./helpers/dinner-render.cjs');
+const { renderDinner, baseMeal, first, section, escape, loadMealLabels, planner, mobile } = require('./helpers/dinner-render.cjs');
 const css = fs.readFileSync('planner.css', 'utf8');
 const bars = html => [...html.matchAll(/<(?:section|div) class="[^"]*\bpinned-action\b[^>]*>[\s\S]*?<\/(?:section|div)>/g)].map(match => match[0]);
 const primaryCount = html => (html.match(/class="[^"]*\bprimary\b/g) || []).length;
@@ -100,6 +100,7 @@ test('landing pins Join or Sign in to join directly below its pre-join disclosur
   const context = vm.createContext({ escape, credential: '', inviteError: '', invite: '11111111-1111-4111-8111-111111111111', dinnerPhotoMarkup: () => '',
     invitationPreview: baseMeal({ restaurant: 'Cedar', guests: ['Private peer'], groups: ['PRIVATE_GROUP'],
       selectedTime: first, joinedCount: 987 }) });
+  loadMealLabels(context);
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8'), context);
   vm.runInContext(section(mobile, 'function invitationLanding(', '\nasync function loadInvitation('), context);
   for (const credential of ['', 'signed-in']) {
@@ -108,7 +109,7 @@ test('landing pins Join or Sign in to join directly below its pre-join disclosur
     assert.equal(pinned.length, 1);
     assert.equal(primaryCount(html), 1);
     assert.match(html, /An invitation from Chloe[\s\S]*Dinner[\s\S]*Cedar[\s\S]*Toronto/);
-    assert.match(pinned[0], /<p>By joining, you and Chloe become dinner connections\. Either of you can remove this any time\.<\/p><button/);
+    assert.match(pinned[0], /<p>By joining, you and Chloe become connections\. Either of you can remove this any time\.<\/p><button/);
     assert(pinned[0].includes('>' + (credential ? 'Join' : 'Sign in to join') + '</button>'));
     assert.match(pinned[0], credential ? /data-action="social-join"/ : /data-action="choose-signin"/);
     assert.doesNotMatch(html, /Private peer|PRIVATE_GROUP|987|2026|23:00|Going|attendees|attendance/);

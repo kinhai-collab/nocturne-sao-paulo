@@ -33,6 +33,11 @@ async function setup(page) {
     };
     window.syncMeal=(action,payload)=>{window.saved.push({action,payload});};
   },meal);
+  await page.addScriptTag({path:'meal-name.js'});
+  await page.addScriptTag({path:'meal-time.js'});
+  await page.evaluate(() => {
+    window.mealLabel = meal => EnkaiMealName.mealName(meal.selectedTime, EnkaiTime.mealZone(meal));
+  });
   await page.addScriptTag({path:'group-shortlist.js'});
   await page.addScriptTag({path:'planner-private.js'});
   await page.addScriptTag({path:'planner-social.js'});

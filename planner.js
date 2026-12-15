@@ -267,7 +267,7 @@ async function refresh(inBackground = false, canApply, paint) {
       state.dashboardCacheFailed = true;
       if (pendingMealId) {
         pendingMealId = null;
-        message('Couldn’t load this dinner right now.');
+        message('Couldn’t load this date right now.');
       }
       paintDashboardCacheStatus();
     }
@@ -457,9 +457,9 @@ async function resumeMicrosoft() {
 }
 
 function chooseSignIn() {
-  show(invite ? 'Join this dinner' : 'Sign in to Enkai', `<div class="stack">
+  show(invite ? 'Join this date' : 'Sign in to Enkai', `<div class="stack">
     <p><strong>New to Enkai? No separate sign-up needed.</strong></p>
-    <p class="muted">Continue with Google or Outlook to keep your invitations and dinner plans together.</p>
+    <p class="muted">Continue with Google or Outlook to keep your invitations and plans together.</p>
     ${invite && !invitationPreview?.hostRemoved ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
     ${window.EnkaiNativeApp?.native ? '<button type="button" data-action="signin">Continue with Google</button>' : '<div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>'}
     <button type="button" data-action="microsoft">Continue with Outlook / Microsoft</button><small>Use a personal Outlook, Hotmail or Microsoft account.</small>
@@ -537,10 +537,17 @@ const format = (date, options) => new Intl.DateTimeFormat(undefined, options).fo
 const dateTime = date => format(date, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const split = text => [...new Set(String(text || '').split(/[,\n]/).map(item => item.trim()).filter(Boolean))];
 const maps = (restaurant, location) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([restaurant, location].filter(Boolean).join(' '));
-const dinnerState = meal => window.EnkaiDinnerState.derive(meal, { role: meal.organizer ? 'organizer' : 'guest' });
+const dinnerState = meal => window.EnkaiDinnerState.derive(meal, { role: meal.organizer ? 'organizer' : 'guest', zone: mealZone(meal) });
 const isPolling = meal => ['choosing-date','choosing-restaurant'].includes(dinnerState(meal).stage);
 const durationLabel = minutes => minutes % 60 === 0 ? (minutes / 60) + ' hr' : minutes + ' min';
-const mealZone = meal => EnkaiTime.validZone(meal.timeZone) ? meal.timeZone : EnkaiTime.guessZone(meal.location) || 'UTC';
+const mealZone = meal => EnkaiTime.mealZone(meal);
+// Use the destination zone of the main clock on the card and detail page.
+const mealLabel = meal => EnkaiMealName.mealName(meal.selectedTime, mealZone(meal));
+const planDisplayTitle = meal => EnkaiMealName.planTitle(meal, mealZone(meal));
+function labeledPlanTitle(meal) {
+  const name = mealLabel(meal), title = planDisplayTitle(meal);
+  return title === name || title.startsWith(name + ' ') ? title : name + ' · ' + title;
+}
 const mealDateTime = (date, meal) => EnkaiTime.format(date, mealZone(meal));
 
 // Match an explicit cuisine before dish and venue words (e.g. "Thai Noodle Bar").
@@ -564,7 +571,7 @@ const dinnerCuisines = [
 ].map(([key, label, emoji, color, keywords]) => ({tile: {key, label, emoji, color}, keywords}));
 const namedCuisine = /\b(japanese|korean|vietnamese|chinese|thai|indian|italian|mexican|french|mediterranean|greek|middle eastern)\b/;
 const homeCuisine = {key: 'home', label: 'Home', emoji: '🏡', color: '#796048'};
-const defaultCuisine = {key: 'dinner', label: 'Dinner', emoji: '🍽', color: '#655653'};
+const defaultCuisine = {key: 'dinner', label: 'Dining', emoji: '🍽', color: '#655653'};
 
 function cuisineFor(meal, venue) {
   const restaurant = String(meal.restaurant || '').trim();
@@ -604,7 +611,7 @@ function goingSummary(meal) {
   const responses = finalPlan(meal) ? meal.attendanceResponses || [] : [];
   for (const response of responses) {
     if (response.attendance === 'going' && !response.needsReconfirmation) {
-      avatars.push({name: response.name || 'Dinner guest', handle: response.profileHandle, status: 'Going'});
+      avatars.push({name: response.name || 'Guest', handle: response.profileHandle, status: 'Going'});
     }
   }
   const going = avatars.length;
@@ -672,7 +679,7 @@ function card(meal, variant = 'row') {
   const fullDate = when.time ? new Date(meal.selectedTime).toLocaleString('en-US', {
     timeZone: mealZone(meal), weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
   }) : when.full;
-  const title = meal.title || meal.restaurant || 'Dinner';
+  const title = labeledPlanTitle(meal);
   const waiting = state.dashboardStale && !state.dashboardCacheFailed && meal.id === pendingMealId;
   const waitNote = waiting ? mealUpdatingMarkup : '';
   const action = `type="button" data-action="meal" data-id="${escape(meal.id)}"${waiting ? ' aria-busy="true"' : ''}`;
@@ -688,7 +695,7 @@ function card(meal, variant = 'row') {
     return `<button ${action} aria-label="${escape(label)}" class="next-up${needsPhoto ? ' no-photo' : ''}"${summary.avatars.length ? ` aria-describedby="${escape(avatarsId)}"` : ''}${needsPhoto || photo?.kind === 'google' ? ' data-live-photo' : ''} style="--cuisine-color:${cuisine.color}">
       <span class="next-up-emoji" aria-hidden="true">${cuisine.emoji}</span>${photo ? nextUpPhotoMarkup(photo, state.dashboardStale) : ''}
       <span class="next-up-copy"><span class="pill">Next up${attention ? ' · ' + escape(attention) : ''}</span>
-        <span class="when">${whenText}</span><span class="t">${escape(restaurant)}</span>
+        <span class="when">${whenText}</span><span class="t">${escape(mealLabel(meal))} · ${escape(restaurant)}</span>
         ${area ? `<span class="s">${escape(area)}</span>` : ''}
         <span class="next-up-guests">${dinnerAvatarRow(summary, avatarsId)}<span>${guests}</span></span></span>${waitNote}</button>`;
   }
@@ -707,18 +714,18 @@ function card(meal, variant = 'row') {
     <span class="dash-row-thumb" aria-hidden="true">${cuisine.emoji}
       ${photo ? `<img ${state.dashboardStale ? 'data-dashboard-src' : 'src'}="${escape(photo.url)}" alt="" width="56" height="56" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
       ${photo?.kind === 'google' ? '<span class="dash-thumb-credit" translate="no">Google Maps</span>' : ''}</span>
-    <span class="dash-row-copy"><span class="t">${escape(title)}</span>
-      <span class="s dash-row-descriptor" id="${descriptorId}">${escape(descriptor)}</span>
-      <span class="s dash-row-when">${escape(when.full)}</span>${pollHost}</span>
+    <span class="dash-row-copy"><span class="dash-row-when">${escape(when.full)}</span>
+      <span class="t">${escape(title)}</span>
+      <span class="s dash-row-descriptor" id="${descriptorId}">${escape(descriptor)}</span>${pollHost}</span>
     ${statusPill(dinner.statusLabel)}${waitNote}</button>`;
 }
 const mealUpdatingMarkup = '<span class="pill" data-meal-updating>Updating…</span>';
 function dashboard() {
   if (!credential) return '';
   if (!state.meals.length) return `${invitationsMarkup()}<section class="card stack first-dinner">
-    <h2>Your first dinner starts here</h2><p>Choose a place or a date, then share your invitation.</p>
+    <h2>Your first date starts here</h2><p>Choose a place or a date, then share your invitation.</p>
     <p>Have an invitation link? <button type="button" data-action="open-invite">Open it</button></p>
-    <p>Don't see your dinners? If you made them with another sign-in (like Outlook), link that account in Settings → Account to bring them here.</p>
+    <p>Don't see your dates? If you made them with another sign-in (like Outlook), link that account in Settings → Account to bring them here.</p>
     <button type="button" data-view="settings">Open Settings</button></section>`;
 
   const now = Date.now();
@@ -749,17 +756,17 @@ function dashboard() {
     : '';
 
   return `${calendarOnboardingMarkup()}<div class="compact-dashboard">${dashboardInvitationsMarkup()}<section class="meal-group next-dinner" aria-label="Next up">
-      ${next ? card(next, 'next-up') : '<p class="muted">Your next dinner will appear here once a date and restaurant are chosen.</p>'}</section>
+      ${next ? card(next, 'next-up') : '<p class="muted">Your next date will appear here once a time and restaurant are chosen.</p>'}</section>
     ${group('This week', week)}
     ${group('Later', future)}
     ${group('Still planning', polling)}
-    ${state.meals.some(meal=>meal.cancelled)?`<details class="meal-group"><summary>Cancelled dinners</summary><div class="dash-list">${state.meals.filter(meal=>meal.cancelled).sort((a,b)=>(Date.parse(a.selectedTime)||Infinity)-(Date.parse(b.selectedTime)||Infinity)).map(card).join('')}</div></details>`:''}
+    ${state.meals.some(meal=>meal.cancelled)?`<details class="meal-group"><summary>Cancelled dates</summary><div class="dash-list">${state.meals.filter(meal=>meal.cancelled).sort((a,b)=>(Date.parse(a.selectedTime)||Infinity)-(Date.parse(b.selectedTime)||Infinity)).map(card).join('')}</div></details>`:''}
     ${past.length ? `<details class="meal-group past-meals"><summary>Past meals</summary><div class="dash-list">${past.map(card).join('')}</div></details>` : ''}</div>`;
 }
 function dashboardInvitationsMarkup() {
   if (!state.meals.length) return invitationsMarkup();
   return socialData.invitations.length ? '<section class="meal-group invitations"><h2>Invitations</h2><div class="stack">'+socialData.invitations.map(item =>
-    `<article class="card row spread"><p>You're invited · ${escape(item.title)}</p><button type="button" data-action="social-open-invite" data-id="${escape(item.invite)}">Open</button></article>`).join('')+'</div></section>' : '';
+    `<article class="card row spread"><p>You're invited · ${escape(planDisplayTitle(item))}</p><button type="button" data-action="social-open-invite" data-id="${escape(item.invite)}">Open</button></article>`).join('')+'</div></section>' : '';
 }
 function paintDashboardInvitations() {
   const markup = dashboardInvitationsMarkup();
@@ -792,7 +799,7 @@ function showDeleteAccount() {
   if (!credential) return;
   show('Delete my account', `<form class="stack" data-form="delete-account">
     <p>This permanently deletes your profile, diet and allergy information, place lists, friend connections, private groups you own, notifications and calendar connections. It signs you out on every device and clears planner drafts and saved places on this device.</p>
-    <p>Your past and upcoming hosted dinners stay available. Guests will see “The host has removed the app.” They can still RSVP or vote on open dinners. You will lose access to host controls. Past answers you gave as a guest are kept anonymously.</p>
+    <p>Your past and upcoming hosted dates stay available. Guests will see “The host has removed the app.” They can still RSVP or vote on open dates. You will lose access to host controls. Past answers you gave as a guest are kept anonymously.</p>
     <p>This cannot be undone.</p>
     <label>Type DELETE to confirm<input name="confirmation" required autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
     <div class="row"><button type="button" data-action="close">Keep my account</button><button type="submit" class="delete-account-confirm" disabled>Delete my account</button></div>
@@ -871,10 +878,10 @@ function render() {
   const compact = credential && !invite && view==='dashboard' && state.meals.length;
   const segmentFocused = document.activeElement?.dataset?.savedSegment;
   const cacheNote = state.dashboardStale && view === 'dashboard' && !invite ?
-    `<span data-dashboard-cache-status role="status" aria-live="polite"${state.dashboardCacheFailed ? '' : ' data-updating'}>${state.dashboardCacheFailed ? 'Showing saved dinners' : 'Updating…'}</span>` : '';
+    `<span data-dashboard-cache-status role="status" aria-live="polite"${state.dashboardCacheFailed ? '' : ' data-updating'}>${state.dashboardCacheFailed ? 'Showing saved dates' : 'Updating…'}</span>` : '';
   root.innerHTML=`<section class="${compact?'compact-hero':'hero'}"${invite ? ' data-invite-landing' : ''}><h1>${invite?'You’re invited':compact?'Your dates':names[view]}</h1>${cacheNote}
     ${!credential&&!invite?'<p class="muted">Good food. Your favourite people. Make a plan together.</p>':''}
-    ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?(state.meals.length?'Plan an evening':'Plan a dinner'):'Get started'}</button>`:''}
+    ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?'Set up a date':'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
   </section>
     ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
@@ -921,7 +928,7 @@ function paintDashboardCacheStatus() {
     if (!state.dashboardStale) note.remove();
     else {
       note.toggleAttribute('data-updating', !state.dashboardCacheFailed);
-      const label = state.dashboardCacheFailed ? 'Showing saved dinners' : 'Updating…';
+      const label = state.dashboardCacheFailed ? 'Showing saved dates' : 'Updating…';
       if (note.textContent !== label) note.textContent = label;
     }
   }
@@ -970,7 +977,7 @@ function timeZoneSelector(selected = '') {
   return `<details class="zone-setting" ${selected?'':'open'}><summary data-zone-summary>${selected?escape(zoneName(selected))+' time · Change':'Choose the destination time zone'}</summary><label>Destination time zone <select name="timeZone" required>
     <option value="">Choose the restaurant’s time zone</option>
     ${zones.map(zone => `<option value="${escape(zone)}" ${zone === selected ? 'selected' : ''}>${escape(zoneName(zone))} · ${escape(zone.split('/')[0])}</option>`).join('')}
-  </select></label></details><small data-destination-time>All dinner times use the destination time zone.</small>`;
+  </select></label></details><small data-destination-time>All times use the destination time zone.</small>`;
 }
 function timeInput(value = '', name = 'time', removable = true) {
   return `<div class="stack time-option"><div class="row"><label>Destination date and time
@@ -1023,7 +1030,7 @@ function readDestinationTime(input, zone) {
   return EnkaiTime.toInstant(input.value, zone, occurrence);
 }
 function chooseFlow() {
-  show('Plan an evening', `<div class="stack flow-choices">
+  show('Set up a date', `<div class="stack flow-choices">
     ${readPlanDraft()?'<button class="primary" data-action="resume-plan">Continue your unfinished plan</button>':''}
     <button data-action="flow" data-id="restaurant"><strong>I know the restaurant</strong><br><small>Pick the place first</small></button>
     <button data-action="flow" data-id="date"><strong>I know the date</strong><br><small>Set a time, then choose a place</small></button>
@@ -1038,7 +1045,7 @@ function restaurantPicker(value = '', single = false) {
     <div class="restaurant-selected" data-selected-restaurants></div>
     <details ${value?'open':''}><summary>Enter or edit names yourself</summary><label>Restaurant names, one per line <textarea name="restaurants" rows="3" maxlength="450">${escape(value)}</textarea></label></details>
     <input type="hidden" name="venues" value="${escape(JSON.stringify(activeMeal?.venues||[]))}">
-    <small>${single?'Choose the restaurant for this evening.':'Choose one place, or 2–5 for a poll.'}</small></fieldset>`;
+    <small>${single?'Choose the restaurant for this date.':'Choose one place, or 2–5 for a poll.'}</small></fieldset>`;
 }
 
 function browseRestaurants(guest = false) {
@@ -1443,10 +1450,10 @@ function dinnerResponseStatus(meal) {
     : 'Availability: '+(availabilitySaved(meal.myVote)?'Saved':'Not sent yet');
 }
 function cancellationBanner(meal) {
-  return meal.cancelled ? '<section class="cancelled-banner stack" role="status"><strong>This dinner has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>' : '';
+  return meal.cancelled ? `<section class="cancelled-banner stack" role="status"><strong>This ${mealLabel(meal).toLowerCase()} has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>` : '';
 }
 function dinnerFooter(meal) {
-  return meal.organizer && !meal.cancelled ? '<button type="button" data-action="cancel-dinner">Cancel dinner</button>' : dinnerReportButton(meal);
+  return meal.organizer && !meal.cancelled ? `<button type="button" data-action="cancel-dinner">Cancel ${mealLabel(meal).toLowerCase()}</button>` : dinnerReportButton(meal);
 }
 function repaintDinnerDetail(previousMeal, meal) {
   if (meal.cancelled || !meal.organizer || meal.hostRemoved) panel.querySelector('dialog.invite-sheet[open]')?.close();
@@ -1459,6 +1466,9 @@ function repaintDinnerDetail(previousMeal, meal) {
     if (slot && before !== after) slot.innerHTML = after;
   }
   const previous = dinnerState(previousMeal), current = dinnerState(meal);
+  const heading = panel.querySelector('#panel-title');
+  const title = labeledPlanTitle(meal);
+  if (heading && heading.textContent !== title) heading.textContent = title;
   const lostHostAccess = previousMeal.organizer && !meal.organizer;
   update('[data-host-removed]', previousMeal.hostRemoved ? 'The host has removed the app.' : '', meal.hostRemoved ? 'The host has removed the app.' : '');
   if (meal.hostRemoved) detail.querySelector('.connection-receipt')?.remove();
@@ -1523,20 +1533,20 @@ function dinnerManageForm(meal,dinner) {
   const restaurants = meal.restaurants.map(r=>`<option value="${escape(r)}" ${r===meal.restaurant?'selected':''}>${escape(r)} · ${tally('restaurants',r)} votes</option>`).join('');
   return `<form class="stack" data-form="manage" data-version="${escape(meal.version)}"><p class="muted">Choose the group’s date and restaurant, then record the reservation separately.</p>
       ${timeZoneSelector(meal.timeZone||EnkaiTime.guessZone(meal.location))}
-      <label>Dinner date<select name="selectedTime"><option value="">Keep polling</option>${options}</select></label>
-      <details><summary>Add or change the time</summary>${timeInput('','newTime',false)}<label class="option"><input type="checkbox" name="useNewTime"><span>Use this as the dinner time</span></label></details>
+      <label>Date and time<select name="selectedTime"><option value="">Keep polling</option>${options}</select></label>
+      <details><summary>Add or change the time</summary>${timeInput('','newTime',false)}<label class="option"><input type="checkbox" name="useNewTime"><span>Use this time</span></label></details>
       <label>Restaurant<select name="restaurant"><option value="">Decide later</option>${restaurants}</select></label>
       ${dinner.stage==='needs-restaurant-options'?'<button type="button" data-action="group-finder">Find a place</button>':''}
       ${meal.selectedTime&&!meal.restaurant?restaurantPicker():''}
       <label>Restaurant reservation<select name="status">${statuses.map(s=>`<option value="${s}" ${s===meal.status?'selected':''}>${EnkaiDinnerState.reservationLabels[s]}</option>`).join('')}</select></label>
       <small>Enkai doesn’t make restaurant reservations. Update this after contacting the restaurant.</small>
-      <label class="option"><input type="checkbox" name="calendarEnabled" ${meal.calendarEnabled?'checked':''}><span>Send and update calendar invitations for this dinner</span></label><small>A connected organizer calendar is needed. Changing the time asks guests to confirm again. Turning this off cancels the calendar invitation.</small>
+      <label class="option"><input type="checkbox" name="calendarEnabled" ${meal.calendarEnabled?'checked':''}><span>Send and update calendar invitations for this plan</span></label><small>A connected organizer calendar is needed. Changing the time asks guests to confirm again. Turning this off cancels the calendar invitation.</small>
       <details><summary>Additional attendees</summary><label>Names without an app RSVP<input name="attending" maxlength="500" value="${escape(meal.attending.join(', '))}"></label></details>
       <button type="submit">Save plan</button></form>`;
 }
 function mealDetails(meal) {
   if (meal && state.dashboardStale) {
-    if (state.dashboardCacheFailed) message('Couldn’t load this dinner right now.');
+    if (state.dashboardCacheFailed) message(`Couldn’t load this ${mealLabel(meal).toLowerCase()} right now.`);
     else {
       pendingMealId = meal.id;
       paintDashboardCacheStatus();
@@ -1544,7 +1554,7 @@ function mealDetails(meal) {
     return;
   }
   if (!meal) {
-    show('Dinner unavailable', '<p>We could not find this dinner. Reopen your invitation or refresh your dashboard.</p>');
+    show('Date unavailable', '<p>We could not find this date. Reopen your invitation or refresh your dashboard.</p>');
     return;
   }
   if (meal.hostRemoved) meal = {...meal, organizer:false};
@@ -1553,15 +1563,15 @@ function mealDetails(meal) {
   const dinner = dinnerState(meal);
   const responseMarkup = dinnerResponseMarkup(meal,dinner);
   const primary = dinnerNextMarkup(meal,dinner,responseMarkup.includes('data-form="respond"'),responseReceipt===meal.id);
-  show(meal.title, `<div class="stack dinner-detail${meal.cancelled?' is-cancelled':''}">
+  show(labeledPlanTitle(meal), `<div class="stack dinner-detail${meal.cancelled?' is-cancelled':''}">
     ${detailPhotoMarkup(meal)}
     <div data-cancellation>${cancellationBanner(meal)}</div>
     <div class="dinner-glance">
-      <section class="dinner-glance-when" aria-label="Dinner date and time">${dinnerDateMarkup(meal)}</section>
+      <section class="dinner-glance-when" aria-label="Date and time">${dinnerDateMarkup(meal)}</section>
       <section class="dinner-glance-where" aria-label="Where">${dinnerPlaceMarkup(meal)}</section>
       <section class="dinner-glance-who" aria-label="Who’s coming"><h3>Who’s coming</h3>
         <small data-host-removed>${meal.hostRemoved?'The host has removed the app.':''}</small>
-        <ul class="dinner-roster" tabindex="0" aria-label="Dinner participants">${dinnerRosterMarkup(meal)}</ul>
+        <ul class="dinner-roster" tabindex="0" aria-label="Participants">${dinnerRosterMarkup(meal)}</ul>
       </section>
     </div>
     <div data-dinner-response><small data-response-status>${dinnerResponseStatus(meal)}</small><div data-response-body>${responseMarkup}</div></div>
@@ -1940,9 +1950,9 @@ async function syncMeal(action, payload, newContacts = [], trigger = null, agent
     }
     await refresh();
     if (panel.open) mealDetails(state.meals.find(meal => meal.id === id));
-    message(action === 'respond' ? (finalPlan(activeMeal||{})?'Your RSVP is saved.':'Your availability is saved. RSVP opens once the date and restaurant are set.') : action === 'rsvp' ? 'Your RSVP is saved. Only Going is shown to other guests.' : action === 'vote' ? 'Your response is saved. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner.' : 'Meal saved.');
+    message(action === 'respond' ? (finalPlan(activeMeal||{})?'Your RSVP is saved.':'Your availability is saved. RSVP opens once the date and restaurant are set.') : action === 'rsvp' ? 'Your RSVP is saved. Only Going is shown to other guests.' : action === 'vote' ? `Your response is saved. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the ${mealLabel(activeMeal || {}).toLowerCase()}.` : 'Meal saved.');
   } catch (error) {
-    if(savedId && credential) show('Saved — reconnect to continue','<p>Your changes were saved, but the updated dinner could not be loaded.</p><button class="primary" data-action="reload-dinner" data-id="'+escape(savedId)+'">Open the saved dinner</button>');
+    if(savedId && credential) show('Saved — reconnect to continue','<p>Your changes were saved, but the updated date could not be loaded.</p><button class="primary" data-action="reload-dinner" data-id="'+escape(savedId)+'">Open the saved date</button>');
     message(error.message==='selection_unavailable'?socialSelectionError:error.message);
   }
   finally { requestInFlight = false; restoreButtons.forEach(({button,text,disabled,busy})=>{button.disabled=disabled;if(button===trigger){button.textContent=text;if(busy===null)button.removeAttribute('aria-busy');else button.setAttribute('aria-busy',busy);}}); }
@@ -1974,7 +1984,7 @@ function shareInvitation() {
   sheet.showModal();
 }
 function cancellationMessage(meal) {
-  return meal.title+' has been cancelled.'+[meal.selectedTime?mealDateTime(meal.selectedTime,meal):'',meal.restaurant,meal.location].filter(Boolean).map(text=>'\n'+text).join('');
+  return labeledPlanTitle(meal)+' has been cancelled.'+[meal.selectedTime?mealDateTime(meal.selectedTime,meal):'',meal.restaurant,meal.location].filter(Boolean).map(text=>'\n'+text).join('');
 }
 async function copyCancellationMessage(meal) {
   const content = cancellationMessage(meal);

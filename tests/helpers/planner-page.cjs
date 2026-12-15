@@ -47,7 +47,7 @@ async function plannerPage(reply = async () => Response.json({ok:true}), options
       requests.push({body,authorization:options.headers.Authorization});
       return reply(body, root.innerHTML);
     }}));
-  for (const file of ['meal-time.js','invitation-sharing.js','dinner-state.js','planner-calendar.js','planner-mobile.js','planner-social.js','planner-notifications.js',
+  for (const file of ['meal-name.js','meal-time.js','invitation-sharing.js','dinner-state.js','planner-calendar.js','planner-mobile.js','planner-social.js','planner-notifications.js',
     'planner-private.js','planner-profile.js','planner.js','group-finder.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context,{filename:file});
   const run = code => vm.runInContext(code, context);
   if (!options.duringBoot) await run('initialSignIn');

@@ -52,7 +52,7 @@ const plannerAi = (() => {
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-labelledby', 'ai-consent-title');
     dialog.innerHTML = `<div class="stack"><h2 id="ai-consent-title">Restaurant explanations</h2>
-      <p>Enkai can use <strong>OpenAI</strong> to write short explanations for restaurant suggestions. We send the restaurant names, your dinner's options and a one-line summary such as 'Fri 7 PM works for the group'. We never send your calendar events, email, phone number or contacts.</p>
+      <p>Enkai can use <strong>OpenAI</strong> to write short explanations for restaurant suggestions. We send the restaurant names, the options for your date and a one-line summary such as 'Fri 7 PM works for the group'. We never send your calendar events, email, phone number or contacts.</p>
       <p>If you ask for a food bio draft, Enkai sends food categories from your taste profile to OpenAI.</p>
       <div class="row"><button type="button" data-consent="granted">Allow</button><button type="button" data-consent="declined">Not now</button></div>
       <p role="status"></p></div>`;
@@ -84,8 +84,8 @@ const plannerAi = (() => {
     dialog.showModal();
   }
 
-  function card(option, index) {
-    const source = {dinner: 'Dinner option', suggestion: 'Guest suggestion', list: 'Your place list'}[option.source];
+  function card(option, index, mealName) {
+    const source = {dinner: mealName + ' option', suggestion: 'Guest suggestion', list: 'Your place list'}[option.source];
     const link = option.placeId ? '<a href="https://www.google.com/maps/search/?api=1&amp;query=' +
       escape(encodeURIComponent(option.name)) + '&amp;query_place_id=' + escape(encodeURIComponent(option.placeId)) +
       '" target="_blank" rel="noopener noreferrer">View on Maps</a>' : '';
@@ -133,10 +133,11 @@ const plannerAi = (() => {
         if (!current()) return;
         const options = result.options;
         if (!Array.isArray(options)) throw Error();
-        const empty = 'No restaurant suggestions for this dinner yet.';
+        const mealName = mealLabel(meal);
+        const empty = 'No restaurant suggestions for this ' + mealName.toLowerCase() + ' yet.';
         status.textContent = options.length ? '' : empty;
         body.innerHTML = (result.matcherSummary ? '<p>' + escape(result.matcherSummary) + '</p>' : '') +
-          options.map(card).join('');
+          options.map((option, index) => card(option, index, mealName)).join('');
         body.onclick = async event => {
           const button = event.target.closest('[data-dismiss]');
           if (!button || button.disabled || !current()) return;
@@ -173,7 +174,7 @@ const plannerAi = (() => {
   }
 
   const activity = {
-    vote: 'Voted for', suggest: 'Suggested', rsvp: 'Responded to dinner',
+    vote: 'Voted for', suggest: 'Suggested', rsvp: 'Responded to a date',
     'list-save': 'Saved', 'list-remove': 'Removed from a list', 'guide-heart': 'Saved from a guide',
     shown: 'Shown', dismissed: 'Dismissed', chosen: 'Chosen'
   };

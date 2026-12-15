@@ -5,7 +5,8 @@
     Unbooked: 'Not reserved yet', Booked: 'Reserved', Confirmed: 'Reservation reconfirmed',
     'In-person booking only': 'Walk-in only',
   });
-  function derive(meal, { now = Date.now(), role = meal.organizer ? 'organizer' : 'guest' } = {}) {
+  const naming = typeof module !== 'undefined' && module.exports ? require('./meal-name.js') : root.EnkaiMealName;
+  function derive(meal, { now = Date.now(), role = meal.organizer ? 'organizer' : 'guest', zone = meal.timeZone } = {}) {
     if (meal.hostRemoved) role = 'guest';
     // Legacy responses are deliberately ignored, even when present in a cache.
     const hasOtherResponses = meal.hasOtherResponses === true;
@@ -20,7 +21,8 @@
       : !meal.restaurant ? (meal.restaurants?.length ? 'choosing-restaurant' : 'needs-restaurant-options')
       : role === 'guest' && (!meal.myVote?.attendance || meal.myVote.needsReconfirmation) ? 'rsvp-needed'
       : !meal.status || meal.status === 'Unbooked' ? 'reservation-needed' : 'confirmed';
-    const statusLabel = ({ cancelled: 'Cancelled', past: 'Past dinner', 'choosing-date': 'Choosing a date',
+    const statusLabel = stage === 'past' ? 'Past ' + naming.mealName(meal.selectedTime, zone).toLowerCase()
+      : ({ cancelled: 'Cancelled', 'choosing-date': 'Choosing a date',
       'choosing-restaurant': 'Choosing a restaurant', 'needs-restaurant-options': 'Choosing a restaurant',
       'reservation-needed': reservationLabels.Unbooked, 'rsvp-needed': reservationLabels[meal.status || 'Unbooked'],
       confirmed: reservationLabels[meal.status] })[stage] || 'Reserved';

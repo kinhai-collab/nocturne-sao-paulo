@@ -368,7 +368,7 @@ function privateListsMarkup() {
   return '<div class="saved-places stack"><div class="saved-places-heading"><h2>Your place lists</h2><p class="muted">' +
     (credential ? placeStorageCopy() : 'Saved on this device. Only you can see these lists and notes.') + '</p><div class="row"><button data-action="wish-new"' + placeWriteDisabled() + '>Add a restaurant</button>' +
     '<button data-action="private-list-new"' + placeWriteDisabled() + '>New list</button></div></div>' + placeSyncMarkup() + empty +
-    (hasPlaces ? '<div class="saved-plan-tools"><div class="row spread"><button class="primary" type="button" data-action="private-plan-evening"' + (eveningPicks.length ? '' : ' disabled') + '>Plan an evening out</button>' +
+    (hasPlaces ? '<div class="saved-plan-tools"><div class="row spread"><button class="primary" type="button" data-action="private-plan-evening"' + (eveningPicks.length ? '' : ' disabled') + '>Set up a date</button>' +
       '<button type="button" data-action="private-sort-places" aria-pressed="' + sortSavedPlacesByName + '">Sort A–Z</button></div><small data-evening-status role="status">' + eveningPickStatus() + '</small></div>' : '') +
     lists.map(list => {
       const places = sortSavedPlacesByName ? [...list.places].sort((a,b) => a.name.localeCompare(b.name)) : list.places;

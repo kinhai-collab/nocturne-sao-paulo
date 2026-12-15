@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { section, planner, mobile } = require('./helpers/dinner-render.cjs');
+const { loadMealLabels, section, planner, mobile } = require('./helpers/dinner-render.cjs');
 const read = file => fs.readFileSync(require.resolve(file), 'utf8');
 const parser = read('../native/ios-invites.js');
 const shell = read('../native/ios-shell.js');
@@ -59,6 +59,7 @@ function mountPlanner(h, {signedIn = false, restore = Promise.resolve(), member 
       return member ? {id: meals[0].id} : {};
     }
   });
+  loadMealLabels(h.context);
   const social = read('../planner-social.js');
   h.run(social.match(/^const socialId = [^\n]+/m)[0]);
   h.run(section(mobile, 'async function loadInvitation()', 'async function joinInvitation('));
@@ -84,7 +85,7 @@ test('queued launch opens the preview, offers native sign-in and resumes the sam
   assert.equal(h.context.pendingMealId, null);
   assert.equal(new URL(h.location.href).hash, '#invite=' + uuid);
   h.run('chooseSignIn()');
-  assert.equal(panels[0].title, 'Join this dinner');
+  assert.equal(panels[0].title, 'Join this date');
   assert.match(panels[0].html, /data-action="signin">Continue with Google/);
   assert.match(panels[0].html, /Continue with Outlook/);
   h.context.credential = 'session';

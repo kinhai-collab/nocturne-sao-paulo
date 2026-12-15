@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { derive } = require('../dinner-state.js');
 const { createHash } = require('node:crypto');
 const { plannerPage, storage } = require('./helpers/planner-page.cjs');
-const { dashboardHarness, renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
+const { dashboardHarness, renderDinner, baseMeal, first, section, escape, finalPlan, mealDateTime, loadMealLabels, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 
 const legacy = {
   hasOtherResponses: true, joinedCount: 37,
@@ -60,10 +60,10 @@ test('organizer and guest details ignore legacy peer availability in polls, rece
     noPeerLeak(html);
     assert.doesNotMatch(html, /host can see|organizer can see/i);
     if (receipt) {
-      assert.match(html, /Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner\./);
+      assert.ok(html.includes('Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the '+(final ? 'dinner' : 'date')+'.'));
       assert.match(html, /Only Going is shown to other guests\./);
     }
-    if (!receipt && final && !organizer) assert.match(html, /Choosing Going shares your name with dinner participants/);
+    if (!receipt && final && !organizer) assert.match(html, /Choosing Going shares your name with the other participants/);
     for (const option of html.matchAll(/<option value="2026[^>]*>([^<]*)<\/option>/g)) assert.doesNotMatch(option[1], /votes|count|leading/i);
     if (organizer && !final) assert.match(html, /Restaurant votes[\s\S]*Cedar[\s\S]*1 vote/);
     const output = derive(meal, { now: '2026-11-26T12:00:00Z' });
@@ -114,11 +114,12 @@ test('only organizers retain manual attendees after de-duplicated Going names', 
 
 test('invitation landing and save notices explain who can see answers', async () => {
   const context = vm.createContext({ escape, credential: '', inviteError: '', invitationPreview: baseMeal(), dinnerPhotoMarkup: () => '' });
+  loadMealLabels(context);
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8'), context);
   vm.runInContext(section(mobile, 'function invitationLanding(', '\nasync function loadInvitation('), context);
   const html = context.invitationLanding();
   assert.match(html, /Sign in with Google or Microsoft to join\. Your host sees your name; nobody sees your calendar\./);
-  assert.match(html, /Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner\./);
+  assert.match(html, /Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the date\./);
   assert.doesNotMatch(html, /Choosing Going|Only Going/);
   assert.doesNotMatch(html, /Open Enkai to view your invitation/);
   const messages = [];
@@ -126,15 +127,17 @@ test('invitation landing and save notices explain who can see answers', async ()
     panel: { open: false, querySelectorAll: () => [] }, api: async () => ({ id: 'dinner' }),
     setMealAddress() {}, sessionStorage: { removeItem() {} }, responseDraftKey: 'response', responseReceipt: '',
     refresh: async () => {}, message: text => messages.push(text), credential: 'token' });
+  loadMealLabels(saving);
   vm.runInContext(section(planner, 'async function syncMeal(', '\nfunction inviteUrl('), saving);
   await saving.syncMeal('rsvp', { id: 'dinner' });
   await saving.syncMeal('vote', { id: 'dinner' });
   assert.deepEqual(messages, ['Your RSVP is saved. Only Going is shown to other guests.',
-    "Your response is saved. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner."]);
+    "Your response is saved. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the date."]);
 });
 
 test('sharing and crawler metadata ignore legacy scheduling fields', async () => {
-  const window = {};
+  const window = {EnkaiMealName: require('../meal-name.js')};
+  vm.runInNewContext(fs.readFileSync('meal-time.js', 'utf8'), { window });
   vm.runInNewContext(fs.readFileSync('invitation-sharing.js', 'utf8'), { window, URL, btoa });
   const meal = baseMeal({ ...legacy, selectedTime: first, restaurant: 'Cedar', times: [first, 'PRIVATE_PEER_TIME'] });
   const text = window.EnkaiInvites.text(meal);

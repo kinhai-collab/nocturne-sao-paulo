@@ -13,7 +13,7 @@ function harness() {
     panel:{open:true,querySelector:()=>null,addEventListener:(n,f)=>handlers[n]=f},
     mealDateTime:t=>t,mealDetails(){},persistOpenDraft(){},message(){},updateTimeInputs(){},
     refresh:async()=>{},api:async(action,payload)=>{calls.push({action,payload});return action==='agent-check'?{agentResult:{status:'no_match',scope:payload.scope}}:{preferences:null,tries:[]};},
-    window:{},durations:[60,90],durationLabel:n=>n+' min',timeInput:value=>'<input name="time" value="'+value+'">',
+    window:{EnkaiMealName:require('../meal-name.js')},durations:[60,90],durationLabel:n=>n+' min',timeInput:value=>'<input name="time" value="'+value+'">',
     split:()=>[],EnkaiDinnerState:{},
   });
   vm.runInContext(core,ctx);
@@ -96,7 +96,7 @@ test('FT2/FT4: typing then checking saves the previewed text before running; bro
   await h.ctx.checkAgentTime();
   assert.deepEqual(h.calls.slice(0,2).map(c=>c.action),['agent-preferences-set','agent-check']);
   assert.equal(h.calls[0].payload.text,'weeknights after 7');
-  assert.match(fs.readFileSync('planner.html','utf8'),/src="supabase\/functions\/_shared\/time-preferences\.js\?v=20261211"/);
+  assert.match(fs.readFileSync('planner.html','utf8'),/src="supabase\/functions\/_shared\/time-preferences\.js\?v=20261214"/);
   assert.match(fs.readFileSync('supabase/functions/_shared/time-preferences.ts','utf8'),/import '.\/time-preferences.js'/);
 });
 
@@ -105,8 +105,7 @@ test('FT1/FT7: share and calendar projections never interpolate preferences or h
   const meal={...h.meal,selectedTime:h.meal.times[0],restaurant:'Cedar',timePreferences:sentinel,
     preferences:{text:sentinel},constraints:[sentinel],tries:[{request:{text:sentinel}}]};
   assert(!h.ctx.EnkaiTime.calendar(meal).includes(sentinel));
-  const inviteContext=vm.createContext({window:{},URL,TextEncoder});
-  vm.runInContext(fs.readFileSync('invitation-sharing.js','utf8'),inviteContext);
-  const invites=inviteContext.window.EnkaiInvites;
+  vm.runInContext(fs.readFileSync('invitation-sharing.js','utf8'),h.ctx);
+  const invites=h.ctx.window.EnkaiInvites;
   assert(!JSON.stringify([invites.title(meal),invites.text(meal),invites.message(meal,'https://offline.invalid')]).includes(sentinel));
 });

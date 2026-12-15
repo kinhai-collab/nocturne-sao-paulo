@@ -18,7 +18,7 @@ const plannerProfile = (() => {
   function label(fallbackName, profile, {preserveLabel = false} = {}) {
     const names = (preserveLabel ? [fallbackName] : [profile?.name, fallbackName])
       .filter(name => typeof name === 'string').map(name => name.trim()).filter(Boolean);
-    return names.find(name => !/[^\s@]+@[^\s@]+/u.test(name)) || (names.length ? 'Enkai member' : 'Dinner guest');
+    return names.find(name => !/[^\s@]+@[^\s@]+/u.test(name)) || (names.length ? 'Enkai member' : 'Guest');
   }
 
   function avatar(fallbackName, profile, options = {}) {

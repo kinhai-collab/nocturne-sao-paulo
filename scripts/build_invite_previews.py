@@ -21,7 +21,7 @@ for venue in venues:
         width, height = photo.size
     name, city = escape(venue['name']), escape(venue['location'])
     image = BASE + f'assets/invitations/{slug}.jpg'
-    title = f'You’re invited to dinner at {name} · Enkai'
+    title = f'You’re invited to a date at {name} · Enkai'
     description = f'{city} · Open your invitation to choose a time or RSVP. Bring your people together with Enkai.'
     page = f'''<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -32,9 +32,9 @@ for venue in venues:
 <meta property="og:image" content="{image}">
 <meta property="og:image:type" content="image/jpeg"><meta property="og:image:width" content="{width}"><meta property="og:image:height" content="{height}">
 <meta property="og:image:alt" content="Restaurant photo: {name}"><meta name="twitter:card" content="summary_large_image">
-<link rel="stylesheet" href="../planner.css?v=20261211"><script src="../invite.js?v=20261211" defer></script></head>
+<link rel="stylesheet" href="../planner.css?v=20261214"><script src="../invite.js?v=20261214" defer></script></head>
 <body><main class="card stack" style="max-width:640px;margin:5vh auto;padding:24px">
-<p>Enkai · You’re invited</p><h1>Dinner at {name}</h1><p>{city}</p>
+<p>Enkai · You’re invited</p><h1>A date at {name}</h1><p>{city}</p>
 <img src="{image}" alt="{name}" style="width:100%;height:auto;border-radius:16px">
 <small><a href="{escape(venue['source'], quote=True)}" rel="noopener noreferrer">Restaurant photo source</a></small>
 <p id="invite-help">Opening your invitation…</p><a id="open-invite" href="../planner.html">Open Enkai</a>

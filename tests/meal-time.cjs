@@ -1,7 +1,7 @@
 const fs=require('node:fs');
 const vm=require('node:vm');
 const assert=require('node:assert/strict');
-const context={window:{},Intl,Date,TextEncoder,URL};
+const context={window:{EnkaiMealName:require('../meal-name.js')},Intl,Date,TextEncoder,URL};
 vm.runInNewContext(fs.readFileSync('meal-time.js','utf8'),context);
 const t=context.window.EnkaiTime;
 assert.equal(t.guessZone('São Paulo'),'America/Sao_Paulo');
@@ -27,4 +27,7 @@ assert.ok(ics.includes('DTSTART:20261224T170000Z'));
 assert.ok(ics.includes('DTEND:20261224T183000Z'));
 assert.ok(ics.split('\r\n').every(line=>Buffer.byteLength(line)<=75));
 assert.ok(!ics.includes('\r\nInjected:'));
+assert.ok(ics.includes('SUMMARY:Dinner\\, sushi\\;'));
+const lunch=t.calendar({id:'test',title:'Dinner with friends',restaurant:'One',location:'Toronto',status:'Unbooked',selectedTime:'2026-12-24T17:00:00Z',duration:90});
+assert.ok(lunch.includes('SUMMARY:Lunch with friends\r\n'));
 console.log('Destination conversion, DST gaps and overlaps, non-hour offsets, and calendar output passed.');

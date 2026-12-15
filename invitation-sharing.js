@@ -4,7 +4,10 @@ window.EnkaiInvites = (() => {
   function title(meal) {
     const host = String(meal.hostName || '').trim().split(/\s+/)[0];
     const start = host && host !== 'Your' ? host + ' invited you' : 'You’re invited';
-    return meal.restaurant ? start + ' to dinner at ' + meal.restaurant : start + ' to choose where to eat';
+    if (!meal.restaurant) return start + ' to choose where to eat';
+    const name = window.EnkaiMealName.mealName(meal.selectedTime, window.EnkaiTime.mealZone(meal));
+    const article = name === 'Early supper' ? 'an ' : ['Late-night snack', 'Date'].includes(name) ? 'a ' : '';
+    return start + ' for ' + article + name.toLowerCase() + ' at ' + meal.restaurant;
   }
   function text(meal) {
     const options = !meal.restaurant && meal.restaurants?.length ? 'Options: ' + meal.restaurants.slice(0,3).join(', ') + (meal.restaurants.length > 3 ? ' and more' : '') : '';
