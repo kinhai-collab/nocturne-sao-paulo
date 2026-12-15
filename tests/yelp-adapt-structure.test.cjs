@@ -79,11 +79,11 @@ function homeHarness(meals = []) {
   return context;
 }
 
-test('OB1/OB3/OB4: first-run home has Plan a dinner and Open it, with no social or calendar prompts', () => {
+test('OB1/OB3/OB4: first-run home has Set up a date and Open it, with no social or calendar prompts', () => {
   const context = homeHarness();
   context.render();
   const html = context.root.innerHTML;
-  assert.match(html, /class="primary" data-action="new">Plan a dinner/);
+  assert.match(html, /class="primary" data-action="new">Set up a date/);
   assert.match(html, /Have an invitation link\?[\s\S]*data-action="open-invite">Open it/);
   assert.doesNotMatch(html, /friends|groups|contacts|calendar|Next Dinner Date/i);
   assert.match(context.settings(), /data-action="social-home">Friends & groups/);
@@ -130,9 +130,9 @@ test('OB1: pasted URLs, UUIDs and shipped compact links validate locally before 
 test('ES1/ES2: connections lead with shipped suggestions; empty groups use the right first step', () => {
   const context = homeHarness();
   let html = context.friendsGroupsMarkup();
-  assert.match(html, /When someone joins a dinner from your link, you two become dinner connections/);
-  assert.match(html, /My connections[\s\S]*data-action="new">Plan a dinner/);
-  assert.match(html, /Saved groups[\s\S]*Only you can see your groups[\s\S]*Groups are made from your connections[\s\S]*data-action="new">Plan a dinner/);
+  assert.match(html, /When someone joins a date from your link, you two become connections/);
+  assert.match(html, /My connections[\s\S]*data-action="new">Set up a date/);
+  assert.match(html, /Saved groups[\s\S]*Only you can see your groups[\s\S]*Groups are made from your connections[\s\S]*data-action="new">Set up a date/);
   assert.doesNotMatch(html, /data-action="social-group-create"/);
   vm.runInContext("socialData.suggestions=[{id:'11111111-1111-4111-8111-111111111111',name:'Suggested name'}];", context);
   html = context.friendsGroupsMarkup();
@@ -199,7 +199,7 @@ test('OB2: prompt, Settings and privacy page agree about free/busy, storage and 
     assert.match(source, /calendar account email, provider identifier, connection status[,]? and encrypted refresh credential/);
     assert.match(source, /Disconnect in Settings to remove Enkai’s stored calendar credential; existing calendar events remain/);
     assert.match(source, /event identifiers and sync status/i);
-    assert.match(source, /deleted after the dinner|deletes it after the dinner/);
+    assert.match(source, source === privacy ? /deleted after the dinner|deletes it after the dinner/ : /deleted after the date|deletes it after the date/);
   }
   assert.doesNotMatch(privacy, /overlapping event titles|Individual poll choices are visible to the organizer|organizer can see each guest/);
   assert.match(planner, /\$\{calendarOnboardingMarkup\(\)\}/);

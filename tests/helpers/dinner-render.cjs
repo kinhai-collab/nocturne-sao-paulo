@@ -2,11 +2,12 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const dinnerState = require('../../dinner-state.js');
+const EnkaiMealName = require('../../meal-name.js');
 
 const planner = fs.readFileSync('planner.js', 'utf8');
 const mobile = fs.readFileSync('planner-mobile.js', 'utf8');
 const calendar = fs.readFileSync('planner-calendar.js', 'utf8');
-const timeContext = { window: {}, Intl, Date };
+const timeContext = { window: {EnkaiMealName}, Intl, Date };
 vm.runInNewContext(fs.readFileSync('meal-time.js', 'utf8'), timeContext);
 const mealDateTime = (value, meal) => {
   const time = timeContext.window.EnkaiTime;
@@ -17,6 +18,12 @@ const section = (source, start, end) => {
   assert(from >= 0 && to > from, 'Expected source section: ' + start);
   return source.slice(from, to);
 };
+// Standalone screen tests use the same naming and clock adapters as planner.html.
+function loadMealLabels(context) {
+  context.EnkaiMealName = EnkaiMealName;
+  context.EnkaiTime = timeContext.window.EnkaiTime;
+  vm.runInContext(section(planner, 'const mealZone =', 'const mealDateTime ='), context);
+}
 const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
 const finalPlan = meal => Boolean(meal.selectedTime && meal.restaurant);
 const first = '2026-12-05T23:00:00.000Z';
@@ -25,7 +32,7 @@ const baseMeal = overrides => ({ id: 'dinner', title: 'Dinner', location: 'Toron
   duration: 90, status: 'Unbooked', ...overrides });
 
 function dinnerHarness(meal, receipt = false, options = {}) {
-  const context = vm.createContext({ escape, finalPlan, EnkaiDinnerState: dinnerState,
+  const context = vm.createContext({ escape, finalPlan, EnkaiDinnerState: dinnerState, EnkaiMealName,
     credential: options.credential || '', plannerProfile: options.plannerProfile, receiptData: options.connectionReceipt || null,
     dinnerState: meal => dinnerState.derive(meal, { now: '2026-11-26T12:00:00Z' }),
     agentChecks: options.agentChecks || new Map(), hostChoices: options.hostChoices || new Map(),
@@ -62,7 +69,7 @@ function dashboardHarness(meals = [], options = {}) {
     static now() { return now; }
   }
   const derive = meal => dinnerState.derive(meal, { now });
-  const context = vm.createContext({ Date: FixedDate, Intl, URL, escape, finalPlan,
+  const context = vm.createContext({ Date: FixedDate, Intl, URL, escape, finalPlan, EnkaiMealName,
     maps: (name, area) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([name, area].filter(Boolean).join(' ')),
     EnkaiTime: timeContext.window.EnkaiTime, dinnerState: derive,
     isPolling: meal => ['choosing-date','choosing-restaurant'].includes(derive(meal).stage),
@@ -82,4 +89,4 @@ function dashboardHarness(meals = [], options = {}) {
   vm.runInContext(section(planner, 'function render(', '\nfunction timeZoneSelector('), context);
   return context;
 }
-module.exports = { renderDinner, dinnerHarness, dashboardHarness, baseMeal, first, section, escape, finalPlan, mealDateTime, planner, mobile, calendar };
+module.exports = { renderDinner, dinnerHarness, dashboardHarness, baseMeal, first, section, escape, finalPlan, mealDateTime, loadMealLabels, planner, mobile, calendar };

@@ -11,7 +11,7 @@ test('Settings opens a deletion confirmation only for a signed-in account', asyn
   assert.match(page.root.innerHTML,/<h2>Account<\/h2>[\s\S]*?data-action="delete-account">Delete my account/);
   page.open();
   for (const term of ['profile','diet','place lists','friend connections','private groups','notifications','calendar connections',
-    'every device','hosted dinners','The host has removed the app.','kept anonymously','cannot be undone','Type DELETE']) {
+    'every device','hosted dates','The host has removed the app.','kept anonymously','cannot be undone','Type DELETE']) {
     assert.ok(page.panel.innerHTML.includes(term),term);
   }
   assert.match(page.panel.innerHTML,/class="delete-account-confirm" disabled/);
@@ -125,7 +125,7 @@ test('invitation landings and chat previews omit the removed host and explain wh
   for (const cancelled of [true,false]) {
     page.run(`invite='retained'; invitationPreview={title:'Dinner',hostRemoved:true,hostName:'OldHost',cancelled:${cancelled}};`);
     const landing=page.run('invitationLanding()');
-    assert.match(landing,/The host has removed the app\./); assert.doesNotMatch(landing,/OldHost|become dinner connections/);
+    assert.match(landing,/The host has removed the app\./); assert.doesNotMatch(landing,/OldHost|become connections/);
     if (!cancelled) assert.match(landing,/Sign in to join/);
     const {invitationResponse} = await import('../preview-service/core.mjs');
     const preview = await invitationResponse('https://app.example/i?code=ERERERERQRGBEREREREREQ','WhatsApp',async (_,options)=>

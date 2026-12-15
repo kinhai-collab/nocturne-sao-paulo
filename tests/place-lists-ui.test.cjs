@@ -464,7 +464,7 @@ test('My Circle Places hands selected restaurants across lists to the existing s
   const html = h.screens.at(-1).html;
   assert.match(html, /data-flow="date"[\s\S]*name="restaurants"[^>]*>Account Cedar\nJuniper<\/textarea>/);
   assert.match(html, /name="location"[^>]*value="Toronto"/);
-  assert.match(html, /name="title"[^>]*value="Dinner with friends"/);
+  assert.match(html, /name="title"[^>]*value="Date with friends"/);
   assert.deepEqual(JSON.parse(venues.value), [{name:'Account Cedar', placeId:'cedar'}, {name:'Juniper', placeId:'juniper'}]);
   assert.doesNotMatch(JSON.stringify(h.read('activeWish')), /Private picks|private note|Account patios|account note/i);
   assert.deepEqual(h.calls.map(call=>call.action), ['lists-get']);

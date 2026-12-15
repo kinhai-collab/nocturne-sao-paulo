@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const {escape}=require('./helpers/dinner-render.cjs');
+const {escape,loadMealLabels}=require('./helpers/dinner-render.cjs');
 const source=fs.readFileSync('planner-notifications.js','utf8');
 const id=n=>String(n).padStart(8,'0')+'-1111-4111-8111-111111111111';
 const row=n=>({id:id(n),kind:'invited',snapshot:{title:'Supper',hostFirstName:'Chloe'},createdAt:'2026-12-01',readAt:null});
@@ -35,6 +35,7 @@ function harness(responses={}) {
       return result;
     },
   });
+  loadMealLabels(ctx);
   vm.runInContext(source,ctx);
   return {ctx,calls,screens,events,intervals,messages,badge,bell,profileLabels,read:code=>vm.runInContext(code,ctx)};
 }
@@ -57,7 +58,7 @@ test('NT1/NT2: every kind has exactly the approved copy and no private fields',(
     guests:['PRIVATE_GUEST'],attendance:'going',diet:'vegan',note:'PRIVATE_NOTE',preferences:'PRIVATE_PREFERENCE',count:987};
   const expected={invited:'Chloe invited you to Supper',plan_set:'Supper is set: Dec 1, 7:00 PM EST at Cedar. RSVP is open.',
     time_changed:'Supper moved to Dec 1, 7:00 PM EST',place_changed:'Supper is now at Cedar',cancelled:'Chloe cancelled Supper',
-    reminder:'Tomorrow: Supper at 7:00 PM EST, Cedar',suggestions:'You have new connection suggestions from past dinners',
+    reminder:'Tomorrow: Supper at 7:00 PM EST, Cedar',suggestions:'You have new connection suggestions from past dates',
     suggestions_expiring:'Some connection suggestions expire next week'};
   for(const [kind,copy] of Object.entries(expected)) {
     const text=h.ctx.notificationCopy(kind,snapshot);
@@ -67,6 +68,8 @@ test('NT1/NT2: every kind has exactly the approved copy and no private fields',(
   }
   assert.equal(h.ctx.notificationCopy('joined',snapshot),'');
   assert.equal(h.ctx.notificationCopy('new_connection',snapshot),'');
+  assert.equal(h.ctx.notificationCopy('invited',{...snapshot,title:'Dinner at Cedar',time:'2026-12-01T12:30:00Z'}),
+    'Chloe invited you to Breakfast at Cedar');
 });
 
 test('NT4/NT5: load, focus and visible 60s polling; badge hides at zero and signed out',async()=>{
@@ -109,7 +112,7 @@ test('NT4: target access checked; invitation navigation never joins; failures ar
   for(const failure of [()=>{throw Error('unavailable');},()=>{throw Error('offline');},{}]) {
     const h=harness({'notification-open':failure});
     await h.ctx.notificationAction('notification-open',id(1),{});
-    assert.equal(h.screens.at(-1).html,'<p>This dinner is no longer available</p>');
+    assert.equal(h.screens.at(-1).html,'<p>This date is no longer available</p>');
   }
 });
 
@@ -152,8 +155,8 @@ test('DI6/cache: privacy covers each change and every versioned HTML asset uses 
     /Signed-out lists stay on the device/,/only hosts of upcoming dinners you have joined.*by name/,
     /kept until you remove them/,/never names, allergies or notes/])assert.match(privacy,pattern);
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/time-preferences\.js\?v=20261211/);assert.match(html,/planner-notifications\.js\?v=20261211/);
+  assert.match(html,/time-preferences\.js\?v=20261214/);assert.match(html,/planner-notifications\.js\?v=20261214/);
   const files=fs.readdirSync('.').filter(f=>f.endsWith('.html')).concat(fs.readdirSync('invite').filter(f=>f.endsWith('.html')).map(f=>'invite/'+f));
-  for(const file of files)for(const [,version] of fs.readFileSync(file,'utf8').matchAll(/\?v=(\d+)/g))assert.equal(version,'20261211',file);
-  assert.match(fs.readFileSync('scripts/build_invite_previews.py','utf8'),/v=20261211/);
+  for(const file of files)for(const [,version] of fs.readFileSync(file,'utf8').matchAll(/\?v=(\d+)/g))assert.equal(version,'20261214',file);
+  assert.match(fs.readFileSync('scripts/build_invite_previews.py','utf8'),/v=20261214/);
 });

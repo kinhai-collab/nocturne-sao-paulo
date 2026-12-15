@@ -340,15 +340,16 @@ function invitationLanding() {
   if (!info) return '<section class="card" role="status">Opening your invitation…' + appLink + '</section>';
   const removedNote = '<p>The host has removed the app.</p>';
   const host = info.hostRemoved ? '' : socialPersonLabel(info.hostName,null,{inviteCode:credential ? invite : undefined,preserveLabel:true});
-  if (info.cancelled) return '<section class="invite-summary card stack"><h2>This dinner was cancelled</h2><p>' +
-    escape(info.title) + '</p>' + (info.hostRemoved ? removedNote : '<p>'+host+' cancelled this dinner.</p>')+appLink+dinnerReportButton(info,true)+'</section>';
+  const name = mealLabel(info).toLowerCase();
+  if (info.cancelled) return '<section class="invite-summary card stack"><h2>This '+name+' was cancelled</h2><p>' +
+    escape(planDisplayTitle(info)) + '</p>' + (info.hostRemoved ? removedNote : '<p>'+host+' cancelled this '+name+'.</p>')+appLink+dinnerReportButton(info,true)+'</section>';
   return '<section class="invite-summary card stack">' + (info.hostRemoved ? removedNote : '<p class="eyebrow">An invitation from '+host+'</p>') +
-    '<h2>' + escape(info.title) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
+    '<h2>' + escape(planDisplayTitle(info)) + '</h2>' + dinnerPhotoMarkup(info) + '<p>' + escape(info.restaurant || 'Let’s choose a restaurant together') +
     '</p><p>' + escape(info.location) + '</p><p>' +
-    (credential?'Join to see the dinner details.':'Sign in with Google or Microsoft to join.') +
+    (credential?'Join to see the details.':'Sign in with Google or Microsoft to join.') +
     (info.hostRemoved?'':' Your host sees your name; nobody sees your calendar.') +
-    '</p><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner.</small>'+appLink+dinnerReportButton(info,true)+
-    '<div class="invite-response-action pinned-action">'+(info.hostRemoved?'':'<p>By joining, you and '+escape(info.hostName)+' become dinner connections. Either of you can remove this any time.</p>')+'<button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
+    '</p><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the '+name+'.</small>'+appLink+dinnerReportButton(info,true)+
+    '<div class="invite-response-action pinned-action">'+(info.hostRemoved?'':'<p>By joining, you and '+escape(info.hostName)+' become connections. Either of you can remove this any time.</p>')+'<button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
 }
 function betaInviteLink(code) {
   if (!/^[A-Za-z0-9_-]{22}$/.test(code) || window.Capacitor?.isNativePlatform?.()) return '';
@@ -445,7 +446,7 @@ async function joinInvitation(button) {
     loadSocialInvitations();
   } catch(error) {
     if(error.message==='session_changed')return;
-    if(savedId)show('Joined — reconnect to continue','<p>You joined this dinner. Please reopen it to continue.</p><button data-action="reload-dinner" data-id="'+escape(savedId)+'">Open dinner</button>');
+    if(savedId)show('Joined — reconnect to continue','<p>You joined this date. Please reopen it to continue.</p><button data-action="reload-dinner" data-id="'+escape(savedId)+'">Open date</button>');
     else if(invite===code){inviteError='This invite is unavailable.';render();}
   } finally {requestInFlight=false;button.disabled=false;}
 }
@@ -482,7 +483,7 @@ function responseForm(meal) {
     (!meal.organizer && finalPlan(meal) ? '<fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
     Object.entries(attendanceLabels).map(([value,label])=>'<label class="option"><input type="radio" name="attendance" value="' + value +
       '" ' + (vote.attendance === value ? 'checked' : '') + ' required><span>' + label + '</span></label>').join('') + '</fieldset>' : '') +
-    (!finalPlan(meal) ? '<p class="muted">Select all the options that work for you. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Restaurant totals are anonymous. RSVP opens once the date and restaurant are set.</p>' : '') +
+    (!finalPlan(meal) ? '<p class="muted">Select all the options that work for you. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after you meet. Restaurant totals are anonymous. RSVP opens once the date and restaurant are set.</p>' : '') +
     (finalPlan(meal)&&meal.myVote?.needsReconfirmation?'<p class="calendar-warning">The plan changed. Please confirm your attendance again.</p>':'')+
     (timesOpen ? '<fieldset class="poll-options"><legend>When works? · ' + escape(destinationLabel(meal)) + '</legend>' +
       calendarPollChoices(meal,vote) + noneChoice('times') + '</fieldset>' : '') +
@@ -490,8 +491,8 @@ function responseForm(meal) {
       escape(r) + '" ' + (vote.restaurants.includes(r) ? 'checked' : '') + '><span>' + escape(r) + '</span></label><a href="' +
       escape(venueMaps(r,meal)) + '" target="_blank" rel="noopener">Reviews & location ↗</a></div>').join('') + noneChoice('restaurants') +
       (!meal.organizer && !meal.suggested ? '<button type="button" data-action="suggest-restaurant">Suggest one restaurant</button>' : '') + '</fieldset>' : '') +
-    (finalPlan(meal)&&!meal.organizer?'<details class="rsvp-privacy"><summary>RSVP privacy</summary><p>Choosing Going shares your name with dinner participants. Maybe and Can’t make it are not shown to other participants in Enkai.</p>'+
-      (meal.hostRemoved?'':'<p>Confirming Going accepts this dinner’s invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</p>')+'</details>':'')+
+    (finalPlan(meal)&&!meal.organizer?'<details class="rsvp-privacy"><summary>RSVP privacy</summary><p>Choosing Going shares your name with the other participants. Maybe and Can’t make it are not shown to other participants in Enkai.</p>'+
+      (meal.hostRemoved?'':'<p>Confirming Going accepts the invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</p>')+'</details>':'')+
     '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
 }
 function receiptView(meal, showEdit = true) {
@@ -500,12 +501,12 @@ function receiptView(meal, showEdit = true) {
     (finalPlan(meal)&&vote.attendance ? '<p>' + escape(attendanceLabels[vote.attendance]) + '</p>' : '') +
     (!meal.selectedTime && meal.times.length ? '<p><strong>Your times</strong><br>' + escape(vote.times.map(t=>mealDateTime(t,meal)).join(' · ') || 'None of these times work') + '</p>' : '') +
     (!meal.restaurant && meal.restaurants.length ? '<p><strong>Your restaurants</strong><br>' + escape(vote.restaurants.join(' · ') || 'None of these restaurants work') + '</p>' : '') +
-    '<p>Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the dinner. Only Going is shown to other guests. You can change your response later.</p>'+(showEdit?'<button data-action="edit-response">Change my response</button>':'')+'<button data-view="dashboard">Back to home</button>'+
-    (!meal.organizer?'<div class="invite-next-evening stack"><p>Have another get-together in mind?</p><button type="button" data-action="new">Plan your own evening</button><small>Your response above is saved. Start a separate plan and invite your people.</small></div>':'')+'</section>';
+    '<p>Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the '+mealLabel(meal).toLowerCase()+'. Only Going is shown to other guests. You can change your response later.</p>'+(showEdit?'<button data-action="edit-response">Change my response</button>':'')+'<button data-view="dashboard">Back to home</button>'+
+    (!meal.organizer?'<div class="invite-next-evening stack"><p>Have another get-together in mind?</p><button type="button" data-action="new">Set up a date</button><small>Your response above is saved. Start a separate plan and invite your people.</small></div>':'')+'</section>';
 }
 
 function wizardGuests(wish) {
-  return '<label>Name your plan<input name="title" maxlength="100" required value="' + escape(wish?.name ? ('Dinner at ' + wish.name).slice(0,100) : 'Dinner with friends') + '"></label>' +
+  return '<label>Name your plan<input name="title" maxlength="100" required value="' + escape(wish?.name ? ('Date at ' + wish.name).slice(0,100) : 'Date with friends') + '"></label>' +
     socialPickerSlot()+'<fieldset class="stack"><legend>Names on this device and manual guests</legend><small>Optional planning list only. No messages are sent and names are not linked to accounts. Share the invitation link after creating the plan.</small>' +
     (state.people.length ? choices(state.people,'contacts',wish?.interested || [],escape) : '') +
     '<label>More guests<input name="guests" maxlength="500" placeholder="Names separated by commas" value="'+escape(wish?.interested?.filter(p=>!state.people.includes(p)).join(', '))+'"></label><label class="option"><input type="checkbox" name="saveContacts"><span>Save these names on this device</span></label></fieldset>';
@@ -521,7 +522,7 @@ function openPlan(wish, flow = 'restaurant', resume = false, connectionId = '') 
   const destination = '<label>Where are you getting together?<input name="location" list="planning-areas" maxlength="120" required placeholder="City or neighbourhood" value="' + escape(planLocation) + '"></label>' +
     '<datalist id="planning-areas">' + preferences.areas.map(area=>'<option value="'+escape(area)+'"></option>').join('') + '</datalist>' +
     timeZoneSelector(EnkaiTime.guessZone(planLocation) || (!planLocation ? Intl.DateTimeFormat().resolvedOptions().timeZone : ''));
-  const times = '<div class="stack"><label>Time preferences for this dinner<input name="defaultTimePreferences" maxlength="200" value="'+escape(preferences.timePreferences||'')+'"></label>' + (flow === 'restaurant' ? '<label>Choose a time<select name="dateMode"><option value="fixed">I’ll set the time</option><option value="poll">Let guests choose</option></select></label>' : '<input type="hidden" name="dateMode" value="'+(flow==='undecided'?'poll':'fixed')+'">') + wizardFilterMarkup() +
+  const times = '<div class="stack"><label>Time preferences for this date<input name="defaultTimePreferences" maxlength="200" value="'+escape(preferences.timePreferences||'')+'"></label>' + (flow === 'restaurant' ? '<label>Choose a time<select name="dateMode"><option value="fixed">I’ll set the time</option><option value="poll">Let guests choose</option></select></label>' : '<input type="hidden" name="dateMode" value="'+(flow==='undecided'?'poll':'fixed')+'">') + wizardFilterMarkup() +
     '<div class="stack" id="time-options">' + timeInput().repeat(draft?.times || (flow === 'undecided' ? 2 : 1)) + '</div>' +
     '<button type="button" data-action="add-time" ' + (flow === 'undecided' ? '' : 'hidden') + '>Add another time</button>' +
     '<label>How long?<select name="duration">' + durations.map(m=>'<option value="' + m + '" ' + (m===preferences.duration?'selected':'') + '>' + durationLabel(m) + '</option>').join('') + '</select></label></div>';
@@ -533,9 +534,9 @@ function openPlan(wish, flow = 'restaurant', resume = false, connectionId = '') 
       ...(flow === 'date' ? [{name:'Place',html:restaurantPicker(restaurantNames) + '<p class="muted">You can leave the restaurant open and choose it later.</p>'}] : []),
       {name:'Who',html:wizardGuests(wish)}];
   steps.push({name:'Review',html:'<div data-plan-summary class="stack"></div><p class="muted">This creates a plan and invitation link. Restaurant reservations are a separate step.</p><label class="option"><input type="checkbox" name="calendarEnabled" checked><span>Send calendar invitations when the date and restaurant are final</span></label><small>Invitations go to signed-in guests from your connected calendar. Connect it in Settings if you haven’t already.</small>'});
-  show('Plan an evening', '<form class="stack wizard" data-form="new" data-flow="' + flow + '" novalidate><p class="eyebrow" data-step-progress></p>' +
+  show('Set up a date', '<form class="stack wizard" data-form="new" data-flow="' + flow + '" novalidate><p class="eyebrow" data-step-progress></p>' +
     steps.map((step,i)=>'<section class="stack wizard-step" data-step="' + i + '" data-step-name="' + step.name + '"><h3>' + step.name + '</h3>' + step.html + '</section>').join('') +
-    '<div class="sticky-actions"><button type="button" data-action="plan-back">Back</button><button type="button" class="primary" data-action="plan-next">Continue</button><button type="submit" class="primary" data-create-plan hidden>Create invitation</button></div></form>');
+    '<div class="sticky-actions"><button type="button" data-action="plan-back">Back</button><button type="button" class="primary" data-action="plan-next">Continue</button><button type="submit" class="primary" data-create-plan hidden>Set up a date</button></div></form>');
   const form = panel.querySelector('[data-form=new]');
   const venueInput = form.querySelector('[name=venues]');
   if (places.length && venueInput && !draft) venueInput.value = JSON.stringify(places.filter(place => place.placeId).map(({name, placeId}) => ({name, placeId})));
@@ -565,11 +566,27 @@ function renderWizard() {
   form.querySelector('[data-step-progress]').innerHTML=steps.map((step,i)=>'<span '+(i===wizardStep?'aria-current="step"':'')+'>'+escape(step.dataset.stepName)+'</span>').join('<span aria-hidden="true"> · </span>');
   form.querySelector('[data-action=plan-next]').hidden=last;
   form.querySelector('[data-create-plan]').hidden=!last;
-  if (last) {
+  const titleField = form.querySelector('[name=title]');
+  if (last || (titleField && steps[wizardStep].dataset.stepName === 'Who')) {
     const data=new FormData(form), zone=data.get('timeZone');
-    const dates=Array.from(form.querySelectorAll('[name=time]')).filter(i=>i.value).map(i=>EnkaiTime.format(readDestinationTime(i,zone),zone));
-    form.querySelector('[data-plan-summary]').innerHTML='<h3>'+escape(data.get('title'))+'</h3><p>'+escape(data.get('location'))+'</p><p>'+escape(data.get('restaurants') || 'Choose the restaurant together later')+
-      '</p><p>'+escape(dates.join(' · '))+'</p><small>'+escape(zoneName(zone))+' time · '+durationLabel(Number(data.get('duration')))+'</small><p>Invited in Enkai: '+escape(planTargetNames(form).join(', ')||'No connections selected')+'</p><p>Planned guests: '+escape([...data.getAll('contacts'),data.get('guests')].filter(Boolean).join(', ') || 'Share your link with anyone you’d like to invite')+'</p>';
+    const instants=Array.from(form.querySelectorAll('[name=time]')).filter(i=>i.value).map(i=>readDestinationTime(i,zone));
+    const original = data.get('title');
+    const selectedTime = data.get('dateMode') === 'poll' ? null : instants[0];
+    const restaurants = String(data.get('restaurants') || '').split('\n');
+    const title = original && EnkaiMealName.planTitle({title:original, restaurants, selectedTime}, zone);
+    if (titleField && original) {
+      // Show stock titles in the chosen meal's wording. Keep the original value in drafts
+      // and submissions so rescheduling can project it again. An edited title goes through.
+      titleField.value = title;
+      form.onformdata = title === original ? null : event => {
+        if (event.formData.get('title') === title) event.formData.set('title', original);
+      };
+    }
+    if (last) {
+      const dates = instants.map(instant=>EnkaiTime.format(instant,zone));
+      form.querySelector('[data-plan-summary]').innerHTML='<h3>'+escape(title)+'</h3><p>'+escape(data.get('location'))+'</p><p>'+escape(data.get('restaurants') || 'Choose the restaurant together later')+
+        '</p><p>'+escape(dates.join(' · '))+'</p><small>'+escape(zoneName(zone))+' time · '+durationLabel(Number(data.get('duration')))+'</small><p>Invited in Enkai: '+escape(planTargetNames(form).join(', ')||'No connections selected')+'</p><p>Planned guests: '+escape([...data.getAll('contacts'),data.get('guests')].filter(Boolean).join(', ') || 'Share your link with anyone you’d like to invite')+'</p>';
+    }
   }
   panel.scrollTop=0;
   persistOpenDraft();

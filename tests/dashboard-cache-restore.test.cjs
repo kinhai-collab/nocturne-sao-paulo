@@ -227,7 +227,7 @@ test('a failed list keeps saved dinners and reports an unavailable tapped dinner
     assert.equal(page.run('state.dashboardStale'), true);
     assert.equal(page.run('activeMeal'), null);
     assert.match(page.root.innerHTML, /Book club/);
-    assert.equal(status.textContent, 'Showing saved dinners');
+    assert.equal(status.textContent, 'Showing saved dates');
     assert.match([page.notice.textContent, page.dialogNotice.textContent, page.panel.innerHTML].join(' '), /couldn[’']t load/i);
     assert.equal(stores.localStorage.getItem(prefix + owner(session.token)), previous);
   }
@@ -248,7 +248,7 @@ test('sign-out and an unauthorized list each clear both dashboard caches and rej
     assert.equal(page.run('state.meals.length'), 0);
     assertPurged(stores);
     assert.equal(stores.localStorage.getItem('nocturne-planner-session'), null);
-    assert.doesNotMatch(page.root.innerHTML, /Book club|Showing saved dinners/);
+    assert.doesNotMatch(page.root.innerHTML, /Book club|Showing saved dates/);
   }
 });
 

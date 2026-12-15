@@ -97,7 +97,7 @@ function saveGroupShortlist(mode, index, trigger = null) {
   const names = chosen.map(place => place.displayName.text);
   const confirmation = mode === 'vote'
     ? 'Ask the group about these restaurant options? No tables will be held.'
-    : 'Choose ' + names[0] + ' for this dinner? This may notify guests. You still need to contact the restaurant to book.';
+    : 'Choose ' + names[0] + ' for this ' + mealLabel(meal).toLowerCase() + '? This may notify guests. You still need to contact the restaurant to book.';
   if (!window.confirm(confirmation)) return;
   const details = {
     ...meal,

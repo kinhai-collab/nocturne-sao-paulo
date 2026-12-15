@@ -2,8 +2,9 @@ const {strict:assert}=require('node:assert');
 const {test}=require('node:test');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const {section,planner,mobile,baseMeal,escape}=require('./helpers/dinner-render.cjs');
-const window={};
+const {section,planner,mobile,baseMeal,escape,loadMealLabels}=require('./helpers/dinner-render.cjs');
+const window={EnkaiMealName:require('../meal-name.js')};
+vm.runInNewContext(fs.readFileSync('meal-time.js','utf8'),{window,Intl,Date});
 vm.runInNewContext(fs.readFileSync('invitation-sharing.js','utf8'),{window,URL,btoa,Intl,Date});
 const sharing=window.EnkaiInvites;
 const meal={invite:'11111111-1111-4111-8111-111111111111',hostName:'Kin Hai',restaurant:'Yu Seafood',location:'Toronto',selectedTime:'2026-12-24T23:00:00.000Z',timeZone:'America/Toronto',times:[],restaurants:['Yu Seafood']};
@@ -16,8 +17,16 @@ test('Known restaurant links preserve the invitation and theme with no guest ide
     assert.equal([...url.searchParams].length,2);
   }
 });
-test('Share text stays generic even for a finalized dinner',()=>{
-  assert.equal(sharing.title(meal),'Kin invited you to dinner at Yu Seafood');
+test('Share text names the meal in the plan’s time zone without sharing the clock time',()=>{
+  assert.equal(sharing.title(meal),'Kin invited you for dinner at Yu Seafood');
+  for (const [selectedTime, wording] of [
+    ['2026-12-24T12:30:00Z', 'breakfast'], ['2026-12-24T14:00:00Z', 'brunch'],
+    ['2026-12-24T17:30:00Z', 'lunch'], ['2026-12-24T20:00:00Z', 'an early supper'],
+    ['2026-12-25T03:30:00Z', 'a late-night snack'], ['', 'a date'],
+  ]) {
+    assert.equal(sharing.title({...meal, selectedTime, timeZone: ''}), 'Kin invited you for '+wording+' at Yu Seafood');
+  }
+  assert.equal(sharing.title({...meal, restaurant:''}), 'Kin invited you to choose where to eat');
   const text=sharing.text(meal);assert.doesNotMatch(text,/6:00|EST|2026|Dec|RSVP|vote/i);assert.match(text,/view your invitation/);assert(!text.includes('Hai'));assert(!text.includes('booked'));
   assert.equal(sharing.message(meal,'https://example.com/invite').split('https://example.com/invite').length,2);
 });
@@ -143,6 +152,7 @@ function invitePageContext(platform,path,query) {
   const location=new URL(path+query,publicBase);
   location.replace=destination=>redirects.push(destination);
   const html=fs.readFileSync(path,'utf8');
+  help.dataset = {incompleteLink: html.match(/data-incomplete-link="([^"]+)"/)?.[1]};
   const script=html.match(/<script src="([^"]*invite\.js[^"]*)"/)[1];
   const document={querySelector:selector=>{
     if(selector==='#open-invite')return webLink;
@@ -166,13 +176,15 @@ test('short and restaurant pages immediately redirect to the planner on every br
   const invalid=invitePageContext(platforms[0],'i.html','?code=invalid&theme=supper-club');
   assert.deepEqual(invalid.redirects,[]);
   assert.equal(invalid.webLink.href,publicBase+'planner.html?theme=supper-club');
-  assert.match(invalid.help.textContent,/Use the full invitation link/);
+  assert.match(invalid.help.textContent,/Use the full invitation link your host shared to join this date/);
+  assert.match(invitePageContext(platforms[0],'invite/tuju.html','').help.textContent,/join this date/);
 });
 
 test('only signed-out Safari invitation landings gain the secondary link',()=>{
   function landing(platform) {
     const context=vm.createContext({...browserContext(platform),invite:meal.invite,inviteError:'',invitationPreview:baseMeal(),credential:'',
       escape,socialPersonLabel:escape,EnkaiInvites:sharing,dinnerPhotoMarkup:()=>'',dinnerReportButton:()=>''});
+    loadMealLabels(context);
     vm.runInContext(section(mobile,'function invitationLanding(', '\nfunction pastedInviteCode('),context);
     return context;
   }

@@ -39,7 +39,7 @@ test('organizer own availability and Save plan are secondary; sharing has no dup
     assert.match(html, /<button type="submit">Save plan/);
     assert.doesNotMatch(html, /sticky-actions/);
     assert.equal((html.match(/data-action="share">Share invitation/g)||[]).length,1);
-    assert.equal((html.match(/data-action="cancel-dinner">Cancel dinner/g)||[]).length,1);
+    assert.equal((html.match(/data-action="cancel-dinner">Cancel date/g)||[]).length,1);
     assert.doesNotMatch(html, /data-action="copy-invite"|>WhatsApp<|Preview message/);
   }
   const cancelled = renderDinner(baseMeal({ organizer: true, cancelled: true }));
@@ -90,6 +90,52 @@ test('wizard keeps each original step structure and marks the current named step
     context.renderWizard();
     assert.match(progress.innerHTML, new RegExp('aria-current="step">' + escape(expected[1])));
     assert.equal((progress.innerHTML.match(/aria-current=/g) || []).length, 1);
+  }
+});
+
+test('the wizard projects new and resumed default titles for Who and Review while preserving submitted titles', () => {
+  const title = {value:''}, time = {value:'2026-12-16T15:30:00Z'}, summary = {};
+  const steps = ['Who','Review'].map(stepName=>({dataset:{stepName}}));
+  const fields = {'[name=title]':title, '[data-plan-summary]':summary};
+  const form = {
+    values:{timeZone:'America/Los_Angeles', dateMode:'fixed', restaurants:'Cedar'},
+    querySelector: selector => fields[selector] || {},
+    querySelectorAll: selector => selector === '[data-step]' ? steps : [time],
+  };
+  class FormValues extends URLSearchParams {
+    constructor(wizard) {
+      super({...wizard.values, title:title.value});
+      wizard.onformdata?.({formData:this});
+    }
+  }
+  const context = vm.createContext({
+    panel:{querySelector:()=>form}, wizardStep:0, FormData:FormValues, escape,
+    EnkaiMealName:require('../meal-name.js'), EnkaiTime:{format:value=>value},
+    readDestinationTime:input=>input.value, durationLabel:()=>'', zoneName:value=>value,
+    planTargetNames:()=>[], persistOpenDraft() {},
+  });
+  vm.runInContext(section(mobile, 'function renderWizard(', '\nfunction validatePlanStep('), context);
+  for (const [original, mode, display] of [
+    ['Date with friends', 'fixed', 'Breakfast with friends'],
+    ['Dinner at Cedar', 'fixed', 'Breakfast at Cedar'],
+    ['Dinner with friends', 'poll', 'Date with friends'],
+    ['Book club dinner', 'fixed', 'Book club dinner'],
+  ]) {
+    form.onformdata = null;
+    form.values.dateMode = mode;
+    title.value = original;
+    context.wizardStep = 0;
+    context.renderWizard();
+    assert.equal(title.value, display);
+    assert.equal(new FormValues(form).get('title'), original);
+    context.wizardStep = 1;
+    context.renderWizard();
+    assert.ok(summary.innerHTML.startsWith('<h3>' + display + '</h3>'));
+    assert.equal(new FormValues(form).get('title'), original);
+    title.value = 'A new name';
+    context.renderWizard();
+    assert.equal(new FormValues(form).get('title'), 'A new name');
+    assert.ok(summary.innerHTML.startsWith('<h3>A new name</h3>'));
   }
 });
 

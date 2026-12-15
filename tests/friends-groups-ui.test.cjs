@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const { section, escape, planner, mobile, baseMeal, renderDinner } = require('./helpers/dinner-render.cjs');
+const { loadMealLabels, section, escape, planner, mobile, baseMeal, renderDinner } = require('./helpers/dinner-render.cjs');
 const social = fs.readFileSync('planner-social.js','utf8');
 const id = n => String(n).padStart(8,'0')+'-1111-4111-8111-111111111111';
 const people = Array.from({length:13},(_,i)=>({id:id(i+1),name:'Friend '+String(i+1).padStart(2,'0'),
@@ -45,6 +45,7 @@ function harness(responses = {}) {
     finalPlan:meal=>Boolean(meal.selectedTime&&meal.restaurant),
     attendanceLabels:{declined:'Can’t make it'},
   });
+  loadMealLabels(context);
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'),context);
   vm.runInContext(social,context);
   vm.runInContext(section(mobile,'function invitationLanding(','\nfunction discoverView('),context);
@@ -187,7 +188,7 @@ test('social lists project names only, sort A–Z, and never import local names'
   assert(html.indexOf('Friend 01')<html.indexOf('Friend 03'));
   assert.doesNotMatch(html,privateFields);assert.doesNotMatch(html,/Local only/);
   assert.match(html,/Only you can see your groups. People are never told which groups they&#39;re in.|Only you can see your groups. People are never told which groups they're in./);
-  assert.match(html,/When someone joins a dinner from your link/);
+  assert.match(html,/When someone joins a date from your link/);
   assert.match(html,/Stop inclusion in Friend 01's saved groups/);
   assert.match(html,/They won’t be notified/);assert.match(html,/Unblocking does not restore the connection/);
   assert.doesNotMatch(JSON.stringify(h.read('socialData')),privateFields);
@@ -198,7 +199,7 @@ test('remove, block, inclusion controls and deletion require explicit confirmati
     const h=harness();await h.context.loadSocialChoices();
     await h.context.socialAction('social-'+action,action==='group-delete'?groups[0].id:people[0].id,{textContent:action});
     assert(!h.calls.some(call=>call.action===action));
-    assert.match(h.screens.at(-1).html,action==='group-delete'?/never deletes connections or dinners/:/They won’t be notified/);
+    assert.match(h.screens.at(-1).html,action==='group-delete'?/never deletes connections or dates/:/They won’t be notified/);
     await h.context.socialAction('social-confirm','',{disabled:false});
     assert.equal(h.calls.filter(call=>call.action===action).length,1);
   }
@@ -331,11 +332,11 @@ test('invite hash after sign-in performs membership lookup and preview, with no 
   assert(h.calls.some(call=>call.action==='invitation-member'));
   assert(!h.calls.some(call=>call.action==='join'));
   const html=h.context.invitationLanding();
-  assert.match(html,/By joining, you and Chloe become dinner connections. Either of you can remove this any time\./);
+  assert.match(html,/By joining, you and Chloe become connections. Either of you can remove this any time\./);
   assert.match(html,/data-action="social-join">Join<\/button>/);
   await h.context.joinInvitation({disabled:false});
   assert.deepEqual(h.calls.find(call=>call.action==='join').payload,{invite:id(70),connect:1});
-  assert.match(h.context.socialReceiptMarkup({id:id(90)}),/You and Chloe are now dinner connections/);
+  assert.match(h.context.socialReceiptMarkup({id:id(90)}),/You and Chloe are now connections/);
 });
 
 test('signed-out invite returns after sign-in to an explicit Join, then sends connect only on tap',async()=>{
@@ -343,7 +344,7 @@ test('signed-out invite returns after sign-in to an explicit Join, then sends co
   h.context.credential='';
   await h.context.openInvitation(id(70));
   assert.match(h.context.invitationLanding(),/data-action="choose-signin">Sign in to join<\/button>/);
-  assert.match(h.context.invitationLanding(),/By joining, you and Chloe become dinner connections/);
+  assert.match(h.context.invitationLanding(),/By joining, you and Chloe become connections/);
   assert.deepEqual(h.calls,[{action:'preview',payload:{invite:id(70)}}]);
   let click;
   h.context.document={addEventListener:(_,callback)=>{click=callback;}};
@@ -403,7 +404,7 @@ test('connected:true alone yields a quiet dismissible receipt; false and absent 
     h.context.invite=id(70);h.context.invitationPreview=baseMeal();
     await h.context.joinInvitation({disabled:false});
     const html=h.context.socialReceiptMarkup({id:id(90)});
-    assert.equal(html.includes('are now dinner connections'),connected===true);
+    assert.equal(html.includes('are now connections'),connected===true);
     if(connected===true){assert.match(html,/role="status"/);assert.match(html,/>Dismiss</);}
     await h.context.socialAction('social-dismiss-receipt','',{});
     assert.equal(h.context.socialReceiptMarkup({id:id(90)}),'');
@@ -469,9 +470,9 @@ test('invitation reports send invite; joined-dinner reports send mealId; hosts c
     const meal=baseMeal({id:id(90),hostName:'Chloe Smith',organizer:false});
     h.context.invite=id(70);h.context.invitationPreview=meal;h.context.activeMeal=meal;
     assert.match(h.context.invitationLanding(),/Report this invitation/);
-    assert.match(h.context.dinnerReportButton(meal),/Report this dinner/);
-    assert.match(renderDinner(meal,false,{credential:'session-A'}),/Report this dinner/);
-    assert.doesNotMatch(renderDinner({...meal,organizer:true},false,{credential:'session-A'}),/Report this dinner/);
+    assert.match(h.context.dinnerReportButton(meal),/Report this date/);
+    assert.match(renderDinner(meal,false,{credential:'session-A'}),/Report this date/);
+    assert.doesNotMatch(renderDinner({...meal,organizer:true},false,{credential:'session-A'}),/Report this date/);
     await h.context.socialAction(invitation?'social-report-invitation':'social-report-dinner',invitation?id(70):id(90),{});
     assert.equal(h.screens.at(-1).title,"Report Chloe's invitation");
     assert.match(h.screens.at(-1).html,/Chloe won't be told/);
@@ -570,9 +571,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261211/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261211/);
-  assert.match(html,/planner-notifications\.js\?v=20261211/);
+  assert.match(html,/planner-social\.js\?v=20261214/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261214/);
+  assert.match(html,/planner-notifications\.js\?v=20261214/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 
@@ -580,7 +581,7 @@ test('past-dinner suggestions project names only and hide the section when empty
   const h=harness({'suggestions-list':[people[2],people[0]]});
   await h.context.openFriendsGroups();
   const html=h.screens.at(-1).html;
-  assert.match(html,/People from your past dinners/);
+  assert.match(html,/People from your past dates/);
   assert.match(html,/connected only if you both confirm/);
   assert.match(html,/aren't notified, and suggestions expire after 90 days/);
   assert.match(html,/>Confirm</);assert.match(html,/>Not now</);
@@ -588,8 +589,8 @@ test('past-dinner suggestions project names only and hide the section when empty
   assert.doesNotMatch(JSON.stringify(h.read('socialData.suggestions')),privateFields);
   assert.equal(h.read('socialData.suggestions[0].name'),'Friend 01');
   const empty=harness();await empty.context.openFriendsGroups();
-  assert.doesNotMatch(empty.screens.at(-1).html,/People from your past dinners/);
-  assert.match(empty.screens.at(-1).html,/aria-checked="true"[^>]*>Suggest people from my past dinners/);
+  assert.doesNotMatch(empty.screens.at(-1).html,/People from your past dates/);
+  assert.match(empty.screens.at(-1).html,/aria-checked="true"[^>]*>Suggest people from my past dates/);
 });
 
 test('Confirm and Not now send only opaque handles and remove names with neutral receipt',async()=>{
@@ -599,7 +600,7 @@ test('Confirm and Not now send only opaque handles and remove names with neutral
     await h.context.openFriendsGroups();
     await h.context.socialAction('social-'+action,people[0].id,{disabled:false});
     assert.deepEqual(h.calls.find(call=>call.action===action),{action,payload:{id:people[0].id}});
-    assert.doesNotMatch(h.screens.at(-1).html,/Friend 01|People from your past dinners|peerConfirmed|PRIVATE_ACCOUNT/);
+    assert.doesNotMatch(h.screens.at(-1).html,/Friend 01|People from your past dates|peerConfirmed|PRIVATE_ACCOUNT/);
     assert.deepEqual(h.messages,action==='suggestion-confirm'?["Confirmed. If they confirm too, they'll appear in My connections."]:[]);
     assert.equal(h.read('socialData.suggestions.length'),0);
   }
@@ -613,18 +614,18 @@ test('suggestion switch opts out and in and stays available with an empty list',
   await h.context.socialAction('social-suggestions-toggle','',{disabled:false});
   assert.deepEqual(h.calls.find(call=>call.action==='suggestions-opt-out').payload,{});
   assert.match(h.screens.at(-1).html,/aria-checked="false"/);
-  assert.doesNotMatch(h.screens.at(-1).html,/People from your past dinners|Friend 01<\/span>/);
+  assert.doesNotMatch(h.screens.at(-1).html,/People from your past dates|Friend 01<\/span>/);
   await h.context.socialAction('social-suggestions-toggle','',{disabled:false});
   assert.deepEqual(h.calls.find(call=>call.action==='suggestions-opt-in').payload,{});
   assert.match(h.screens.at(-1).html,/aria-checked="true"/);
-  assert.match(h.screens.at(-1).html,/People from your past dinners/);
+  assert.match(h.screens.at(-1).html,/People from your past dates/);
 });
 
 test('suggestion outages fail soft and session changes discard late suggestions',async()=>{
   const h=harness({'suggestions-list':()=>{throw Error('offline');},'suggestions-status':()=>{throw Error('offline');}});
   await h.context.openFriendsGroups();
   assert.match(h.screens.at(-1).html,/My connections/);
-  assert.doesNotMatch(h.screens.at(-1).html,/People from your past dinners/);
+  assert.doesNotMatch(h.screens.at(-1).html,/People from your past dates/);
   assert.match(h.screens.at(-1).html,/data-action="social-suggestions-toggle" disabled/);
   let complete;
   h.context.api=action=>action==='suggestions-list'?new Promise(resolve=>{complete=resolve;}):Promise.resolve({optedOut:false});
@@ -655,9 +656,9 @@ test('My Circle People hydrates connection avatars and shared bios and opens a p
     hasAttribute:name=>name==='data-include-bio', isConnected:true}));
   const container = savedPeopleContainer(h, slots);
   await h.context.mountSavedPeople(container);
-  assert.match(container.innerHTML,/Dinner invitations[\s\S]*Sunday ramen[\s\S]*>Open invitation<\/button>[\s\S]*>Decline<\/button>/);
+  assert.match(container.innerHTML,/Date invitations[\s\S]*Sunday ramen[\s\S]*>Open invitation<\/button>[\s\S]*>Decline<\/button>/);
   assert.match(container.innerHTML,/data-profile-handle="[^"]+"[^>]*data-include-bio/);
-  assert.match(container.innerHTML,/Plan a dinner with Friend 01/);
+  assert.match(container.innerHTML,/Friend 01[\s\S]*>Set up a date</);
   assert.match(container.innerHTML,/Private book club/);
   assert.match(slots[0].innerHTML,/Profile photo of Avery[\s\S]*Ramen fan/);
   assert.match(slots[1].innerHTML,/profile-avatar[\s\S]*Enkai member/);
@@ -766,10 +767,10 @@ test('My Circle People connects or dismisses mutual suggestions in place using e
       [operation]:()=>{ suggested=[]; return {ok:true}; }});
     const container = savedPeopleContainer(h);
     await h.context.mountSavedPeople(container);
-    assert.match(container.innerHTML,/People from your past dinners[\s\S]*>Connect<[\s\S]*>Dismiss</);
+    assert.match(container.innerHTML,/People from your past dates[\s\S]*>Connect<[\s\S]*>Dismiss</);
     await h.context.socialAction('social-'+operation, people[1].id, {closest:()=>container});
     assert.deepEqual(h.calls.find(c=>c.action===operation).payload,{id:people[1].id});
-    assert.doesNotMatch(container.innerHTML,/People from your past dinners|Friend 02/);
+    assert.doesNotMatch(container.innerHTML,/People from your past dates|Friend 02/);
     assert.equal(h.screens.length,0);
   }
 });
@@ -804,15 +805,15 @@ test('My Circle People retains confirmation and refreshes after removing a conne
   assert.deepEqual(h.calls.find(c=>c.action==='connection-remove').payload,{id:people[0].id});
   assert.equal(h.panel.open,false);
   assert.doesNotMatch(container.innerHTML,/Friend 01/);
-  assert.match(container.innerHTML,/No dinner connections yet/);
+  assert.match(container.innerHTML,/No connections yet/);
 });
 
-test('My Circle People links to eligible hosted dinners for sharing, or starts a new dinner', async () => {
+test('My Circle People links to eligible hosted dates for sharing, or starts a new dinner', async () => {
   const h = harness();
   h.context.state.meals = [baseMeal({organizer:true, title:'My dinner'}),
     baseMeal({organizer:false,title:'Guest dinner'}),baseMeal({organizer:true,cancelled:true,title:'Cancelled dinner'})];
   await h.context.socialAction('social-invite-friend','',{});
-  assert.match(h.screens[0].html,/data-action="meal"[^>]*>My dinner<[\s\S]*data-action="new">Plan a new dinner/);
+  assert.match(h.screens[0].html,/data-action="meal"[^>]*>My dinner<[\s\S]*data-action="new">Set up a date/);
   assert.doesNotMatch(h.screens[0].html,/Guest dinner|Cancelled dinner/);
   assert.equal(h.calls.length, 0);
 });
@@ -824,10 +825,10 @@ test('My Circle People shows sign-in, empty and retry states, and ignores late a
   const container = savedPeopleContainer(h);
   await h.context.mountSavedPeople(container);
   assert.match(container.innerHTML,/social-retry-people/);
-  assert.doesNotMatch(container.innerHTML,/No dinner connections yet|Friend 01/);
+  assert.doesNotMatch(container.innerHTML,/No connections yet|Friend 01/);
   offline = false;
   await h.context.socialAction('social-retry-people','',{closest:()=>container});
-  assert.match(container.innerHTML,/Invite a friend[\s\S]*No dinner connections yet[\s\S]*When someone joins a dinner from your link/);
+  assert.match(container.innerHTML,/Invite a friend[\s\S]*No connections yet[\s\S]*When someone joins a date from your link/);
   assert.doesNotMatch(container.innerHTML,/social-retry-people|Friend 01/);
   let complete;
   h.context.api = action=>action==='connections-list'?new Promise(resolve=>{complete=resolve;}):Promise.resolve([]);
@@ -856,7 +857,7 @@ test('routine renders preserve People disclosures and fresh visits reject supers
   await h.context.mountSavedPeople(second);
   release([people[0]]); await loading;
   assert.deepEqual(plain(h.read('socialData.connections')),[{id:people[1].id,name:people[1].name}]);
-  assert.match(second.innerHTML,/Plan a dinner with Friend 02/);
+  assert.match(second.innerHTML,/Friend 02[\s\S]*>Set up a date</);
   await h.context.mountSavedPeople(placeholder);
   assert.equal(reused, second);
   assert.equal(reads, 2);
