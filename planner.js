@@ -589,13 +589,13 @@ function cuisineFor(meal, venue) {
   return defaultCuisine;
 }
 
-function dinnerWhenParts(meal) {
+function dinnerWhenParts(meal, weekday = 'short') {
   const instant = new Date(meal.selectedTime);
   if (!meal.selectedTime || !Number.isFinite(instant.getTime())) {
     return {date: 'Date to be decided', time: '', full: 'Date to be decided'};
   }
   const timeZone = mealZone(meal);
-  const date = instant.toLocaleDateString('en-US', {timeZone, weekday: 'short', month: 'short', day: 'numeric'});
+  const date = instant.toLocaleDateString('en-US', {timeZone, weekday, month: 'short', day: 'numeric'});
   const time = instant.toLocaleTimeString('en-US', {timeZone, hour: 'numeric', minute: '2-digit'});
   return {date, time, full: date + ' · ' + time};
 }
@@ -648,7 +648,8 @@ function show(title, body, preserveDeviceSheet = false) {
   if (panel.dinnerRefresh) stopDinnerRefresh();
   if(typeof notificationScreen!=='undefined'&&title!=='Notifications')notificationScreen=false;
   if (!preserveDeviceSheet) deviceSheet = null;
-  panel.innerHTML = `<div class="panel-heading row spread"><h2 id="panel-title">${escape(title)}</h2><button type="button" data-action="close" aria-label="Close">×</button></div><p class="dialog-notice" role="status"></p>${body}`;
+  // The dinner hero supplies its own labelled heading, close control and notice.
+  panel.innerHTML = title === null ? body : `<div class="panel-heading row spread"><h2 id="panel-title">${escape(title)}</h2><button type="button" data-action="close" aria-label="Close">×</button></div><p class="dialog-notice" role="status"></p>${body}`;
   if (!panel.open) panel.showModal();
   panel.scrollTop = 0;
   syncPinnedActionLayout();
@@ -1385,7 +1386,7 @@ function dinnerNext() {
   const action = dinnerState(activeMeal).nextAction;
   if (activeMeal.organizer || activeMeal.cancelled || !action) return;
   if (action.id !== 'respond' && responseReceipt !== activeMeal.id) {
-    panel.querySelector('.dinner-glance')?.scrollIntoView({block:'start'});
+    panel.querySelector('.dinner-hero')?.scrollIntoView({block:'start'});
     return;
   }
   responseReceipt = '';
@@ -1406,7 +1407,8 @@ function dinnerNextMarkup(meal, dinner, formRendered, receiptRendered) {
     action = 'dinner-next';
   }
   return '<section class="dinner-next-step dinner-action pinned-action" aria-label="Your next step">'+
-    '<button type="button" class="primary" data-action="'+action+'">'+escape(label)+'</button></section>';
+    '<button type="button" class="primary" data-action="'+action+'">'+escape(label)+'</button>'+
+    (meal.organizer ? `<button type="button" data-action="cancel-dinner">Cancel ${mealLabel(meal).toLowerCase()}</button>` : '')+'</section>';
 }
 function guardDinnerPrimaryAction(dinner) {
   // The response submit owns the next step while its form is open. Otherwise
@@ -1419,20 +1421,32 @@ function guardDinnerPrimaryAction(dinner) {
     if(button!==owner)button.classList.remove('primary');
   }
 }
+function dinnerHeroTitle(meal) {
+  const name = mealLabel(meal);
+  const title = labeledPlanTitle(meal);
+  const stockTitle = !meal.title || ['Date', 'Dinner', 'Date with friends', 'Dinner with friends',
+    ('Date at ' + meal.restaurant).slice(0,100), ('Dinner at ' + meal.restaurant).slice(0,100)].includes(meal.title);
+  return stockTitle && meal.restaurant ? name + ' · ' + meal.restaurant : title;
+}
 function dinnerDateMarkup(meal) {
-  const when = dinnerWhenParts(meal);
+  const when = dinnerWhenParts(meal, 'long');
+  return `<p class="dinner-glance-date" data-dinner-date><span>${escape(when.date)}</span>${when.time ? ' <span>'+escape(when.time)+'</span>' : ''}</p>${calendarDinnerMarkup(meal)}`;
+}
+function dinnerWhenNotes(meal) {
   const local = localTimeNote(meal);
-  return `<h3 class="dinner-glance-date" data-dinner-date>${escape(when.full)}</h3>
-    ${local ? '<div class="dinner-when-note"><small>'+escape(durationLabel(meal.duration))+' · '+escape(destinationLabel(meal))+'</small>'+local+'</div>' : ''}
-    ${meal.organizer && meal.selectedTime && hostChoices.get(meal.id)===meal.selectedTime ? '<small>Host choice</small>' : ''}
-    ${!meal.timeZone && !meal.hostRemoved ? '<small>Your host needs to confirm the destination time zone for this existing plan.</small>' : ''}
-    ${calendarDinnerMarkup(meal)}`;
+  return [
+    local ? '<div class="dinner-when-note"><small>'+escape(durationLabel(meal.duration))+' · '+escape(destinationLabel(meal))+'</small>'+local+'</div>' : '',
+    meal.organizer && meal.selectedTime && hostChoices.get(meal.id)===meal.selectedTime ? '<small>Host choice</small>' : '',
+    !meal.timeZone && !meal.hostRemoved ? '<small>Your host needs to confirm the destination time zone for this existing plan.</small>' : '',
+  ].join('');
 }
 function dinnerPlaceMarkup(meal) {
-  const save = finalPlan(meal) ? privateSaveControl({name:meal.restaurant,location:meal.location,placeId:(meal.venues||[]).find(v=>v.name===meal.restaurant)?.placeId}) : '';
-  return `<h3 class="dinner-place-name">${escape(meal.restaurant || 'Restaurant to be decided')}</h3>
-    ${meal.location ? '<p>'+escape(meal.location)+'</p>' : ''}
-    ${meal.restaurant ? '<div class="dinner-place-links"><a href="'+escape(venueMaps(meal.restaurant,meal))+'" target="_blank" rel="noopener">Directions ↗</a>'+save+'</div>' : ''}`;
+  const venue = meal.venues?.find(v => v.name === meal.restaurant);
+  const address = venue?.address || (meal.restaurant && guideVenue(meal.restaurant,meal.location)?.address) || meal.location;
+  const save = finalPlan(meal) ? privateSaveControl({name:meal.restaurant,location:meal.location,placeId:venue?.placeId}) : '';
+  return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+    <div class="dinner-place-copy"><h3 class="dinner-place-name">${escape(meal.restaurant || 'Restaurant to be decided')}</h3>${address ? '<p>'+escape(address)+'</p>' : ''}</div>
+    ${meal.restaurant ? '<div class="dinner-place-links"><a href="'+escape(venueMaps(meal.restaurant,meal))+'" target="_blank" rel="noopener">Directions</a>'+save+'</div>' : ''}`;
 }
 function detailPhotoMarkup(meal, cachedOnly = false) {
   const cuisine = cuisineFor(meal, meal.restaurant && guideVenue(meal.restaurant,meal.location));
@@ -1452,8 +1466,43 @@ function dinnerResponseStatus(meal) {
 function cancellationBanner(meal) {
   return meal.cancelled ? `<section class="cancelled-banner stack" role="status"><strong>This ${mealLabel(meal).toLowerCase()} has been cancelled.</strong><button type="button" data-action="copy-cancellation">Copy cancellation message</button></section>` : '';
 }
-function dinnerFooter(meal) {
-  return meal.organizer && !meal.cancelled ? `<button type="button" data-action="cancel-dinner">Cancel ${mealLabel(meal).toLowerCase()}</button>` : dinnerReportButton(meal);
+function dinnerDietMarkup(meal, lazy = false) {
+  return meal.organizer
+    ? '<details class="dinner-diet"><summary aria-expanded="false">Diets &amp; allergies</summary><section class="stack" data-dinner-diets hidden></section></details>'
+    : '<details class="dinner-diet"'+(lazy?' data-lazy-diet':'')+'><summary aria-expanded="false">Your diet &amp; allergies</summary>'+dietCardMarkup()+'</details>';
+}
+function repaintDinnerResponse(detail, previousMeal, meal, previous, current) {
+  const response = detail.querySelector('[data-dinner-response]');
+  const form = response.querySelector('form');
+  const editing = form && (form.dataset.edited || form.contains(document.activeElement));
+  response.hidden = Boolean(meal.cancelled || current.stage === 'past');
+  const sameRole = previousMeal.organizer === meal.organizer && previousMeal.hostRemoved === meal.hostRemoved;
+  const ballot = plan => JSON.stringify([plan.selectedTime || plan.times, plan.restaurant || plan.restaurants,
+    plan.timeZone, Boolean(plan.myVote?.needsReconfirmation)]);
+  if (editing && sameRole && (response.hidden || ballot(previousMeal) === ballot(meal))) return;
+
+  // An unrelated revision should leave the live radios, focus and expanded conflict notes in place.
+  const before = dinnerResponseMarkup({...previousMeal, version:meal.version}, previous);
+  const after = dinnerResponseMarkup(meal, current);
+  if (before === after) {
+    if (form && !editing) form.dataset.version = meal.version;
+    return;
+  }
+  const privacyOpen = response.querySelector('.rsvp-privacy')?.open;
+  const calendarNotes = new Map();
+  if (form && sameRole && calendarCheckKey(previousMeal) === calendarCheckKey(meal)) {
+    for (const note of form.querySelectorAll('[data-calendar-time]')) calendarNotes.set(note.dataset.calendarTime, note);
+  }
+  detail.querySelector('[data-response-body]').innerHTML = after;
+  if (calendarNotes.size) {
+    for (const slot of response.querySelectorAll('[data-calendar-time]')) {
+      const prior = calendarNotes.get(slot.dataset.calendarTime);
+      if (prior) slot.replaceWith(prior);
+    }
+  }
+  const privacy = response.querySelector('.rsvp-privacy');
+  if (privacy && privacyOpen) privacy.open = true;
+  if (editing && sameRole && !finalPlan(meal)) restoreResponseDraft(meal);
 }
 function repaintDinnerDetail(previousMeal, meal) {
   if (meal.cancelled || !meal.organizer || meal.hostRemoved) panel.querySelector('dialog.invite-sheet[open]')?.close();
@@ -1467,7 +1516,7 @@ function repaintDinnerDetail(previousMeal, meal) {
   }
   const previous = dinnerState(previousMeal), current = dinnerState(meal);
   const heading = panel.querySelector('#panel-title');
-  const title = labeledPlanTitle(meal);
+  const title = dinnerHeroTitle(meal);
   if (heading && heading.textContent !== title) heading.textContent = title;
   const lostHostAccess = previousMeal.organizer && !meal.organizer;
   update('[data-host-removed]', previousMeal.hostRemoved ? 'The host has removed the app.' : '', meal.hostRemoved ? 'The host has removed the app.' : '');
@@ -1477,40 +1526,27 @@ function repaintDinnerDetail(previousMeal, meal) {
     for (const selector of ['.organizer-details', '.poll-tallies', '[data-agent-card]']) {
       detail.querySelector(selector)?.remove();
     }
-    const diets = detail.querySelector('[data-dinner-diets]');
-    if (diets) diets.outerHTML = '<details class="dinner-diet" data-lazy-diet><summary>Diet &amp; allergies</summary>'+dietCardMarkup()+'</details>';
+    const diets = detail.querySelector('.dinner-diet');
+    if (diets) diets.outerHTML = dinnerDietMarkup(meal, true);
   }
   update('.dinner-glance-when', dinnerDateMarkup(previousMeal), dinnerDateMarkup(meal));
   update('.dinner-glance-where', dinnerPlaceMarkup(previousMeal), dinnerPlaceMarkup(meal));
-  const roster = detail.querySelector('.dinner-roster');
-  if (roster) {
-    const targets = roster.dinnerTargets || [];
-    if (lostHostAccess) delete roster.dinnerTargets;
-    const before = dinnerRosterMarkup(previousMeal, targets), after = dinnerRosterMarkup(meal, roster.dinnerTargets);
-    if (before !== after) {
-      roster.innerHTML = after;
-      loadSocialProfiles(roster, {cachedOnly:true});
-    }
-  }
+  update('.dinner-when-notes', dinnerWhenNotes(previousMeal), dinnerWhenNotes(meal));
+  repaintDinnerRoster(detail, previousMeal, meal);
   update('[data-dinner-status]', statusPill(previous.statusLabel), statusPill(current.statusLabel));
   update('[data-response-status]', dinnerResponseStatus(previousMeal), dinnerResponseStatus(meal));
   update('[data-cancellation]', cancellationBanner(previousMeal), cancellationBanner(meal));
-  update('.dinner-footer', dinnerFooter(previousMeal), dinnerFooter(meal));
+  update('.dinner-footer', dinnerReportButton(previousMeal), dinnerReportButton(meal));
+  update('[data-detail-tallies]', previousMeal.organizer ? pollTallies(previousMeal, previous) : '', meal.organizer ? pollTallies(meal,current) : '');
   detail.classList.toggle('is-cancelled', Boolean(meal.cancelled));
-  const response = detail.querySelector('[data-dinner-response]');
-  const form = response?.querySelector('form');
-  if (lostHostAccess || (!form?.dataset.edited && !form?.contains(document.activeElement))) {
-    update('[data-response-body]', dinnerResponseMarkup(previousMeal,previous), dinnerResponseMarkup(meal,current));
-  }
-  // A cancelled or finished dinner cannot accept a vote. Retain drafts in the DOM.
-  response.hidden = Boolean(meal.cancelled || current.stage==='past');
+  repaintDinnerResponse(detail, previousMeal, meal, previous, current);
   const action = detail.querySelector('[data-detail-action]');
-  const next = dinnerNextMarkup(meal,current,Boolean(response.querySelector('form')),responseReceipt===meal.id);
+  const next = dinnerNextMarkup(meal,current,Boolean(detail.querySelector('[data-form=respond]')),responseReceipt===meal.id);
   if (action.dinnerAction !== next) {
     action.innerHTML = next;
     action.dinnerAction = next;
-    syncPinnedActionLayout();
   }
+  syncPinnedActionLayout();
   if (previousMeal.restaurant !== meal.restaurant || previousMeal.location !== meal.location) {
     // A poll tick uses only the bundled photo or the already populated cache.
     const hero = detail.querySelector('.dinner-detail-photo');
@@ -1522,8 +1558,7 @@ function repaintDinnerDetail(previousMeal, meal) {
       hero.outerHTML = detailPhotoMarkup(meal, true);
     }
   }
-  const agent = detail.querySelector('[data-agent-card]');
-  if (agent && (meal.cancelled || meal.selectedTime || !meal.organizer)) agent.hidden = true;
+  update('[data-detail-agent]', agentCard(previousMeal, previous), agentCard(meal, current));
   const edit = detail.querySelector('.organizer-details');
   if (edit && (!meal.organizer || meal.cancelled)) edit.hidden = true;
 }
@@ -1563,28 +1598,34 @@ function mealDetails(meal) {
   const dinner = dinnerState(meal);
   const responseMarkup = dinnerResponseMarkup(meal,dinner);
   const primary = dinnerNextMarkup(meal,dinner,responseMarkup.includes('data-form="respond"'),responseReceipt===meal.id);
-  show(labeledPlanTitle(meal), `<div class="stack dinner-detail${meal.cancelled?' is-cancelled':''}">
-    ${detailPhotoMarkup(meal)}
-    <div data-cancellation>${cancellationBanner(meal)}</div>
-    <div class="dinner-glance">
-      <section class="dinner-glance-when" aria-label="Date and time">${dinnerDateMarkup(meal)}</section>
-      <section class="dinner-glance-where" aria-label="Where">${dinnerPlaceMarkup(meal)}</section>
-      <section class="dinner-glance-who" aria-label="Who’s coming"><h3>Who’s coming</h3>
-        <small data-host-removed>${meal.hostRemoved?'The host has removed the app.':''}</small>
-        <ul class="dinner-roster" tabindex="0" aria-label="Participants">${dinnerRosterMarkup(meal)}</ul>
-      </section>
+  show(null, `<div class="dinner-detail${meal.cancelled?' is-cancelled':''}">
+    <div class="dinner-hero">
+      ${detailPhotoMarkup(meal)}
+      <button type="button" data-action="close" aria-label="Close"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+      <div class="dinner-hero-copy">
+        <h2 id="panel-title">${escape(dinnerHeroTitle(meal))}</h2>
+        <div class="dinner-glance-when">${dinnerDateMarkup(meal)}</div>
+      </div>
     </div>
-    <div data-dinner-response><small data-response-status>${dinnerResponseStatus(meal)}</small><div data-response-body>${responseMarkup}</div></div>
+    <div class="dinner-sheet">
+      <div data-cancellation>${cancellationBanner(meal)}</div>
+      <p class="dialog-notice" role="status"></p>
+      <section class="dinner-glance-where" aria-label="Where">${dinnerPlaceMarkup(meal)}</section>
+      ${dinnerWhoMarkup(meal)}
+      <div data-dinner-status>${statusPill(dinner.statusLabel)}</div>
+      <div class="dinner-when-notes">${dinnerWhenNotes(meal)}</div>
+      <small data-host-removed>${meal.hostRemoved?'The host has removed the app.':''}</small>
+      ${socialReceiptMarkup(meal)}
+      <div data-detail-agent>${agentCard(meal,dinner)}</div>
+      <div data-detail-tallies>${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}</div>
+      <div data-dinner-response><small data-response-status>${dinnerResponseStatus(meal)}</small><div data-response-body>${responseMarkup}</div></div>
+      ${dinnerDietMarkup(meal)}
+      ${meal.organizer&&!meal.cancelled?`<details class="organizer-details"><summary aria-expanded="false">Edit plan</summary>
+        ${targetsMarkup(meal)}
+        ${dinnerManageForm(meal,dinner)}</details>`:''}
+      <footer class="dinner-footer">${dinnerReportButton(meal)}</footer>
+    </div>
     <div data-detail-action>${primary}</div>
-    <div data-dinner-status>${statusPill(dinner.statusLabel)}</div>
-    ${meal.organizer&&!meal.cancelled?pollTallies(meal,dinner):''}
-    ${socialReceiptMarkup(meal)}
-    ${agentCard(meal,dinner)}
-    ${meal.organizer?'<section class="card stack" data-dinner-diets hidden></section>':'<details class="dinner-diet"><summary>Diet &amp; allergies</summary>'+dietCardMarkup()+'</details>'}
-    ${meal.organizer&&!meal.cancelled?`<details class="organizer-details"><summary>Edit plan</summary>
-      ${targetsMarkup(meal)}
-      ${dinnerManageForm(meal,dinner)}</details>`:''}
-    <footer class="dinner-footer">${dinnerFooter(meal)}</footer>
     </div>`);
   const action = panel.querySelector('[data-detail-action]');
   if (action) action.dinnerAction = primary;
@@ -1635,6 +1676,9 @@ window.addEventListener('popstate',()=>{
 panel.addEventListener('cancel',event=>{ if(panel.querySelector('[data-deleting-account]')){event.preventDefault();return;} if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
 panel.addEventListener('toggle', event=>{
   const disclosure = event.target;
+  if (disclosure.matches('details') && disclosure.closest('.dinner-detail')) {
+    disclosure.querySelector(':scope > summary')?.setAttribute('aria-expanded', String(disclosure.open));
+  }
   if (disclosure.open && disclosure.hasAttribute('data-lazy-diet')) {
     disclosure.removeAttribute('data-lazy-diet');
     loadOwnDiet(disclosure.querySelector('[data-own-diet]'));

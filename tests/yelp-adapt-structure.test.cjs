@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { renderDinner, baseMeal, first, section, escape, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 const social = fs.readFileSync('planner-social.js', 'utf8');
 const text = html => html.replace(/<[^>]*>/g, '').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-const date = html => html.match(/<h3 class="dinner-glance-date"[^>]*>([^<]*)<\/h3>/)[1];
+const date = html => text(html.match(/<p class="dinner-glance-date"[^>]*>(.*?)<\/p>/)[1]);
 const who = html => html.match(/<ul class="dinner-roster"[\s\S]*?<\/ul>/)[0];
 
 test('host and guest detail rosters preserve attendance privacy at every dinner stage', () => {
@@ -57,7 +57,7 @@ test('glance, response and footer replace the jump navigation and secondary acti
     assert.equal((html.match(/data-agent-card/g)||[]).length,Number(organizer&&!cancelled&&!selectedTime));
     assert.equal((html.match(/\bpinned-action\b/g)||[]).length,cancelled?0:1);
     assert.equal(html.includes('data-action="copy-cancellation"'),cancelled);
-    assert.equal(html.includes('<summary>Edit plan</summary>'),organizer&&!cancelled);
+    assert.equal(html.includes('<summary aria-expanded="false">Edit plan</summary>'),organizer&&!cancelled);
     assert.doesNotMatch(html,/<details class="organizer-details" open/);
   }
 });

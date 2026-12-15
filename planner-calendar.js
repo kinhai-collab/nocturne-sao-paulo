@@ -153,7 +153,7 @@ function calendarCheckKey(meal) {
 }
 function dinnerCalendarState(meal, result, scheduleChanged) {
   const sync = meal.calendarSync?.status, mine = meal.myCalendar?.status;
-  const warn = text => ({tone:'warn', text:'⚠ ' + text});
+  const warn = text => ({tone:'warn', text});
   if (meal.hostRemoved) return warn('Calendar invitations for this ' + mealLabel(meal).toLowerCase() + ' are no longer synced.');
   if (mine === 'reconnect' || (result?.status !== 'checked' && calendarAccount?.connections?.some(c => c.status !== 'connected')))
     return warn('Reconnect your calendar to sync');
@@ -175,7 +175,7 @@ function dinnerCalendarState(meal, result, scheduleChanged) {
   }
   if (result?.status === 'incomplete' || result?.status === 'unavailable') return warn('Calendar could not be checked');
   if (result?.status === 'checked' && option)
-    return {tone:'ok', text:meal.calendarEnabled && finalPlan(meal) ? '✓ On your calendar · No conflicts' : '✓ No conflicts'};
+    return {tone:'ok', text:meal.calendarEnabled && finalPlan(meal) ? 'On your calendar · No conflicts' : 'No conflicts'};
   if (!meal.selectedTime && result?.status === 'checked') return null;
   if (scheduleChanged && !result) return warn('New time has not been checked');
   return {tone:'pending', text:'Checking calendar…'};
@@ -188,8 +188,11 @@ function calendarChipContent(meal) {
   const chip = dinnerCalendarState(meal, result, watch?.opened && watch.checkedSchedule !== calendarCheckKey(meal));
   if (!chip) return '';
   const classes = 'class="dinner-calendar-chip calendar-' + chip.tone + '"';
-  return chip.tone === 'neutral' ? '<button type="button" data-action="calendar-settings" ' + classes + '>' + escape(chip.text) + '</button>'
-    : '<span ' + classes + '>' + escape(chip.text) + '</span>';
+  const icon = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M9 3v4M15 3v4"/>'+
+    (chip.tone === 'ok' ? '<path d="m9 15 2 2 4-4"/>' : chip.tone === 'warn' ? '<path d="M12 13v2m0 2v.1"/>' : '')+'</svg>';
+  const content = icon + escape(chip.text);
+  return chip.tone === 'neutral' ? '<a href="?tab=settings" data-action="calendar-settings" ' + classes + '>' + content + '</a>'
+    : '<span ' + classes + '>' + content + '</span>';
 }
 function calendarDinnerMarkup(meal) {
   return '<span data-calendar-dinner aria-live="polite">' + calendarChipContent(meal) + '</span>';
@@ -198,7 +201,10 @@ function paintDinnerCalendarChip(meal) {
   const slot = panel.querySelector('[data-calendar-dinner]');
   if (!slot) return;
   const content = calendarChipContent(meal);
-  if (slot.innerHTML !== content) slot.innerHTML = content;
+  if (slot.calendarContent !== content) {
+    slot.innerHTML = content;
+    slot.calendarContent = content;
+  }
 }
 function paintCalendarChecks(meal,result) {
   if(!panel.open||!activeMeal||calendarCheckKey(activeMeal)!==calendarCheckKey(meal))return;
@@ -309,11 +315,15 @@ async function refreshCalendars(force=false, {calendarOnly=false}={}) {
   finally {calendarRefreshing=false;}
 }
 document.addEventListener('click',async event=>{
-  const button=event.target.closest('button[data-action]');if(!button)return;
+  const button=event.target.closest('button[data-action], a[data-action="calendar-settings"]');if(!button)return;
   const action=button.dataset.action,p=button.dataset.provider;
   if(action==='calendar-onboarding-dismiss')dismissCalendarOnboarding();
   if(action==='calendar-onboarding-connect') {dismissCalendarOnboarding();await loadCalendarStatus();showCalendarSettings();}
-  if(action==='calendar-settings') {await loadCalendarStatus();showCalendarSettings();}
+  if(action==='calendar-settings') {
+    if(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)return;
+    event.preventDefault();
+    await loadCalendarStatus();showCalendarSettings();
+  }
   if(action==='calendar-connect')connectCalendar(p,button);
   if(action==='calendar-back'&&activeMeal)mealDetails(state.meals.find(m=>m.id===activeMeal.id)||activeMeal);
   if(action==='calendar-prefer') {

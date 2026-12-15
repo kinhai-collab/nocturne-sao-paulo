@@ -5,11 +5,11 @@ const vm = require('node:vm');
 const { renderDinner, baseMeal, first, section, escape, finalPlan, planner, mobile, calendar } = require('./helpers/dinner-render.cjs');
 const primaryCount = html => (html.match(/class="[^"]*\bprimary\b[^"]*"/g) || []).length;
 
-test('guest poll and RSVP forms own the single primary action immediately below the roster', () => {
+test('guest poll and RSVP forms own the single pinned primary after the roster', () => {
   for (const meal of [baseMeal(), baseMeal({ selectedTime: first, restaurant: 'Cedar' })]) {
     const html = renderDinner(meal);
     assert.equal(primaryCount(html), 1);
-    assert.match(html, /class="sticky-actions pinned-action"><button class="primary" type="submit">Save/);
+    assert.match(html, /class="sticky-actions pinned-action">(?:<fieldset class="rsvp-options">[\s\S]*?<\/fieldset>)?<button class="primary" type="submit">Save/);
     assert.doesNotMatch(html, /data-action="dinner-next"/);
     assert(html.indexOf('class="dinner-roster"') < html.indexOf('data-form="respond"'));
     assert.match(html, finalPlan(meal) ? /Will you be joining/ : /When works/);

@@ -34,7 +34,7 @@ test('every actionable dinner stage has one private pinned primary, with respons
     assert.equal(pinned.length, 1, stage + '/' + dinner.role);
     assert.equal(primaryCount(html), 1);
     assert(pinned[0].includes('>' + label + '</button>'));
-    assert.doesNotMatch(pinned[0], privateCopy);
+    assert.doesNotMatch(pinned[0].replace(/<[^>]+>/g,' '), privateCopy);
     assert.doesNotMatch(pinned[0], /PRIVATE_TIME|answers|responses/i);
     if (meal.organizer) {
       assert.match(pinned[0], /data-action="share"/);

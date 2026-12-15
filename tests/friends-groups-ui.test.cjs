@@ -414,15 +414,16 @@ test('connected:true alone yields a quiet dismissible receipt; false and absent 
 test('the host sees invited, joined and declined guests in Who and can edit invitations',async()=>{
   const h=harness({'targets-list':[{...people[0],state:'joined'},{...people[1],state:'invited'},
     {...people[2],state:'declined'},{state:'declined'}]});
-  const slot={isConnected:true,innerHTML:''}, roster={isConnected:true,innerHTML:''};
+  const slot={isConnected:true,innerHTML:''}, roster={isConnected:true,innerHTML:''}, summary={innerHTML:''};
   vm.runInContext(section(planner,'function goingSummary(', '\nfunction dinnerAvatarRow('),h.context);
-  h.panel.querySelector=selector=>selector==='.dinner-roster'?roster:selector==='[data-social-targets]'?slot:selector==='[data-social-picker]'?h.picker:null;
+  h.panel.querySelector=selector=>({'.dinner-roster':roster,'.dinner-who-copy':summary,'[data-social-targets]':slot,'[data-social-picker]':h.picker})[selector]||null;
   const host=baseMeal({organizer:true});h.context.activeMeal=host;
   await h.context.loadDinnerTargets(host);
   for (const [name,status] of [['Friend 01','Joined'],['Friend 02','Invited'],['Friend 03','Can’t make it'],['Enkai member','Can’t make it']]) {
     assert(roster.innerHTML.includes(name+'<span class="dinner-person-status">'+status+'</span>'));
   }
   assert.doesNotMatch(roster.innerHTML,privateFields);
+  assert.match(summary.innerHTML,/5 people · 1 going[\s\S]*Chloe hosting · 2 waiting · 2 declined/);
   await h.context.editDinnerTargets();await new Promise(resolve=>setImmediate(resolve));
   await h.context.submitSocialForm({dataset:{form:'social-targets',id:host.id},querySelector:()=>h.picker},{});
   assert.deepEqual(h.calls.find(call=>call.action==='targets-set').payload,{mealId:host.id,targets:people.slice(0,3).map(p=>p.id)});
@@ -571,9 +572,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261214/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261214/);
-  assert.match(html,/planner-notifications\.js\?v=20261214/);
+  assert.match(html,/planner-social\.js\?v=20261216/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261216/);
+  assert.match(html,/planner-notifications\.js\?v=20261216/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

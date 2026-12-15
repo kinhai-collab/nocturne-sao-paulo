@@ -484,7 +484,7 @@ function socialReceiptMarkup(meal) {
   if(meal.hostRemoved)return '';
   return connectionReceipt?.id===meal.id?'<section class="connection-receipt row spread" role="status"><p>You and '+socialPersonLabel(connectionReceipt.host,meal.hostProfile,{preserveLabel:true})+' are now connections.</p>'+socialButton('dismiss-receipt','','Dismiss')+'</section>':'';
 }
-function dinnerRosterMarkup(meal, targets = []) {
+function dinnerRosterPeople(meal, targets = []) {
   const {avatars} = goingSummary(meal);
   const people = avatars.filter(person => person.status !== 'Invited');
   if (meal.organizer && !meal.hostRemoved) {
@@ -493,9 +493,54 @@ function dinnerRosterMarkup(meal, targets = []) {
     people.push(...targets.filter(person => !person.handle || !answered.has(person.handle)),
       ...avatars.filter(person => person.status === 'Invited'));
   }
+  return people;
+}
+function dinnerRosterMarkup(people) {
   return people.map(({name, handle, status}) =>
     '<li class="dinner-person">'+socialPersonLabel(name,handle,{preserveLabel:status==='Host'})+
     '<span class="dinner-person-status">'+escape(status)+'</span></li>').join('');
+}
+function dinnerWhoCopy(people) {
+  // Summarize precisely the visible roster. Joining the invitation is not a Going RSVP.
+  const states = {Host:'going', Going:'going', Maybe:'maybe', [attendanceLabels.declined]:'declined'};
+  const counts = {going:0, maybe:0, waiting:0, declined:0};
+  for (const person of people) counts[states[person.status] || 'waiting']++;
+  const host = people.find(person => person.status === 'Host');
+  const name = host && (typeof plannerProfile === 'undefined' ? host.name : plannerProfile.label(host.name, null));
+  const note = [name && (name === 'Your host' ? name : name + ' hosting'),
+    counts.maybe && counts.maybe + ' maybe', counts.waiting && counts.waiting + ' waiting',
+    counts.declined && counts.declined + ' declined'].filter(Boolean).join(' · ');
+  const avatars = people.slice(0, 5).map(({name, handle, status}) =>
+    '<span class="dinner-who-avatar" data-rsvp="'+(states[status] || 'waiting')+'">'+
+    socialPersonLabel(name, handle, {preserveLabel:status === 'Host'})+'</span>');
+  if (people.length > avatars.length) avatars.push('<span class="dinner-who-overflow">+'+(people.length - avatars.length)+'</span>');
+  return '<strong class="detail-row-title">'+people.length+(people.length === 1 ? ' person' : ' people')+' · '+counts.going+' going</strong>'+
+    (note ? '<span class="detail-row-note">'+escape(note)+'</span>' : '')+
+    (avatars.length ? '<span class="dinner-who-avatars" aria-hidden="true">'+avatars.join('')+'</span>' : '');
+}
+function dinnerWhoMarkup(meal) {
+  const people = dinnerRosterPeople(meal);
+  return `<details class="dinner-glance-who" aria-label="Who’s coming">
+    <summary aria-expanded="false">
+      <svg class="detail-row-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.6-3.3 3-5 6-5s5.4 1.7 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.4.2 4 1.7 4.5 4.5"/></svg>
+      <span class="dinner-who-copy">${dinnerWhoCopy(people)}</span>
+    </summary>
+    <ul class="dinner-roster" aria-label="Participants">${dinnerRosterMarkup(people)}</ul>
+  </details>`;
+}
+function paintDinnerRoster(container, roster, people, cachedOnly = false) {
+  roster.innerHTML = dinnerRosterMarkup(people);
+  const copy = container.querySelector('.dinner-who-copy');
+  if (copy) copy.innerHTML = dinnerWhoCopy(people);
+  loadSocialProfiles(container.querySelector('.dinner-glance-who') || roster, {cachedOnly});
+}
+function repaintDinnerRoster(detail, previousMeal, meal) {
+  const roster = detail.querySelector('.dinner-roster');
+  if (!roster) return;
+  const before = dinnerRosterPeople(previousMeal, roster.dinnerTargets);
+  if (!meal.organizer || meal.hostRemoved) delete roster.dinnerTargets;
+  const after = dinnerRosterPeople(meal, roster.dinnerTargets);
+  if (JSON.stringify(before) !== JSON.stringify(after)) paintDinnerRoster(detail, roster, after, true);
 }
 function targetsMarkup(meal) {
   return meal.organizer ? '<div class="invited-enkai" data-social-targets></div>' : '';
@@ -515,8 +560,7 @@ async function loadDinnerTargets(meal) {
     for (const row of Array.isArray(rows)?rows:[]) {
       if (row?.state==='declined' && !row.id) roster.dinnerTargets.push({name:'Enkai member',status:attendanceLabels.declined});
     }
-    roster.innerHTML=dinnerRosterMarkup(activeMeal,roster.dinnerTargets);
-    loadSocialProfiles(roster);
+    paintDinnerRoster(panel, roster, dinnerRosterPeople(activeMeal,roster.dinnerTargets));
     if(slot) {
       slot.socialTargets=targets;
       slot.innerHTML=activeMeal.cancelled?'':socialButton('edit-targets','','Change invitations');
