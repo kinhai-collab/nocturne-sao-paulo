@@ -172,8 +172,10 @@ test('profile handles and signed photos expire at 120 seconds and are discarded 
 
 test('Settings offers Friends & groups, with accurate separate device names', () => {
   const h=harness();
+  h.context.document={body:{dataset:{plannerTheme:'supper-club'}}};
   h.context.calendarSettingsMarkup=()=>'';
-  vm.runInContext(section(planner,'function settings(','\nfunction render('),h.context);
+  h.context.calendarSettingsSummary=()=>'Not connected';
+  vm.runInContext(section(planner,'const settingsSectionsKey =','\nfunction showDeleteAccount('),h.context);
   const html=h.context.settings();
   assert.match(html,/Friends & groups/);assert.doesNotMatch(html,/Saved guests/);
   assert.match(h.context.friendsGroupsMarkup(),/Names on this device[\s\S]*These names stay on this device and are not accounts/);
@@ -571,9 +573,9 @@ test('social outages fail soft; sign-out and account switch erase caches and rej
 
 test('all planner assets use the new cache version and social runtime is loaded before planner',()=>{
   const html=fs.readFileSync('planner.html','utf8');
-  assert.match(html,/planner-social\.js\?v=20261214/);assert.doesNotMatch(html,/v=20261130/);
-  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261214/);
-  assert.match(html,/planner-notifications\.js\?v=20261214/);
+  assert.match(html,/planner-social\.js\?v=20261215/);assert.doesNotMatch(html,/v=20261130/);
+  assert.match(html,/supabase\/functions\/_shared\/time-preferences\.js\?v=20261215/);
+  assert.match(html,/planner-notifications\.js\?v=20261215/);
   assert(html.indexOf('planner-social.js')<html.indexOf('src="planner.js'));
 });
 

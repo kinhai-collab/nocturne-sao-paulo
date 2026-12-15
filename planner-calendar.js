@@ -27,6 +27,26 @@ function calendarNoticeMessage(status) {
   }
 }
 function connectedCalendars() { return calendarAccount?.connections?.filter(c=>c.status==='connected') || []; }
+function calendarSettingsSummary() {
+  if (!calendarAccount) return 'Tap to view';
+  if (!calendarAccount.connections?.length) return 'Not connected';
+  return Object.entries(calendarNames).map(([provider, name]) => {
+    const connection = calendarAccount.connections.find(item => item.provider === provider);
+    if (!connection) return name + ' not connected';
+    return name + (connection.status === 'connected' ? ' connected' : ' needs reconnecting');
+  }).join(' · ');
+}
+function setCalendarAccount(account) {
+  const sections = document.querySelectorAll('[data-settings-calendar]');
+  const previous = sections.length ? calendarSettingsMarkup(true) : null;
+  calendarAccount = account;
+  if (!sections.length) return;
+  const markup = calendarSettingsMarkup(true);
+  for (const section of sections) {
+    setSettingsSummary(section, calendarSettingsSummary());
+    if (markup !== previous) section.outerHTML = markup;
+  }
+}
 async function loadCalendarStatus(force=false, onLoaded) {
   if(!credential)return;
   if(!force&&Date.now()-calendarStatusAt<60000)return;
@@ -35,16 +55,16 @@ async function loadCalendarStatus(force=false, onLoaded) {
   try {
     const account = await api('calendar-status');
     if (session !== credential || request !== calendarStatusRequest) return;
-    calendarAccount = account;
+    setCalendarAccount(account);
     calendarStatusAt = Date.now();
   } catch {
-    if (session === credential && request === calendarStatusRequest) calendarAccount = null;
+    if (session === credential && request === calendarStatusRequest) setCalendarAccount(null);
     return;
   }
   onLoaded?.();
 }
 function paintLoadedCalendarStatus() {
-  for (const section of document.querySelectorAll('.calendar-settings')) section.outerHTML = calendarSettingsMarkup();
+  for (const section of document.querySelectorAll('.calendar-settings:not([data-settings-calendar])')) section.outerHTML = calendarSettingsMarkup();
   if (panel.dinnerRefresh && panel.open) paintDinnerCalendarChip(activeMeal);
 }
 function paintDashboardCalendarOffer() {
@@ -75,15 +95,16 @@ function dismissCalendarOnboarding() {
   document.querySelectorAll('.calendar-onboarding').forEach(node => node.remove());
   render();
 }
-function calendarSettingsMarkup() {
-  return '<section class="card stack calendar-settings"><h2>Your calendars</h2><p>Check your Google primary calendar and Outlook default calendar for conflicts. You can send and accept calendar invitations for confirmed dates.</p>'+
+function calendarSettingsMarkup(inSettings = false) {
+  const start = inSettings ? '<div class="stack calendar-settings" data-settings-calendar>' : '<section class="card stack calendar-settings"><h2>Your calendars</h2>';
+  return start+'<p>Check your Google primary calendar and Outlook default calendar for conflicts. You can send and accept calendar invitations for confirmed dates.</p>'+
     '<small>Enkai checks free/busy only: it reads only when you\'re busy (event start and end times and your own busy/response status), never event titles, descriptions, locations or other attendees. Only you see your conflicts. Conflict details are not saved in the Enkai database. Connecting is optional; you can still vote and RSVP without it.</small>'+
     ['google','microsoft'].map(p=>{
       const c=calendarAccount?.connections?.find(c=>c.provider===p),primary=calendarAccount?.preferredProvider===p;
       return '<div class="calendar-provider stack"><strong>'+calendarNames[p]+'</strong>'+(c?'<small>'+escape(c.email)+' · '+(c.status==='connected'?'Connected':'Reconnect needed')+'</small>':'')+
         '<div class="row">'+(!c||c.status!=='connected'?'<button data-action="calendar-connect" data-provider="'+p+'">'+(c?'Reconnect ':'Connect ')+calendarNames[p]+'</button>':'<button data-action="calendar-prefer" data-provider="'+p+'" '+(primary?'disabled':'')+'>'+(primary?'Used for invitations':'Use for invitations')+'</button>')+
         (c?'<button data-action="calendar-disconnect" data-provider="'+p+'">Disconnect</button>':'')+'</div></div>';
-    }).join('')+'<small>Enkai uses calendar access to check free/busy times and manage invitations for your dates. You can disconnect here at any time. Existing calendar events stay in your calendar.</small></section>';
+    }).join('')+'<small>Enkai uses calendar access to check free/busy times and manage invitations for your dates. You can disconnect here at any time. Existing calendar events stay in your calendar.</small>'+(inSettings?'</div>':'</section>');
 }
 function showCalendarSettings() {
   persistOpenDraft();
@@ -317,11 +338,11 @@ document.addEventListener('click',async event=>{
   if(action==='calendar-connect')connectCalendar(p,button);
   if(action==='calendar-back'&&activeMeal)mealDetails(state.meals.find(m=>m.id===activeMeal.id)||activeMeal);
   if(action==='calendar-prefer') {
-    try {calendarAccount=await api(action,{provider:p});calendarStatusAt=Date.now();if(panel.open)showCalendarSettings();else render();}catch(error){message(error.message);}
+    try {setCalendarAccount(await api(action,{provider:p}));calendarStatusAt=Date.now();if(panel.open)showCalendarSettings();else render();}catch(error){message(error.message);}
   }
   if(action==='calendar-disconnect')show('Disconnect '+calendarNames[p]+'?', '<div class="stack"><p>Enkai will stop checking this calendar and syncing invitations for your dates. Existing calendar events remain.</p><button data-action="calendar-confirm-disconnect" data-provider="'+p+'">Disconnect calendar</button><button data-action="calendar-settings">Keep connected</button></div>');
   if(action==='calendar-confirm-disconnect') {
-    try {calendarAccount=await api('calendar-disconnect',{provider:p});calendarChecks.clear();showCalendarSettings();}catch(error){message(error.message);}
+    try {setCalendarAccount(await api('calendar-disconnect',{provider:p}));calendarChecks.clear();showCalendarSettings();}catch(error){message(error.message);}
   }
   if(action==='cancel-dinner'&&activeMeal?.organizer) {
     const name = mealLabel(activeMeal).toLowerCase();

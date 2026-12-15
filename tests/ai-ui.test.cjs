@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {planner, section, loadMealLabels} = require('./helpers/dinner-render.cjs');
+const {settingsHelpers, wireSettingsToggles} = require('./helpers/settings-sections.cjs');
 const ai = fs.readFileSync('planner-ai.js', 'utf8');
 const social = fs.readFileSync('planner-social.js', 'utf8');
 const escape = section(planner, 'const escape =', '\nconst format =');
@@ -33,12 +34,22 @@ catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
 // below exercises the same callbacks through native buttons, dialogs and focus.
 function element(tag) {
   return {tag, dataset: {}, children: [], siblings: [], isConnected: true, innerHTML: '', textContent: '',
+    classList: {add() {}},
     after(other) { this.siblings.push(other); },
-    append(other) { this.children.push(other); },
+    append(...others) { this.children.push(...others); },
+    insertAdjacentHTML(position, markup) {
+      assert.equal(position, 'afterend');
+      const section = this.nextElementSibling = element('section');
+      section.markup = markup;
+      section.body = element('div');
+      section.summary = element('span');
+    },
     closest() { return this; },
     setAttribute() {}, querySelectorAll() { return []; },
     querySelector(selector) {
       if (selector === 'dialog[open]') return this.children.find(child => child.open);
+      if (selector === '[data-settings-body]') return this.body;
+      if (selector === '[data-settings-summary]') return this.summary;
       return null;
     },
     showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
@@ -50,9 +61,11 @@ test('a persisted decision gates recommendation requests and Settings edits upda
   for (const status of ['declined', 'granted']) {
     const meal = {id: 'A'}, dinner = element('section'), settings = element('section');
     const calls = [], caps = {flags: {ai_signals: true, ai_recommend: true, ai_explanations: true}, consent: null};
+    const remembered = status === 'granted' ? {'restaurant-explanations': true} : {};
     let saveConsent, learningEnabled = true, items = [{id: 'old', name: 'Alder', kind: 'vote', createdAt: '2026-11-20'}];
     const context = vm.createContext({credential: 'session', provider: 'google', panel: {open: true},
       activeMeal: meal, state: {meals: [meal]}, document: {createElement: element},
+      localStorage: {getItem: key => key === 'enkai-settings-sections-v1' ? JSON.stringify(remembered) : null},
       api: async (action, params) => {
         calls.push({action, params});
         if (action === 'account-info') return {provider: 'google', linked: false, email: null, aiCapabilities: caps};
@@ -65,7 +78,7 @@ test('a persisted decision gates recommendation requests and Settings edits upda
         return {ok: true};
       }});
     loadMealLabels(context);
-    const ui = vm.runInContext(escape + '\n' + social + '\n' + ai + '\nplannerAi', context);
+    const ui = vm.runInContext([escape, settingsHelpers, social, ai, 'plannerAi'].join('\n'), context);
     await ui.dinner(meal, dinner);
     const section = dinner.siblings[0], body = section.children[1];
     assert.match(body.innerHTML, /View suggestions/);
@@ -84,13 +97,26 @@ test('a persisted decision gates recommendation requests and Settings edits upda
     assert.equal(calls.filter(call => call.action === 'ai-consent-set').length, 1);
 
     ui.settings(settings, caps); await tick();
-    const profile = settings.siblings.find(section => section.children[0].textContent === 'Your taste profile').children[1];
-    const permission = settings.siblings.find(section => section.children[0].textContent === 'Restaurant explanations').children[1];
-    assert.match(permission.innerHTML, new RegExp(status === 'declined' ? 'Off' : 'Allowed'));
+    const taste = settings.nextElementSibling, explanations = taste.nextElementSibling;
+    for (const [card, id, title] of [[taste, 'taste-profile', 'Your taste profile'],
+      [explanations, 'restaurant-explanations', 'Restaurant explanations']]) {
+      const button = card.markup.match(/<button\b[^>]*>/)[0];
+      assert.match(button, /type="button"/);
+      assert.ok(button.includes(`aria-expanded="${Boolean(remembered[id])}"`));
+      const bodyId = button.match(/aria-controls="([^"]+)"/)[1];
+      const body = card.markup.match(new RegExp('<div\\b[^>]*id="' + bodyId + '"[^>]*>'))[0];
+      assert.equal(/\bhidden\b/.test(body), !remembered[id]);
+      assert.ok(card.markup.includes(title));
+    }
+    const profile = taste.body.children[0], permission = explanations.body.children[0];
+    assert.equal(permission.textContent, 'OpenAI explanations · ' + (status === 'declined' ? 'Off' : 'Allowed'));
+    assert.equal(explanations.summary.textContent, 'OpenAI explanations: ' + (status === 'declined' ? 'Off' : 'Allowed'));
+    assert.equal(taste.summary.textContent, 'Learning on');
     assert.match(profile.innerHTML, /role="switch" data-learning checked/);
     assert.match(profile.innerHTML, /Voted for · Alder[\s\S]*<time datetime="2026-11-20/);
     profile.onchange({target: {matches: () => true, checked: false}}); await tick();
     assert.equal(learningEnabled, false);
+    assert.equal(taste.summary.textContent, 'Learning off');
     profile.onclick({target: {closest: () => ({hasAttribute: name => name === 'data-remove', dataset: {remove: 'old'}})}});
     await tick();
     assert.match(profile.innerHTML, /No items in your taste profile/);
@@ -103,13 +129,14 @@ async function pageFixture(browser, viewport) {
   await page.setContent(`<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
     <meta name="viewport" content="width=device-width,initial-scale=1"></head>
-    <body><main><section id="settings"><div data-account-info></div></section></main>
+    <body><main><section data-settings-section="account"><div data-account-info></div></section></main>
     <dialog id="panel" aria-label="Dinner details"><section id="dinner-where"><h2>Where</h2></section></dialog></body></html>`);
   await page.addStyleTag({content: fs.readFileSync('planner.css', 'utf8')});
   await page.addScriptTag({path: 'meal-name.js'});
   await page.addScriptTag({path: 'meal-time.js'});
   await page.addScriptTag({content: section(planner, 'const mealZone =', 'const mealDateTime =')});
-  await page.addScriptTag({content: escape + '\n' + social + '\n' + ai});
+  await page.addScriptTag({content: [escape, settingsHelpers, social, ai].join('\n')});
+  await page.evaluate(wireSettingsToggles);
   await page.evaluate(() => {
     window.credential = 'session-A';
     window.provider = 'google';
@@ -188,6 +215,9 @@ test('offline browser covers consent, rules cards, profile controls, late reads 
 
     const page = await pageFixture(browser, qa.mobile_viewports[0]);
     await page.evaluate(() => openSettings());
+    const taste = page.getByRole('button', {name: /Your taste profile/});
+    assert.equal(await taste.getAttribute('aria-expanded'), 'false');
+    await taste.click();
     const learning = page.getByRole('switch', {name: 'Learn from my restaurant choices'});
     assert.equal(await learning.isChecked(), true);
     assert.match(await page.locator('time').first().innerText(), /2026/);
@@ -200,6 +230,7 @@ test('offline browser covers consent, rules cards, profile controls, late reads 
     await page.getByText('Delete all', {exact: true}).click();
     await page.getByRole('button', {name: 'Delete all items'}).click();
     await page.getByText('No items in your taste profile.').waitFor();
+    await page.getByRole('button', {name: /Restaurant explanations/}).click();
     await page.getByRole('button', {name: 'Change permission'}).click();
     await page.getByRole('button', {name: 'Allow', exact: true}).click();
     await page.getByText('OpenAI explanations · Allowed').waitFor();

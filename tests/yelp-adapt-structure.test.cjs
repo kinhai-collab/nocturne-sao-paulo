@@ -67,10 +67,10 @@ function homeHarness(meals = []) {
   const context = vm.createContext({ escape, URL, URLSearchParams, Intl, Date,
     credential: 'session', state: { meals, wishes: [], people: [], busy: [] }, view: 'dashboard',
     restoringSignIn: false, invite: null, provider: 'google', root: { innerHTML: '', querySelector: () => null }, panel: { open: false },
-    document: { querySelector: () => settingsButton, querySelectorAll: () => [] },
+    document: { body: {dataset: {plannerTheme: 'supper-club'}}, querySelector: () => settingsButton, querySelectorAll: () => [] },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     readPlanDraft: () => null, syncPinnedActionLayout() {}, savedSegment: 'places', writePlannerRoute() {}, calendarSettingsMarkup: () => '',
-    calendarOnboardingMarkup: () => '', card: () => '<article>Dinner</article>', isPolling: () => false,
+    calendarSettingsSummary: () => 'Not connected', calendarOnboardingMarkup: () => '', card: () => '<article>Dinner</article>', isPolling: () => false,
     syncGuideSaves() {}, maps: () => '#',
   });
   vm.runInContext(fs.readFileSync('planner-private.js','utf8'), context);
