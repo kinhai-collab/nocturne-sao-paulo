@@ -785,15 +785,72 @@ function wishlist() {
   return `<div class="saved-hub stack"><div class="saved-segments" role="radiogroup" aria-label="My Circle sections">${segments}</div>
     ${savedSegment === 'people' ? savedPeopleMarkup() : privateListsMarkup()}</div>`;
 }
+const settingsSectionsKey = 'enkai-settings-sections-v1';
+const settingsAccountFallback = 'Sign-in details, sign out';
+const settingsOpen = new Map();
+let lastSettingsSnapshot;
+function readSettingsSections() {
+  try {
+    const snapshot = localStorage.getItem(settingsSectionsKey);
+    if (snapshot === lastSettingsSnapshot) return;
+    const stored = JSON.parse(snapshot);
+    settingsOpen.clear();
+    for (const [id, open] of Object.entries(stored || {})) {
+      if (typeof open === 'boolean') settingsOpen.set(id, open);
+    }
+    lastSettingsSnapshot = snapshot;
+  } catch { /* Keep in-memory preferences when storage is unavailable. */ }
+}
+
+function settingsSection(id, title, icon, summary, body = '') {
+  readSettingsSections();
+  const open = settingsOpen.get(id) === true;
+  return `<section class="card settings-section" data-settings-section="${id}">
+    <h2><button type="button" data-action="toggle-settings-section" aria-expanded="${open}" aria-controls="settings-body-${id}">
+      <span class="settings-icon" aria-hidden="true">${icon}</span>
+      <span class="settings-label"><span>${escape(title)}</span><small data-settings-summary>${escape(summary)}</small></span>
+      <span class="settings-chevron" aria-hidden="true"></span>
+    </button></h2>
+    <div class="stack" id="settings-body-${id}" data-settings-body${open ? '' : ' hidden'}>${body}</div>
+  </section>`;
+}
+function setSettingsSummary(element, text, previous) {
+  const summary = element.closest('[data-settings-section]')?.querySelector('[data-settings-summary]');
+  if (summary && text && (previous === undefined || summary.textContent === previous)) summary.textContent = text;
+}
+function toggleSettingsSection(button) {
+  const section = button.closest('[data-settings-section]');
+  const open = button.getAttribute('aria-expanded') !== 'true';
+  section.querySelector('[data-settings-body]').hidden = !open;
+  button.setAttribute('aria-expanded', String(open));
+  // Merge changes another tab may have made since these headers were drawn.
+  readSettingsSections();
+  settingsOpen.set(section.dataset.settingsSection, open);
+  try {
+    const snapshot = JSON.stringify(Object.fromEntries(settingsOpen));
+    localStorage.setItem(settingsSectionsKey, snapshot);
+    lastSettingsSnapshot = snapshot;
+  } catch {}
+}
+function settingsThemeName() {
+  return document.body.dataset.plannerTheme === 'after-hours' ? 'After Hours' : 'Supper Club';
+}
 function settings() {
   if (!credential) return '';
-  return `<div class="stack">
-    <section class="card stack"><h2>Account</h2><div class="stack" data-account-profile></div><div data-account-info>${accountInfoMarkup()}</div><div class="row"><button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div></section>
-    <section class="card stack"><h2>Appearance</h2><div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div></section>
-    ${calendarSettingsMarkup()}
-    ${dietCardMarkup()}
-    <section class="card stack"><h2>Notifications</h2><p>Notifications appear only in Enkai. We don't send email or push.</p></section>
-    <section class="card stack"><h2>Planning</h2><div class="row"><button data-action="private-preferences">Planning preferences</button><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div><small>Manual blocks stay on this device.</small></section><a href="privacy.html">Privacy & account information</a>
+  return `<div class="stack settings-list" data-settings-view>
+    ${settingsSection('account', 'Account', '👤', settingsAccountFallback, `
+      <div class="stack" data-account-profile></div><div data-account-info>${accountInfoMarkup()}</div>
+      <div class="row"><button data-action="signout">Sign out</button><button type="button" data-action="delete-account">Delete my account</button></div>`)}
+    ${settingsSection('appearance', 'Appearance', '🎨', settingsThemeName(), `
+      <div class="row"><button data-action="theme" data-id="supper-club">Supper Club</button><button data-action="theme" data-id="after-hours">After Hours</button></div>`)}
+    ${settingsSection('calendars', 'Your calendars', '🗓️', calendarSettingsSummary(), calendarSettingsMarkup(true))}
+    ${settingsSection('diet', 'Diet & allergies', '🥗', 'Tap to view', dietCardMarkup(true))}
+    ${settingsSection('notifications', 'Notifications', '🔔', 'Only inside Enkai: no email or push',
+      "<p>Notifications appear only in Enkai. We don't send email or push.</p>")}
+    ${settingsSection('planning', 'Planning', '🍽️', 'Preferences, friends & groups, calendar blocks', `
+      <div class="row"><button data-action="private-preferences">Planning preferences</button><button data-action="social-home">Friends & groups</button><button data-action="busy">Manual calendar blocks</button></div>
+      <small>Manual blocks stay on this device.</small>`)}
+    <a href="privacy.html">Privacy &amp; account information</a>
   </div>`;
 }
 function showDeleteAccount() {
@@ -875,6 +932,18 @@ function render() {
   }
   if (!credential && view==='settings') view='dashboard';
   writePlannerRoute(true);
+  const settingsVisible = view === 'settings' && !invite;
+  const mounted = settingsVisible && root.querySelector('[data-settings-view]');
+  if (mounted && mounted.session === credential && mounted.epoch === socialEpoch) {
+    // Keep the live form controls, their focus, and their pending requests on a redraw.
+    setSettingsSummary(mounted.querySelector('[data-settings-section="appearance"]'), settingsThemeName());
+    const offer = privateImportMarkup();
+    const existing = root.querySelector('[data-place-import]');
+    if (existing) existing.outerHTML = offer;
+    else if (offer) root.insertAdjacentHTML('beforeend', offer);
+    syncPinnedActionLayout();
+    return;
+  }
   const names={dashboard:'Your dates await',polls:'Needs your attention',wishlist:'My Circle',settings:'Settings',discover:'Find your next table'};
   const compact = credential && !invite && view==='dashboard' && state.meals.length;
   const segmentFocused = document.activeElement?.dataset?.savedSegment;
@@ -896,7 +965,12 @@ function render() {
   syncPinnedActionLayout();
   hydrateDashboardMedia(false);
   if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
-  if (view === 'settings' && !invite) {
+  if (settingsVisible) {
+    const screen = root.querySelector('[data-settings-view]');
+    if (screen) {
+      screen.session = credential;
+      screen.epoch = socialEpoch;
+    }
     loadAccountInfo(root.querySelector('[data-account-info]'));
     plannerProfile.settings(root.querySelector('[data-account-profile]'));
     loadOwnDiet(root.querySelector('[data-own-diet]'));
@@ -1753,6 +1827,7 @@ document.addEventListener('click', event=>{
   if(action?.startsWith('social-')) {socialAction(action,id,button);return;}
   if(action?.startsWith('private-')) {try {Promise.resolve(privateAction(action,id,button)).catch(error=>{if(error.message!=='session_changed')message(error.message);});} catch(error){message(error.message);} return;}
   switch(action) {
+    case 'toggle-settings-section': toggleSettingsSection(button); break;
     case 'open-invite': openInviteForm(); break;
     case 'close': if (deviceSheet) closeDeviceSheet(); else if (restaurantReturn) closeRestaurantBrowser(); else {persistOpenDraft(); panel.close(); setMealAddress('',true); render();} break;
     case 'retry-invite': loadInvitation(); break;

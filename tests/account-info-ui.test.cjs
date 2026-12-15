@@ -8,7 +8,8 @@ function settingsPage(provider, respond) {
   const calls = [];
   const context = vm.createContext({
     provider, credential: 'session-A', endpoint: 'https://synthetic.invalid',
-    calendarSettingsMarkup: () => '', panel: {querySelector: () => null}, savedSession: () => null,
+    calendarSettingsMarkup: () => '', calendarSettingsSummary: () => 'Not connected',
+    document: {body: {dataset: {plannerTheme: 'supper-club'}}}, panel: {querySelector: () => null}, savedSession: () => null,
     fetch: async (_, options) => {
       const body = JSON.parse(options.body);
       calls.push({body, authorization: options.headers.Authorization});
@@ -18,11 +19,13 @@ function settingsPage(provider, respond) {
   vm.runInContext(section(planner, 'const escape =', '\nconst format ='), context);
   vm.runInContext(fs.readFileSync('planner-social.js', 'utf8'), context);
   vm.runInContext(section(planner, 'async function api(', '\nasync function refresh('), context);
-  vm.runInContext(section(planner, 'function settings()', '\nfunction showDeleteAccount('), context);
+  vm.runInContext(section(planner, 'const settingsSectionsKey =', '\nfunction showDeleteAccount('), context);
   function mount() {
     const html = context.settings();
-    const container = {isConnected: true, innerHTML: html.match(/<div data-account-info>([\s\S]*?)<\/div>/)[1]};
-    return {container, loaded: context.loadAccountInfo(container)};
+    const summary = {textContent: 'Sign-in details, sign out'};
+    const container = {isConnected: true, closest: () => ({querySelector: () => summary}),
+      innerHTML: html.match(/<div data-account-info>([\s\S]*?)<\/div>/)[1]};
+    return {container, summary, loaded: context.loadAccountInfo(container)};
   }
   return {context, calls, mount};
 }
@@ -35,6 +38,8 @@ test('Settings loads account information once per credential and refreshes it af
   first.container.isConnected = false;
   await Promise.all([first.loaded, second.loaded]);
   assert.doesNotMatch(first.container.innerHTML, /Also linked/);
+  assert.equal(first.summary.textContent, 'Sign-in details, sign out');
+  assert.equal(second.summary.textContent, '<one>&@example.com');
   assert.match(second.container.innerHTML, /Signed in as &lt;one&gt;&amp;@example.com with Microsoft/);
   assert.match(second.container.innerHTML, /Also linked: Google/);
   assert.doesNotMatch(second.container.innerHTML, /data-action="link-/);

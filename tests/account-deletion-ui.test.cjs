@@ -8,7 +8,8 @@ test('Settings opens a deletion confirmation only for a signed-in account', asyn
   assert.doesNotMatch(page.root.innerHTML,/Delete my account/);
   page.open(); assert.equal(page.panel.open,false);
   page.signIn();
-  assert.match(page.root.innerHTML,/<h2>Account<\/h2>[\s\S]*?data-action="delete-account">Delete my account/);
+  const account = page.root.innerHTML.match(/<section [^>]*data-settings-section="account">([\s\S]*?)<\/section>/)[1];
+  assert.match(account,/data-action="delete-account">Delete my account/);
   page.open();
   for (const term of ['profile','diet','place lists','friend connections','private groups','notifications','calendar connections',
     'every device','hosted dates','The host has removed the app.','kept anonymously','cannot be undone','Type DELETE']) {

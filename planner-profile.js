@@ -147,6 +147,7 @@ const plannerProfile = (() => {
       return;
     }
     if (!current()) return;
+    setSettingsSummary(container, profile.name, settingsAccountFallback);
     container.innerHTML = `<div data-profile-person></div>
       <label>Profile photo<input data-photo type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" aria-describedby="photo-help"></label>
       <small id="photo-help"></small>

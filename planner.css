@@ -123,6 +123,56 @@ body[data-planner-theme] :is(.primary, button[aria-pressed="true"], button[aria-
   padding-inline: .45rem;
   color: var(--accent);
 }
+#planner:has(.settings-list) { max-width: 48rem; }
+.settings-list { gap: .55rem; }
+.settings-section { padding: 0; min-width: 0; }
+.settings-section > h2 { margin: 0; }
+.settings-section [data-action="toggle-settings-section"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .8rem;
+  width: 100%;
+  min-height: 60px;
+  padding: .65rem 1rem;
+  border: 0;
+  border-radius: 1rem;
+  background: transparent;
+  text-align: start;
+}
+.settings-icon {
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background: var(--bg);
+  font-size: 1.15rem;
+}
+.settings-label { display: grid; min-width: 0; gap: .15rem; font: 1.2rem/1.2 Georgia, serif; }
+.settings-label small {
+  font: .85rem/1.35 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.settings-chevron {
+  width: .5rem;
+  height: .5rem;
+  margin-inline: .3rem;
+  border-right: 2px solid var(--accent);
+  border-bottom: 2px solid var(--accent);
+  transform: rotate(45deg);
+}
+.settings-section [aria-expanded="true"] .settings-chevron { transform: rotate(225deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .settings-chevron { transition: transform .16s ease; }
+}
+.settings-section > [data-settings-body] {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.settings-list > a { justify-self: start; margin-block-start: .4rem; }
 header nav { align-items: center; }
 
 .option input[type="radio"] {

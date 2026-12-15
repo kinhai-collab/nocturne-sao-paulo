@@ -45,6 +45,58 @@ test('DI1 late responses after sign-out cannot paint a shared device',async()=>{
   await pending;
   assert.doesNotMatch(h.container.innerHTML,/DIET_PRIVATE_NOTE|vegan/);
 });
+test('Settings shows the saved diet and preserves later edits across asynchronous saves and reads', async () => {
+  const {context, container, form, status} = harness();
+  const pending = new Map();
+  context.api = (action, payload) => new Promise(resolve => pending.set(action, {payload, resolve}));
+  let summary = 'Tap to view';
+  context.setSettingsSummary = (card, text) => {
+    assert.equal(card, container);
+    summary = text;
+  };
+  container.hasAttribute = name => name === 'data-settings-diet';
+  let mountedForm = null;
+  container.querySelector = selector => selector === '[data-form="diet-save"]' ? mountedForm : status;
+
+  const loading = context.loadOwnDiet(container);
+  assert.equal(summary, 'Tap to view');
+  pending.get('diet-get').resolve({diet: {tags:['vegan'], note:'Original'}});
+  await loading;
+  assert.equal(summary, 'Vegan');
+  const firstForm = container.innerHTML;
+  assert.match(firstForm, /data-form="diet-save"/);
+  assert.doesNotMatch(firstForm, /<h3/);
+
+  mountedForm = form;
+  const box = {value:'nut-allergy', checked:true, defaultChecked:false};
+  const note = {value:'First edit', defaultValue:'Original'};
+  form.elements = {dietNote:note};
+  form.querySelectorAll = selector => selector === '[name="dietTag"]' ? [box] : [];
+  form.querySelector = selector => selector === '[data-action="diet-remove"]' ? {} : status;
+  form.values = [['dietTag','nut-allergy'], ['dietNote',note.value]];
+  const oldRead = context.loadOwnDiet(container);
+  const saving = context.saveOwnDiet(form);
+  assert.equal(pending.get('diet-save').payload.note, 'First edit');
+  box.checked = false;
+  note.value = 'Still typing';
+  pending.get('diet-save').resolve({diet: {tags:['nut-allergy'], note:'First edit'}});
+  await saving;
+  pending.get('diet-get').resolve({diet: null});
+  await oldRead;
+  assert.equal(summary, 'Nut allergy');
+  assert.equal(box.checked, false);
+  assert.equal(box.defaultChecked, true);
+  assert.equal(note.value, 'Still typing');
+  assert.equal(note.defaultValue, 'First edit');
+
+  const refresh = context.loadOwnDiet(container);
+  pending.get('diet-get').resolve({diet: {tags:[], note:'Saved from the dinner page'}});
+  await refresh;
+  assert.equal(summary, 'Diet note saved');
+  assert.equal(note.value, 'Still typing');
+  assert.equal(note.defaultValue, 'Saved from the dinner page');
+  assert.equal(container.innerHTML, firstForm, 'The same form stays mounted throughout');
+});
 test('DI2/DI3 only host view loads named diets; empty results add no roster hints',async()=>{
   const rows=[{name:'Guest <name>',tags:['vegan','nut-allergy'],note:'Confirm <directly>'}];
   const h=harness(rows);

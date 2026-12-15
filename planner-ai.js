@@ -47,6 +47,14 @@ const plannerAi = (() => {
     return body;
   }
 
+  function addSettingsSection(after, id, title, icon, summary) {
+    after.insertAdjacentHTML('afterend', settingsSection(id, title, icon, summary));
+    const section = after.nextElementSibling;
+    section.dataset.aiUi = '';
+    section.classList.add('ai-section');
+    return section;
+  }
+
   function askConsent(section, caps, current, onSaved) {
     if (!current() || section.querySelector('dialog[open]')) return;
     const dialog = document.createElement('dialog');
@@ -189,11 +197,18 @@ const plannerAi = (() => {
       <button type="button" data-remove="${escape(item.id)}" aria-label="Remove ${escape(label)}">Remove</button></div></li>`;
   }
 
-  async function profile(section, current, caps) {
-    const body = addBody(section);
+  function learningSummary(caps) {
+    if (typeof caps.learningEnabled !== 'boolean') return 'Tap to view';
+    return caps.learningEnabled ? 'Learning on' : 'Learning off';
+  }
+
+  async function profile(section, caps) {
+    const current = viewGuard(section);
+    const content = section.querySelector('[data-settings-body]');
+    const body = addBody(content);
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
-    section.append(status);
+    content.append(status);
     let editing = false;
     async function load(notice = '') {
       status.textContent = 'Loading your taste profile…';
@@ -205,6 +220,7 @@ const plannerAi = (() => {
         if (!current()) return;
         if (typeof data?.learningEnabled !== 'boolean' || !Array.isArray(data.items)) throw Error();
         caps.learningEnabled = data.learningEnabled;
+        setSettingsSummary(section, learningSummary(caps));
         updateBioPreferences(caps);
         status.textContent = notice;
         body.innerHTML = `<label class="option"><input type="checkbox" role="switch" data-learning ${data.learningEnabled ? 'checked' : ''}>
@@ -255,22 +271,30 @@ const plannerAi = (() => {
   }
 
   function settings(container, caps) {
-    const current = viewGuard(container);
-    if (!current()) return;
-    const anchor = container.closest('section');
+    if (!credential || !container.isConnected) return;
+    let anchor = container.closest('[data-settings-section="account"]');
+    if (!anchor) return;
     updateBioPreferences(caps);
-    if (caps.flags?.ai_signals === true) profile(addSection(anchor, 'Your taste profile', 'h2'), current, caps);
+    if (caps.flags?.ai_signals === true) {
+      anchor = addSettingsSection(anchor, 'taste-profile', 'Your taste profile', '🥢', learningSummary(caps));
+      profile(anchor, caps);
+    }
     if (caps.flags?.ai_explanations !== true) return;
-    const section = addSection(anchor, 'Restaurant explanations', 'h2');
-    const body = addBody(section);
+    const section = addSettingsSection(anchor, 'restaurant-explanations', 'Restaurant explanations', '💬', '');
+    const body = section.querySelector('[data-settings-body]');
+    const description = document.createElement('p');
+    const change = document.createElement('button');
+    change.type = 'button';
+    change.textContent = 'Change permission';
+    body.append(description, change);
     function paint() {
       const label = {granted: 'Allowed', declined: 'Off'}[caps.consent] || 'Permission needed';
-      body.innerHTML = '<p>OpenAI explanations · ' + label + '</p><button type="button">Change permission</button>';
+      setSettingsSummary(section, 'OpenAI explanations: ' + label);
+      description.textContent = 'OpenAI explanations · ' + label;
     }
     paint();
-    body.onclick = event => {
-      if (event.target.closest('button')) askConsent(section, caps, current, paint);
-    };
+    const current = viewGuard(section);
+    change.onclick = () => askConsent(body, caps, current, paint);
   }
   return {clear, settings, dinner, refreshDinner};
 })();

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {planner, section} = require('./helpers/dinner-render.cjs');
+const {settingsHelpers, wireSettingsToggles} = require('./helpers/settings-sections.cjs');
 
 const profileScript = fs.readFileSync('planner-profile.js', 'utf8');
 const escapeScript = section(planner, 'const escape =', '\nconst format =');
@@ -19,8 +20,8 @@ function fixture(overrides = {}) {
       if (action === 'profile-save') stored = {...stored, ...body};
       return {profile: {...stored}};
     }, ...overrides});
-  const ui = vm.runInContext(escapeScript + '\n' + profileScript + '\nplannerProfile', context);
-  const container = {isConnected: true, querySelector: selector => {
+  const ui = vm.runInContext([escapeScript, settingsHelpers, profileScript, 'plannerProfile'].join('\n'), context);
+  const container = {isConnected: true, closest: () => null, querySelector: selector => {
     if (!selectors.has(selector)) selectors.set(selector, {});
     return selectors.get(selector);
   }};
@@ -237,10 +238,11 @@ test('offline mobile browser crops a wide source, saves only the encoded JPEG/We
     await page.route('**/*', route => route.abort());
     await page.setContent(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
-      <main><section class="card stack"><h2>Account</h2><div class="stack" data-account-profile></div><div data-account-info></div></section></main>`);
+      <main><section data-settings-section="account"><h2>Account</h2><div class="stack" data-account-profile></div><div data-account-info></div></section></main>`);
     await page.addStyleTag({content: fs.readFileSync('planner.css', 'utf8')});
-    await page.addScriptTag({content: [escapeScript, profileScript, fs.readFileSync('planner-social.js', 'utf8'),
+    await page.addScriptTag({content: [escapeScript, settingsHelpers, profileScript, fs.readFileSync('planner-social.js', 'utf8'),
       fs.readFileSync('planner-ai.js', 'utf8')].join('\n')});
+    await page.evaluate(wireSettingsToggles);
     await page.evaluate(async sample => {
       window.credential = 'test-session'; window.provider = 'google'; window.calls = [];
       let stored = {...sample}, learning = true;
@@ -287,11 +289,13 @@ test('offline mobile browser crops a wide source, saves only the encoded JPEG/We
     assert.equal(await generate.isDisabled(), true);
     const bio = page.getByRole('textbox', {name:'About my food tastes'});
     await bio.fill('I enjoy noodles.');
+    await page.getByRole('button', {name: /Restaurant explanations/}).click();
     await page.getByRole('button', {name:'Change permission'}).click();
     await page.getByRole('button', {name:'Allow', exact:true}).click();
     assert.equal(await generate.isEnabled(), true);
+    await page.getByRole('button', {name: /Your taste profile/}).click();
     await page.getByRole('switch', {name:'Learn from my restaurant choices'}).uncheck();
-    await page.getByText(/Learning is off/).waitFor();
+    await page.getByText(/Learning is off\. You can delete/).waitFor();
     assert.equal(await generate.isDisabled(), true);
     assert.equal(await bio.inputValue(), 'I enjoy noodles.');
     await page.getByRole('switch', {name:'Learn from my restaurant choices'}).check();

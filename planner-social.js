@@ -106,25 +106,59 @@ async function loadSocialProfiles(container, {cachedOnly = false} = {}) {
 // drafts, social choices or persistent browser storage.
 const dietTypes = ['vegetarian','vegan','pescatarian','halal','kosher','gluten-free','dairy-free'];
 const dietLabels = {'vegetarian':'Vegetarian','vegan':'Vegan','pescatarian':'Pescatarian','halal':'Halal','kosher':'Kosher','gluten-free':'Gluten-free','dairy-free':'Dairy-free','nut-allergy':'Nut allergy','shellfish-allergy':'Shellfish allergy'};
-function dietCardMarkup() {
-  return '<section class="card stack" data-own-diet><h3>Diet &amp; allergies</h3><p role="status">Loading your diet settings…</p></section>';
+const dietHeading = '<h3>Diet &amp; allergies</h3>';
+const removeDietButton = '<button type="button" data-action="diet-remove">Remove my diet</button>';
+function dietCardMarkup(inSettings = false) {
+  const loading = '<p role="status">Loading your diet settings…</p>';
+  if (inSettings) return '<div class="stack" data-own-diet data-settings-diet>'+loading+'</div>';
+  return '<section class="card stack" data-own-diet>'+dietHeading+loading+'</section>';
 }
-function paintOwnDiet(container, diet) {
-  container.innerHTML='<h3>Diet &amp; allergies</h3><form class="stack" data-form="diet-save">'+
+function dietSettingsSummary(diet) {
+  const labels = (diet?.tags || []).map(tag => dietLabels[tag]).filter(Boolean);
+  if (labels.length > 2) return labels.length+' preferences';
+  return labels.join(', ') || (diet?.note ? 'Diet note saved' : 'Not set');
+}
+function paintOwnDiet(container, diet, submitted) {
+  const inSettings = container.hasAttribute?.('data-settings-diet');
+  if (inSettings) {
+    setSettingsSummary(container, dietSettingsSummary(diet));
+    const form = container.querySelector('[data-form="diet-save"]');
+    if (form) {
+      // Keep edits made while a save or a refresh from another open copy was in flight.
+      const submittedTags = submitted?.getAll('dietTag');
+      for (const box of form.querySelectorAll('[name="dietTag"]')) {
+        const checked = Boolean(diet?.tags?.includes(box.value));
+        if (box.checked === (submittedTags ? submittedTags.includes(box.value) : box.defaultChecked)) box.checked = checked;
+        box.defaultChecked = checked;
+      }
+      const note = form.elements.dietNote;
+      if (note.value === (submitted ? submitted.get('dietNote') : note.defaultValue)) note.value = diet?.note || '';
+      note.defaultValue = diet?.note || '';
+      const remove = form.querySelector('[data-action="diet-remove"]');
+      if (!diet) remove?.remove();
+      else if (!remove) form.querySelector('[data-diet-status]').insertAdjacentHTML('beforebegin', removeDietButton);
+      return;
+    }
+  }
+  container.innerHTML=(inSettings?'':dietHeading)+'<form class="stack" data-form="diet-save">'+
     '<fieldset><legend>Optional preferences</legend><div class="row">'+Object.entries(dietLabels).map(([tag,label])=>
       '<label class="option pill"><input type="checkbox" name="dietTag" value="'+tag+'" '+(diet?.tags?.includes(tag)?'checked':'')+'><span>'+label+'</span></label>').join('')+'</div></fieldset>'+
     '<label>Note (optional, up to 200 characters)<textarea name="dietNote" maxlength="200">'+escape(diet?.note||'')+'</textarea></label>'+
     '<p>Your host will see this, with your name, for dates you\'ve joined. Other guests won\'t.</p>'+
     '<button type="submit">Save and share with my hosts</button>'+
-    (diet?'<button type="button" data-action="diet-remove">Remove my diet</button>':'')+'<p data-diet-status role="status"></p></form>';
+    (diet?removeDietButton:'')+'<p data-diet-status role="status"></p></form>';
 }
 async function loadOwnDiet(container) {
   if(!container||!credential)return;
+  const read = container.dietRead = Symbol();
   try {
     const result=await socialRequest('diet-get');
-    if(container.isConnected)paintOwnDiet(container,result.diet);
+    if(container.isConnected && container.dietRead === read)paintOwnDiet(container,result.diet);
   } catch(error) {
-    if(error.message!=='session_changed'&&container.isConnected)container.innerHTML='<h3>Diet &amp; allergies</h3><p>Couldn’t load your diet settings.</p><button type="button" data-action="diet-retry">Try again</button>';
+    if(error.message==='session_changed'||!container.isConnected||container.dietRead!==read)return;
+    const inSettings = container.hasAttribute?.('data-settings-diet');
+    if (inSettings && container.querySelector('[data-form="diet-save"]')) return;
+    container.innerHTML=(inSettings?'':dietHeading)+'<p>Couldn’t load your diet settings.</p><button type="button" data-action="diet-retry">Try again</button>';
   }
 }
 async function saveOwnDiet(form, remove = false) {
@@ -138,7 +172,8 @@ async function saveOwnDiet(form, remove = false) {
   try {
     const result=await socialRequest(remove?'diet-remove':'diet-save',remove?{}:{tags:values.getAll('dietTag'),note,consentVersion:1});
     if(!container.isConnected)return;
-    paintOwnDiet(container,remove?null:result.diet);
+    delete container.dietRead;
+    paintOwnDiet(container,remove?null:result.diet,values);
     container.querySelector('[data-diet-status]').textContent=remove?'Your diet has been removed.':'Your diet is saved and shared with your hosts.';
     // Other open copies are re-read from the account, never from a meal payload.
     for(const other of document.querySelectorAll('[data-own-diet]'))if(other!==container)loadOwnDiet(other);
@@ -236,6 +271,9 @@ async function loadAccountInfo(container) {
   const info = await readAccountInfo();
   if (!info || session !== credential || epoch !== socialEpoch || !container.isConnected) return;
   container.innerHTML = accountInfoMarkup(info);
+  if ((info.email || info.name) && container.closest?.('[data-settings-section]')) {
+    setSettingsSummary(container, info.email || info.name);
+  }
   if (info.aiCapabilities) plannerAi.settings(container, info.aiCapabilities);
 }
 async function socialRequest(action, payload = {}) {
