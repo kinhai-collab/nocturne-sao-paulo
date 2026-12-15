@@ -1,6 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {baseMeal, dashboardHarness, first} = require('./helpers/dinner-render.cjs');
+const {baseMeal, dashboardHarness, dinnerHarness, first} = require('./helpers/dinner-render.cjs');
 
 test('restaurant keywords produce labeled cuisine tiles with a readable color', () => {
   const h = dashboardHarness();
@@ -84,4 +84,36 @@ test('the avatar stack counts Going separately from host-only invitations and sh
   assert.deepEqual(Array.from(h.goingSummary({...meal, selectedTime:null, organizer:false}).avatars, p => p.status), ['Host']);
   const removedHost = h.goingSummary({...meal, hostRemoved:true, attendanceResponses:[{name:'Stale', attendance:'going', needsReconfirmation:true}]});
   assert.deepEqual([removedHost.going, removedHost.invited, removedHost.avatars.length], [0, 0, 0]);
+});
+
+test('Who counts and dots use only this viewer’s roster, including after loss of host access', () => {
+  const host = baseMeal({organizer:true, hostName:'Kim Lee', selectedTime:first, restaurant:'Sushi House',
+    guests:['Typed invitee'], attending:['Manual attendee'], attendanceResponses:[
+      {name:'Visible guest', attendance:'going', profileHandle:'known'},
+      {name:'Private maybe', attendance:'maybe'}, {name:'Private decline', attendance:'declined'},
+      {name:'Reconfirming guest', attendance:'going', needsReconfirmation:true},
+    ]});
+  const context = dinnerHarness(host);
+  const roster = {dinnerTargets:[
+    {name:'Visible guest', handle:'known', status:'Joined'},
+    {name:'Private target', handle:'other', status:'Joined'},
+    {name:'Declined invitation', status:'Can’t make it'},
+  ]};
+  const copy = {};
+  const detail = {querySelector:selector => ({'.dinner-who-copy':copy,'.dinner-roster':roster})[selector]};
+  context.paintDinnerRoster(detail, roster, context.dinnerRosterPeople(host, roster.dinnerTargets));
+  assert.match(copy.innerHTML, /5 people · 2 going/);
+  assert.match(copy.innerHTML, /Kim hosting · 2 waiting · 1 declined/);
+  assert.deepEqual([...copy.innerHTML.matchAll(/data-rsvp="(\w+)"/g)].map(match => match[1]),
+    ['going','going','waiting','declined','waiting']);
+  assert.doesNotMatch(copy.innerHTML + roster.innerHTML, /Private maybe|Private decline|Manual attendee|Reconfirming guest/);
+  const guest = {...host, organizer:false};
+  context.repaintDinnerRoster(detail, host, guest);
+  assert.equal(roster.dinnerTargets, undefined);
+  assert.match(copy.innerHTML, /2 people · 2 going/);
+  assert.equal((copy.innerHTML.match(/data-rsvp="going"/g) || []).length, 2);
+  assert.doesNotMatch(copy.innerHTML + roster.innerHTML, /waiting|declined|maybe|Private|Typed invitee|Declined invitation|Manual attendee|Reconfirming guest/);
+  const poll = context.dinnerWhoMarkup({...guest, selectedTime:null});
+  assert.match(poll, /1 person · 1 going/);
+  assert.doesNotMatch(poll, /Visible guest/);
 });

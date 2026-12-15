@@ -125,13 +125,15 @@ function hasLiveDinnerPhoto(meal) {
 function dinnerPhotoLink(mapsUrl) {
   return '<a href="'+escape(mapsUrl)+'" target="_blank" rel="noopener noreferrer">View photos on Google Maps ↗</a>';
 }
-function dinnerPhotoFigure(photo, restaurant) {
+function dinnerPhotoFigure(photo, restaurant, detail = false) {
   const googleCredit = photo.kind === 'website' ? '' : '<span class="google-maps-credit" translate="no">Google Maps</span>';
   const authors = (photo.authors || []).map(author => '<span>Photo: ' + (author.uri
     ? '<a href="'+escape(author.uri)+'" target="_blank" rel="noopener noreferrer">'+escape(author.name)+'</a>'
     : escape(author.name)) + '</span>').join('');
-  const source = photo.source ? '<a href="'+escape(photo.source)+'" target="_blank" rel="noopener noreferrer">'+
-    (photo.kind === 'website' ? 'Image: restaurant website' : 'View original photo')+' ↗</a>' : '';
+  const original = detail && photo.kind !== 'website';
+  const source = photo.source ? '<a href="'+escape(photo.source)+'" target="_blank" rel="noopener noreferrer"'+
+    (original ? ' aria-label="View original photo"' : '')+'>'+
+    (photo.kind === 'website' ? 'Image: restaurant website' : original ? 'Original photo' : 'View original photo')+' ↗</a>' : '';
   return '<figure><img src="'+escape(photo.url)+'" alt="'+escape(restaurant || 'Restaurant')+
     '" loading="eager" fetchpriority="high" decoding="async" referrerpolicy="no-referrer"><figcaption>'+
     googleCredit+authors+source+'</figcaption></figure>';
@@ -143,7 +145,7 @@ function dinnerPhotoMarkup(meal, {detail = false, cachedOnly = false} = {}) {
   const mapsUrl = venueMaps(meal.restaurant, meal);
   const photo = meal.id && cachedDinnerPhoto(meal.id, mapsUrl)?.photo;
   if (!photo && (cachedOnly || !hasLiveDinnerPhoto(meal))) return '';
-  const content = photo ? dinnerPhotoFigure(photo, meal.restaurant) : detail ? '' :
+  const content = photo ? dinnerPhotoFigure(photo, meal.restaurant, detail) : detail ? '' :
     '<p class="photo-loading" role="status">Opening restaurant photo…</p>'+dinnerPhotoLink(mapsUrl);
   return '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(meal.restaurant)+
     '" data-maps-url="'+escape(mapsUrl)+'"'+(detail?' data-detail-photo':'')+(photo?' data-source="'+escape(photo.kind || 'google')+'"':'')+'>'+content+'</div>';
@@ -161,7 +163,7 @@ async function loadDinnerPhoto(container, payload) {
       if (!slot.isConnected || session !== dinnerPhotoSession || session.token !== credential) return;
       if (!validDinnerPhoto(photo)) throw Error('Photo unavailable');
       slot.dataset.source = photo.kind || 'google';
-      slot.innerHTML = dinnerPhotoFigure(photo, restaurant);
+      slot.innerHTML = dinnerPhotoFigure(photo, restaurant, slot.dataset.detailPhoto !== undefined);
       image = slot.querySelector('img');
     }
     image.addEventListener('error', () => {
@@ -478,11 +480,11 @@ function responseForm(meal) {
   const timesOpen = !meal.selectedTime && meal.times.length;
   const restaurantsOpen = !meal.restaurant && meal.restaurants.length;
   if(!finalPlan(meal)&&!timesOpen&&!restaurantsOpen)return '<p>RSVP opens once the date and restaurant are set.</p>';
+  const rsvp = !meal.organizer && finalPlan(meal) ? '<fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
+    Object.entries(attendanceLabels).map(([value,label])=>'<label class="option"><input type="radio" name="attendance" value="' + value +
+      '" ' + (vote.attendance === value ? 'checked' : '') + ' required><span>' + label + '</span></label>').join('') + '</fieldset>' : '';
   return '<form class="stack response-form '+(!meal.organizer?'guest-response':'')+'" data-form="respond" data-version="'+escape(meal.version)+'">' +
     (meal.organizer?'<h3>Your availability</h3>':'')+
-    (!meal.organizer && finalPlan(meal) ? '<fieldset class="rsvp-options"><legend>Will you be joining?</legend>' +
-    Object.entries(attendanceLabels).map(([value,label])=>'<label class="option"><input type="radio" name="attendance" value="' + value +
-      '" ' + (vote.attendance === value ? 'checked' : '') + ' required><span>' + label + '</span></label>').join('') + '</fieldset>' : '') +
     (!finalPlan(meal) ? '<p class="muted">Select all the options that work for you. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after you meet. Restaurant totals are anonymous. RSVP opens once the date and restaurant are set.</p>' : '') +
     (finalPlan(meal)&&meal.myVote?.needsReconfirmation?'<p class="calendar-warning">The plan changed. Please confirm your attendance again.</p>':'')+
     (timesOpen ? '<fieldset class="poll-options"><legend>When works? · ' + escape(destinationLabel(meal)) + '</legend>' +
@@ -491,9 +493,9 @@ function responseForm(meal) {
       escape(r) + '" ' + (vote.restaurants.includes(r) ? 'checked' : '') + '><span>' + escape(r) + '</span></label><a href="' +
       escape(venueMaps(r,meal)) + '" target="_blank" rel="noopener">Reviews & location ↗</a></div>').join('') + noneChoice('restaurants') +
       (!meal.organizer && !meal.suggested ? '<button type="button" data-action="suggest-restaurant">Suggest one restaurant</button>' : '') + '</fieldset>' : '') +
-    (finalPlan(meal)&&!meal.organizer?'<details class="rsvp-privacy"><summary>RSVP privacy</summary><p>Choosing Going shares your name with the other participants. Maybe and Can’t make it are not shown to other participants in Enkai.</p>'+
+    (rsvp?'<details class="rsvp-privacy"><summary aria-expanded="false">RSVP privacy</summary><p>Choosing Going shares your name with the other participants. Maybe and Can’t make it are not shown to other participants in Enkai.</p>'+
       (meal.hostRemoved?'':'<p>Confirming Going accepts the invitation in your connected calendar. Maybe or Can’t make it updates your calendar response too. Without a connection, accept the email invitation yourself.</p>')+'</details>':'')+
-    '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'><button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(finalPlan(meal)&&!meal.organizer?'Save RSVP':'Save availability')+'</button></div></form>';
+    '<div'+(!meal.organizer?' class="sticky-actions pinned-action"':'')+'>'+rsvp+'<button'+(!meal.organizer?' class="primary"':'')+' type="submit">'+(rsvp?'Save RSVP':'Save availability')+'</button></div></form>';
 }
 function receiptView(meal, showEdit = true) {
   const vote = meal.myVote || {times:[],restaurants:[]};

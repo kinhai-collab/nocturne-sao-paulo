@@ -133,8 +133,8 @@ test('the card and detail title name the meal shown on the destination clock and
       assert.ok(next.includes('<span class="t">' + name + ' · Cedar</span>'));
     }
     const detail = dinnerHarness(plan);
-    detail.show = (title, body) => {
-      assert.equal(title, name + ' · Book club');
+    detail.show = (_, body) => {
+      assert.ok(body.includes('<h2 id="panel-title">' + name + ' · Book club</h2>'));
       assert.ok(body.includes(clock));
       assert.ok(body.includes('>Cancel ' + name.toLowerCase() + '</button>'));
     };
@@ -268,10 +268,10 @@ test('R9: all HTML assets and preview generator use the current cache version', 
   let versions = 0;
   for (const file of [...visit('.'), 'scripts/build_invite_previews.py']) {
     for (const [, version] of fs.readFileSync(file, 'utf8').matchAll(/\bv=(\d+)/g)) {
-      assert.equal(version, '20261214', file);
+      assert.equal(version, '20261216', file);
       versions++;
     }
   }
   assert(versions > 100);
-  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261214/);
+  assert.match(fs.readFileSync('planner.html', 'utf8'), /time-preferences\.js\?v=20261216/);
 });

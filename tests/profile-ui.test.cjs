@@ -366,7 +366,8 @@ test('connections, attendees, polls and invitations keep their legacy names and 
     ['Dashboard invitations', h.invitationsMarkup(), 'Kimi', 'K', ['profile-invite-handles','profile-list']],
   ]) {
     const slots = renderedProfileSlots(markup);
-    assert.equal(slots.length, 1, view);
+    // Dinner details show the same profile in the summary and expanded roster.
+    assert.equal(slots.length, view === 'Going attendees' ? 2 : 1, view);
     const [slot] = slots, legacy = slot.innerHTML;
     assert.ok(legacy.includes('>'+name+'</span>') && legacy.includes('>'+initials+'</span>'), view);
     assert.doesNotMatch(legacy, /<img|profile-bio/);
@@ -377,7 +378,7 @@ test('connections, attendees, polls and invitations keep their legacy names and 
         now += 120_000;
         failAction = undefined;
         await h.loadSocialProfiles(container);
-        assert.match(slot.innerHTML, /<img/, view);
+        for (const badge of slots) assert.match(badge.innerHTML, /<img/, view);
         if (view === 'Connections') assert.match(slot.innerHTML, /I love lime/);
         requests.length = 0;
         now += 120_000;
@@ -386,7 +387,7 @@ test('connections, attendees, polls and invitations keep their legacy names and 
         await h.loadSocialProfiles(container);
         const scenario = [view, action, failure].join(' / ');
         assert.deepEqual(requests, actions.slice(0, actions.indexOf(action) + 1), scenario);
-        assert.equal(slot.innerHTML, legacy, scenario);
+        for (const badge of slots) assert.equal(badge.innerHTML, legacy, scenario);
         assert.equal(h.credential, 'session', scenario);
         assert.deepEqual(messages, [], scenario);
       }

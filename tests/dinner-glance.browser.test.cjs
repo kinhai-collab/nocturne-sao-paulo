@@ -6,15 +6,17 @@ const {baseMeal} = require('./helpers/dinner-render.cjs');
 let chromium;
 try { ({chromium} = require('playwright')); } catch (error) {
   if (error.code !== 'MODULE_NOT_FOUND') throw error;
+  if (process.env.ENKAI_TEST_BROWSER) ({chromium} = require('playwright-core'));
 }
 
 test('confirmed host and guest dinners fit the 390×844 viewport in both themes', {
   skip: !chromium && 'Requires the browser QA Playwright installation',
 }, async () => {
-  const browser = await chromium.launch({channel:process.env.ENKAI_TEST_BROWSER || undefined});
+  const browser = await chromium.launch({channel:process.env.ENKAI_TEST_BROWSER || undefined,
+    args:['--host-resolver-rules=MAP * ~NOTFOUND']});
   try {
     for (const theme of ['supper-club', 'after-hours']) for (const organizer of [true, false]) {
-      const page = await browser.newPage({viewport:{width:390, height:844}, isMobile:true,
+      const page = await browser.newPage({viewport:{width:390, height:844}, isMobile:true, serviceWorkers:'block',
         hasTouch:true, timezoneId:'America/Los_Angeles'});
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
@@ -55,10 +57,20 @@ test('confirmed host and guest dinners fit the 390×844 viewport in both themes'
         const box = await detail.locator(selector).boundingBox();
         assert.ok(box && box.y >= 0 && box.y + box.height <= bounds.y,
           theme + ' ' + (organizer ? 'host ' : 'guest ') + selector + ' must fit above pinned action');
-        if (selector === '.dinner-detail-photo') assert.ok(box.height >= 190 && box.height <= 220);
+        if (selector === '.dinner-detail-photo') assert.ok(box.height >= 380 && box.height <= 420);
       }
       assert.equal(await page.locator('#panel').evaluate(panel => panel.scrollTop), 0);
-      assert.ok(await detail.locator('.dinner-roster').evaluate(list => list.scrollWidth > list.clientWidth));
+      const who = detail.locator('.dinner-glance-who > summary');
+      const roster = detail.locator('.dinner-roster');
+      assert.equal(await who.getAttribute('aria-expanded'), 'false');
+      assert.equal(await roster.isVisible(), false);
+      await who.click();
+      await detail.locator('.dinner-glance-who > summary[aria-expanded=true]').waitFor();
+      assert.equal(await roster.locator('li').count(), organizer ? 9 : 8);
+      assert.ok(await roster.evaluate(list => list.scrollWidth <= list.clientWidth));
+      await roster.locator('li').last().scrollIntoViewIfNeeded();
+      const scrolled = await action.boundingBox();
+      assert.equal(scrolled.y, bounds.y, 'the action stays pinned with the roster open');
       assert.ok(await page.locator('#panel').evaluate(panel => panel.scrollWidth <= panel.clientWidth));
       assert.deepEqual(errors, []);
       await page.close();
