@@ -52,6 +52,8 @@
 (function (root) {
   'use strict';
   const prefix = 'enkai-dashboard-v1:';
+  const photoPrefix = 'enkai-dinner-photos-v1:';
+  const photoAge = 3 * 24 * 60 * 60 * 1000;
   const maxBytes = 150 * 1024;
   const maxAge = 7 * 24 * 60 * 60 * 1000;
   let active = null;
@@ -132,7 +134,7 @@
       try {
         for (let i = (storage?.length || 0) - 1; i >= 0; i--) {
           const key = storage.key(i);
-          if (key?.startsWith(prefix)) visit(storage, key);
+          if (key?.startsWith(prefix) || key?.startsWith(photoPrefix)) visit(storage, key);
         }
       } catch { /* Storage can be disabled independently in each tier. */ }
     }
@@ -144,6 +146,7 @@
   }
   function purge(keep) {
     forEachKey((storage, key) => {
+      if (keep?.owner && storage === storageFor(true) && key === photoPrefix + keep.owner) return;
       if (storage !== keep?.storage || key !== keep?.key) storage.removeItem(key);
     });
   }
@@ -158,6 +161,7 @@
       if (saved?.token === selection.token && saved.persistent === selection.persistent) return true;
       // Another tab changed the remembered session. Remove only this old session's entry.
       if (selection.key) selection.storage?.removeItem(selection.key);
+      if (selection.owner) storageFor(true)?.removeItem(photoPrefix + selection.owner);
     } catch { /* An unreadable session cannot authorize cache access. */ }
     active = null;
     return false;
@@ -229,5 +233,53 @@
       current(selection);
     } catch { /* Cache storage is optional, including quota and private-mode failures. */ }
   }
-  root.EnkaiDashboardCache = Object.freeze({dashboardCacheSnapshot, matchesSnapshot, selectSession, hasEntries, read, save, clear});
+  function photoEntries(token) {
+    const selection = active;
+    if (!selection?.owner || selection.token !== token || !current(selection)) return;
+    const storage = storageFor(true);
+    if (!storage) return;
+    const key = photoPrefix + selection.owner;
+    let entries = [];
+    try {
+      const raw = JSON.parse(storage.getItem(key));
+      if (Array.isArray(raw)) {
+        const now = Date.now();
+        entries = raw.filter(row => row && Number.isFinite(row.at) && now >= row.at && now - row.at < photoAge);
+        if (entries.length !== raw.length) storage.setItem(key, JSON.stringify(entries));
+      }
+    } catch { /* A malformed or unavailable cache is a miss. */ }
+    return {storage, key, entries, selection};
+  }
+  function readPhoto(token, planId, restaurant, placeId) {
+    return photoEntries(token)?.entries.find(row =>
+      row.planId === planId && row.restaurant === restaurant && row.placeId === placeId);
+  }
+  async function savePhoto(token, entry) {
+    const selection = active;
+    if (!selection || selection.token !== token) return;
+    if (!selection.owner) {
+      try { await selection.ready; } catch { return; }
+      if (selection !== active) return;
+    }
+    const store = photoEntries(token);
+    if (!store) return;
+    const entries = store.entries.filter(row => row.planId !== entry.planId);
+    entries.push(entry);
+    entries.sort((a, b) => a.at - b.at);
+    try {
+      store.storage.setItem(store.key, JSON.stringify(entries.slice(-60)));
+      current(store.selection);
+    } catch { /* Keep the in-memory photo when the device is full. */ }
+  }
+  function dropPhoto(token, planId, restaurant, placeId, url) {
+    const store = photoEntries(token);
+    if (!store) return;
+    const entries = store.entries.filter(row => !(row.planId === planId && row.restaurant === restaurant &&
+      row.placeId === placeId && row.photo?.url === url));
+    if (entries.length !== store.entries.length) {
+      try { store.storage.setItem(store.key, JSON.stringify(entries)); } catch {}
+    }
+  }
+  root.EnkaiDashboardCache = Object.freeze({dashboardCacheSnapshot, matchesSnapshot, selectSession, hasEntries,
+    read, save, clear, readPhoto, savePhoto, dropPhoto});
 })(typeof window === 'undefined' ? globalThis : window);

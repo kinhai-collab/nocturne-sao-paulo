@@ -10,9 +10,11 @@ function dashboardImageEvent(event) {
   }
   const card = image.closest('[data-action="meal"]');
   const id = card?.dataset.id;
-  if (id && credential) {
-    const {entries} = currentDinnerPhotos();
-    if (entries.get(id)?.photo?.url === image.getAttribute('src')) entries.delete(id);
+  const fromDevice = image.dataset?.devicePhoto !== undefined;
+  const meal = id && state.meals.find(item => item.id === id);
+  if (meal && credential) {
+    const name = photoRestaurant(meal);
+    discardDinnerPhoto(id, name, venueMaps(name, meal), image.getAttribute('src'), fromDevice);
   }
   const credit = image.nextElementSibling;
   if (credit?.matches('.next-up-credit, .dash-thumb-credit')) credit.remove();
@@ -20,7 +22,8 @@ function dashboardImageEvent(event) {
   const attempt = Number(image.dataset?.attempt);
   if (id && ['google','website'].includes(image.dataset?.photoKind)) {
     card.classList.add('no-photo');
-    prefetchDinnerPhoto(id, image.dataset.photoKind === 'website' ? 3 : attempt + 1);
+    const nextAttempt = fromDevice ? attempt : image.dataset.photoKind === 'website' ? 3 : attempt + 1;
+    retryDashboardPhoto(card, nextAttempt, fromDevice);
   }
 }
 root.addEventListener('load', dashboardImageEvent, true);
@@ -142,6 +145,8 @@ async function restoreSession() {
   }
 }
 async function signOut() {
+  state.meals = [];
+  globalThis.EnkaiDashboardCache?.clear();
   clearSignedInView();
   render();
   const saved = savedSession();
@@ -338,11 +343,11 @@ async function refreshOnReturn() {
 }
 // Check for existing requests before the calendar and notification visibility handlers start theirs.
 document.addEventListener('visibilitychange', () => {
+  globalThis.disconnectDashboardPhotos?.();
   if (panel.dinnerRefresh) { dinnerRefreshVisibilityChanged(); return; }
   if (document.hidden) return;
   refreshOnReturn();
-  const id = root.querySelector('.next-up.no-photo')?.dataset.id;
-  if (id) prefetchDinnerPhoto(id);
+  globalThis.observeDashboardPhotos?.();
 }, true);
 window.addEventListener('pageshow', event => { if (event.persisted) refreshOnReturn(); }, true);
 window.Capacitor?.Plugins?.App?.addListener?.('resume', () => refreshOnReturn())?.catch?.(() => {});
@@ -665,8 +670,7 @@ function message(text) {
 function show(title, body, preserveDeviceSheet = false) {
   if (panel.dinnerRefresh) stopDinnerRefresh();
   if (!panel.open || title !== null) panel.heroPhotoView = null;
-  root.nextPhotoView = null;
-  root.queuedNextPhoto = null;
+  globalThis.disconnectDashboardPhotos?.();
   if(typeof notificationScreen!=='undefined'&&title!=='Notifications')notificationScreen=false;
   if (!preserveDeviceSheet) deviceSheet = null;
   // The dinner hero supplies its own labelled heading, close control and notice.
@@ -733,10 +737,9 @@ function card(meal, variant = 'row') {
   const descriptorId = 'meal-summary-' + escape(meal.id);
   const pollHost = variant === 'poll' && !meal.hostRemoved ? '<span class="s">Hosted by '+
     socialPersonLabel(String(meal.hostName || 'Host').trim().split(/\s+/)[0],meal.hostProfile,{preserveLabel:true})+'</span>' : '';
-  return `<button ${action} aria-label="${escape(label)}" class="dash-row" aria-describedby="${descriptorId}" style="--cuisine-color:${cuisine.color}">
+  return `<button ${action} aria-label="${escape(label)}" class="dash-row"${meal.cancelled ? ' data-cancelled' : ''}${hasLiveDinnerPhoto(meal) ? ' data-live-photo' : ''} aria-describedby="${descriptorId}" style="--cuisine-color:${cuisine.color}">
     <span class="dash-row-thumb" aria-hidden="true">${cuisine.emoji}
-      ${photo ? `<img ${state.dashboardStale ? 'data-dashboard-src' : 'src'}="${escape(photo.url)}" alt="" width="56" height="56" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
-      ${photo?.kind === 'google' ? '<span class="dash-thumb-credit" translate="no">Google Maps</span>' : ''}</span>
+      ${photo ? nextUpPhotoMarkup(photo, state.dashboardStale, true) : ''}</span>
     <span class="dash-row-copy"><span class="dash-row-when">${escape(when.full)}</span>
       <span class="t">${escape(title)}</span>
       <span class="s dash-row-descriptor" id="${descriptorId}">${escape(descriptor)}</span>${pollHost}</span>
@@ -946,10 +949,7 @@ async function deleteAccount(form) {
   message('Your Enkai account was deleted.');
 }
 function render() {
-  if (invite || view !== 'dashboard' || !credential || restoringSignIn) {
-    root.nextPhotoView = null;
-    root.queuedNextPhoto = null;
-  }
+  globalThis.disconnectDashboardPhotos?.(invite || !['dashboard','polls'].includes(view) || !credential || restoringSignIn);
   if (!invite || !invitationPreview || inviteError) root.heroPhotoView = null;
   if(typeof paintNotificationBell==='function')paintNotificationBell();
   if(restoringSignIn) {
@@ -1012,8 +1012,7 @@ function hydrateDashboardMedia(activateSavedImages = true) {
       delete image.dataset.dashboardSrc;
     }
   }
-  const nextLive = root.querySelector('.next-up.no-photo');
-  if (nextLive) prefetchDinnerPhoto(nextLive.dataset.id);
+  globalThis.observeDashboardPhotos?.();
   if (typeof loadSocialProfiles === 'function') {
     const dashboard = root.querySelector('.compact-dashboard');
     if (dashboard) {
@@ -1653,7 +1652,7 @@ function repaintDinnerDetail(previousMeal, meal) {
   const previousName = photoRestaurant(previousMeal), name = photoRestaurant(meal);
   const priorId = previousMeal.venues?.find(v => v.name === previousName)?.placeId;
   const newId = meal.venues?.find(v => v.name === name)?.placeId;
-  const changedPlace = name === previousName && priorId && newId && priorId !== newId;
+  const changedPlace = name === previousName && priorId !== newId;
   if (changedPlace) {
     // An earlier photo for the same name may predate the first saved ID.
     const {entries} = currentDinnerPhotos();
@@ -1765,6 +1764,7 @@ panel.addEventListener('close',()=>{
   if (!panel.open) {
     panel.heroPhotoView = null;
     if (panel.dinnerRefresh) stopDinnerRefresh();
+    globalThis.observeDashboardPhotos?.();
   }
   stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout();
 });

@@ -26,14 +26,15 @@ Deno.test('Resolve a fresh photo reference each time, resize to 800 and retain c
   assert.equal(mock.calls[0].url,mock.calls[2].url);
   assert.equal(mock.calls[0].options.cache,'no-store');
   const fields=new Headers(mock.calls[0].options.headers).get('X-Goog-FieldMask');
-  assert.deepEqual(fields?.split(',').sort(),['displayName','photos','websiteUri']);
+  assert.equal(fields,'photos');
   assert.match(mock.calls[1].url,/maxWidthPx=800/);
   assert(!JSON.stringify(result).includes('private-test-key'));
   assert.equal(result.photo?.authors[0].name,'Photographer');
   assert.match(result.photo!.source!,/google.com\/maps\/photo/);
 });
 Deno.test('No photo is a valid result, and malicious provider URLs/references are rejected',async()=>{
-  const empty=provider(null);assert.deepEqual(await freshPlacePhoto('ChIJ_test','key',empty.request),{photo:null});assert.equal(empty.calls.length,1);
+  const empty=provider(null);assert.deepEqual(await freshPlacePhoto('ChIJ_test','key',empty.request),{photo:null});
+  assert.deepEqual(empty.calls.map(call=>new Headers(call.options.headers).get('X-Goog-FieldMask')),['photos','websiteUri']);
   const wrong=provider({name:'places/other/photos/stale'});
   await assert.rejects(()=>freshPlacePhoto('ChIJ_test','key',wrong.request));assert.equal(wrong.calls.length,1);
   const evil=provider(undefined,{photoUri:'https://googleusercontent.com.evil.test/photo'});
@@ -59,4 +60,20 @@ Deno.test('Browsing requests smaller photos without changing the invitation defa
   const mock=provider();
   await freshPlacePhoto('ChIJ_test','key',mock.request,undefined,480);
   assert.match(mock.calls[1].url,/maxWidthPx=480/);
+});
+
+Deno.test('Browsing skips a foreign resource and uses website Details after its one eligible media call fails', async () => {
+  const calls: string[] = [];
+  const request = (async (input, init) => {
+    const fields = new Headers(init?.headers).get('X-Goog-FieldMask');
+    calls.push(fields || new URL(String(input)).pathname);
+    if (fields === 'photos') return Response.json({photos: [
+      {name: 'places/other/photos/wrong'}, {name: 'places/test/photos/first'}, {name: 'places/test/photos/second'},
+    ]});
+    if (fields === 'websiteUri') return Response.json({websiteUri: 'https://restaurant.example/'});
+    return new Response(null, {status: 404});
+  }) as typeof fetch;
+  const website = (source: string) => Promise.resolve({photo: {kind: 'website', source, authors: [], url: source + 'room.jpg'}});
+  assert.equal((await freshPlacePhoto('test', 'key', request, website)).photo?.url, 'https://restaurant.example/room.jpg');
+  assert.deepEqual(calls, ['photos', '/v1/places/test/photos/first/media', 'websiteUri']);
 });

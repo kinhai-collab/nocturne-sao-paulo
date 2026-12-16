@@ -493,6 +493,7 @@ html:has(.dock) { scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom)
   background: linear-gradient(180deg, #1e0f0ca6 40px, transparent 32%);
 }
 .dinner-detail.is-cancelled .dinner-detail-photo img,
+.dash-row[data-cancelled] .dash-row-thumb img,
 .invite-summary.is-cancelled :is(.dinner-photo,.live-dinner-photo) img { filter: saturate(.5) brightness(.75); }
 .dinner-detail-photo figcaption {
   position: absolute;
@@ -871,7 +872,7 @@ body[data-planner-theme] .saved-place-pick[aria-pressed]{color:var(--ink);backgr
 .dash-thumb-credit{display:none;position:absolute;right:0;bottom:0;left:0;padding:1px;background:#171b19d9;color:white;font:600 8px/1.4 system-ui,sans-serif;text-align:center}
 .dash-row-thumb img.is-ready + .dash-thumb-credit{display:block}
 .compact-dashboard details .dash-row{color:var(--muted)}
-.compact-dashboard details .dash-row-thumb{filter:saturate(.65);opacity:.8}
+.compact-dashboard details .dash-row:not([data-cancelled]) .dash-row-thumb{filter:saturate(.65);opacity:.8}
 .dash-row-copy{display:contents;min-width:0}
 .dash-row .t{grid-column:2;grid-row:2;font-weight:600;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .dash-row .s{grid-column:2/-1;font-size:.85rem;color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

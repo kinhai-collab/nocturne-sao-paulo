@@ -8,7 +8,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@6.2.12';
 import {calendarAction,canonicalAccount,saveCalendarEmail,runCalendarJobs} from '../_shared/calendar.ts';
 import {selectedPlaceId,validPlaceId} from '../_shared/place-photo.ts';
-import {addPhotoRestaurants, dinnerGuideId, needsDinnerPhoto, planPhotoRestaurant, resolveDinnerPhoto, warmDinnerPlaceIds} from '../_shared/dinner-photo.ts';
+import {dinnerGuideId, needsDinnerPhoto, planPhotoRestaurant, prepareDinnerList, resolveDinnerPhoto, warmDinnerPlaceIds} from '../_shared/dinner-photo.ts';
 import {searchPlacePhoto} from '../_shared/search-photo.ts';
 import {DIET_TAGS,validDietTerms,placesTextQuery} from '../_shared/diet-terms.ts';
 declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void };
@@ -570,7 +570,8 @@ async function handleRequest(req: Request): Promise<Response> {
         venues = [...(venues || []), ...retained].slice(0, 30);
         const misses = existing?.details?.photoLookupMisses;
         if (misses?.day === new Date().toISOString().slice(0, 10) && Array.isArray(misses.names))
-          photoLookupMisses = {day: misses.day, names: misses.names.filter((n: string) => restaurants.includes(n))};
+          photoLookupMisses = {day: misses.day, names: misses.names.filter((n: string) => restaurants.includes(n)),
+            ...(Array.isArray(misses.background) ? {background: misses.background.filter((n: string) => restaurants.includes(n))} : {})};
         if (restaurant && restaurant !== existing?.details?.restaurant) {
           chosen = {name:restaurant, placeId:venues.find((v:{name:string}) => v.name === restaurant)?.placeId};
         }
@@ -608,8 +609,7 @@ async function handleRequest(req: Request): Promise<Response> {
       } catch { /* Scheduling a background photo lookup must not fail the saved edit. */ }
     }
     if (action === 'list' && Array.isArray(data)) {
-      // A photo read must never prevent a signed-in member from seeing their meals.
-      try { await addPhotoRestaurants(db, data); } catch { /* The next list refresh retries. */ }
+      await prepareDinnerList(db, data, Deno.env.get('GOOGLE_PLACES_API_KEY'), job => EdgeRuntime.waitUntil(job));
     }
     // Observe only successful existing operations. Pass restaurant choices, never time votes or RSVP answers.
     if (!data?.error && data?.id === id && id) {

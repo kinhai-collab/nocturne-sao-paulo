@@ -79,7 +79,10 @@ function venueImage(name,city) {
   return v?.image?'<figure class="dinner-photo"><img src="'+escape(v.image)+'" alt="'+escape(name)+'" loading="eager" fetchpriority="high"><figcaption><a href="'+escape(v.source)+'" target="_blank" rel="noopener">Photo source ↗</a></figcaption></figure>':'';
 }
 let dinnerPhotoSession;
-function clearDinnerPhotos() { dinnerPhotoSession = null; }
+function clearDinnerPhotos() {
+  dinnerPhotoSession = null;
+  if (typeof root !== 'undefined') disconnectDashboardPhotos(true);
+}
 function currentDinnerPhotos() {
   if (dinnerPhotoSession?.token !== credential) {
     dinnerPhotoSession = {token: credential, entries: new Map()};
@@ -87,12 +90,14 @@ function currentDinnerPhotos() {
   return dinnerPhotoSession;
 }
 function dinnerPhotoFresh(entry) {
-  return entry.request || Date.now() - entry.at < (entry.photo ? 15 * 60_000 : 60_000);
+  const age = Date.now() - entry.at;
+  return entry.request || age >= 0 && age < (entry.fromDevice ? 3 * 86400_000 : entry.photo ? 15 * 60_000 : 60_000);
 }
 function samePhotoVenue(venue, restaurant, second) {
   if (!venue || venue.restaurant !== restaurant) return false;
   const first = venue.mapsUrl;
   if (first === second) return true;
+  if (venue.strictPlace) return false;
   // A successful lookup adds a place ID on the next refresh of this same dinner.
   const a = new URL(first), b = new URL(second);
   if (a.searchParams.has('query_place_id') && b.searchParams.has('query_place_id')) return false;
@@ -100,40 +105,73 @@ function samePhotoVenue(venue, restaurant, second) {
   b.searchParams.delete('query_place_id');
   return a.href === b.href;
 }
-function cachedDinnerPhoto(id, mapsUrl, restaurant) {
-  const entry = currentDinnerPhotos().entries.get(id);
-  if (samePhotoVenue(entry, restaurant, mapsUrl) && dinnerPhotoFresh(entry)) {
+function cachedDinnerPhoto(id, mapsUrl, restaurant, skipDevice = false) {
+  const {entries} = currentDinnerPhotos();
+  const entry = entries.get(id);
+  if (samePhotoVenue(entry, restaurant, mapsUrl) && dinnerPhotoFresh(entry) && !(skipDevice && entry.fromDevice)) {
     if (mapsUrl.includes('query_place_id=')) entry.mapsUrl = mapsUrl;
     return entry;
   }
+  if (skipDevice || !credential || id.startsWith('invite:')) return;
+  const stored = globalThis.EnkaiDashboardCache?.readPhoto?.(credential, id, restaurant, photoPlaceId(mapsUrl));
+  if (!validDinnerPhoto(stored?.photo) || !Number.isInteger(stored.attempt) || stored.attempt < 0 || stored.attempt > 2) return;
+  const photo = {...dinnerPhotoFields(stored.photo), attempt:stored.attempt, fromDevice:true};
+  const restored = {restaurant, mapsUrl, photo, attempt:stored.attempt, at:stored.at, fromDevice:true, strictPlace:true};
+  entries.set(id, restored);
+  return restored;
 }
 function openPhotoView(previous, id, restaurant, mapsUrl) {
   const session = currentDinnerPhotos();
   if (previous?.session === session && previous.id === id && samePhotoVenue(previous, restaurant, mapsUrl)) return previous;
-  return {session, id, restaurant, mapsUrl, attempt:0, exhausted:false};
+  return {session, id, restaurant, mapsUrl, strictPlace:Boolean(credential), attempt:0, exhausted:false};
 }
 function validDinnerPhoto(photo) {
-  return photo && /^https:\/\//.test(photo.url) &&
+  return typeof photo?.url === 'string' && /^https:\/\//.test(photo.url) &&
     (photo.kind === 'website' || /^https:\/\/([\w-]+\.)*googleusercontent\.com\//.test(photo.url));
+}
+function photoPlaceId(mapsUrl) {
+  return new URL(mapsUrl).searchParams.get('query_place_id') || '';
+}
+function dinnerPhotoFields(photo) {
+  const safeLink = value => typeof value === 'string' && /^https:\/\//i.test(value) ? value : '';
+  const authors = Array.isArray(photo.authors) ? photo.authors.filter(author => typeof author?.name === 'string')
+    .slice(0, 10).map(({name, uri}) => ({name, uri:safeLink(uri)})) : [];
+  return {url:photo.url, kind:photo.kind === 'website' ? 'website' : 'google', authors, source:safeLink(photo.source)};
+}
+function discardDinnerPhoto(id, restaurant, mapsUrl, url, fromDevice) {
+  const {entries} = currentDinnerPhotos();
+  const entry = entries.get(id);
+  // An older DOM node can fail after another surface has already refreshed its photo.
+  if (entry && samePhotoVenue(entry, restaurant, mapsUrl)) {
+    if (entry.photo?.url !== url || Boolean(entry.fromDevice) !== fromDevice) return;
+    entries.delete(id);
+  }
+  if (credential && !id.startsWith('invite:'))
+    globalThis.EnkaiDashboardCache?.dropPhoto?.(credential, id, restaurant, photoPlaceId(mapsUrl), url);
 }
 function photoCacheId({id, invite}) {
   return id || 'invite:' + invite;
 }
-function requestDinnerPhoto(payload, mapsUrl, restaurant, attempt = 0) {
+function requestDinnerPhoto(payload, mapsUrl, restaurant, attempt = 0, skipDevice = false) {
   const id = photoCacheId(payload);
-  const cached = cachedDinnerPhoto(id, mapsUrl, restaurant);
+  const cached = cachedDinnerPhoto(id, mapsUrl, restaurant, skipDevice);
   if (cached && cached.attempt >= attempt) return cached.request || cached.photo;
-  const {entries} = currentDinnerPhotos();
-  const entry = {restaurant, mapsUrl, attempt};
+  const session = currentDinnerPhotos(), {entries} = session;
+  const entry = {restaurant, mapsUrl, attempt, strictPlace:Boolean(credential && payload.id)};
   entries.set(id, entry);
-  entry.request = api(payload.invite ? 'preview-photo' : 'dinner-photo', {...payload, attempt}).then(result => {
+  entry.request = api(payload.invite ? 'preview-photo' : 'dinner-photo', {...payload, attempt}).then(async result => {
     // A vote or host edit may have changed the winner since this view was drawn.
     if (result.photoRestaurant && result.photoRestaurant !== restaurant) return;
     if (result.photo === null) entry.photo = null;
     if (validDinnerPhoto(result.photo)) {
       // A failed media request may already have advanced past the requested index.
       if (Number.isInteger(result.attempt) && result.attempt >= attempt && result.attempt <= 2) entry.attempt = result.attempt;
-      entry.photo = {...result.photo, attempt:entry.attempt};
+      const photo = dinnerPhotoFields(result.photo);
+      entry.photo = {...photo, attempt:entry.attempt};
+      if (payload.id && session === dinnerPhotoSession && session.token === credential && entries.get(id) === entry) {
+        await globalThis.EnkaiDashboardCache?.savePhoto?.(credential, {planId:id, restaurant, placeId:photoPlaceId(mapsUrl),
+          photo, attempt:entry.attempt, at:Date.now()});
+      }
     }
     return entry.photo;
   }).catch(error => {
@@ -179,7 +217,8 @@ function dinnerPhotoMarkup(meal, {detail = false} = {}) {
     '<p class="photo-loading" role="status">Opening restaurant photo…</p>'+dinnerPhotoLink(mapsUrl);
   return '<div class="live-dinner-photo" data-live-dinner-photo data-restaurant="'+escape(restaurant)+
     '" data-maps-url="'+escape(mapsUrl)+'"'+(detail?' data-detail-photo':'')+
-    (photo?' data-attempt="'+photo.attempt+'" data-source="'+escape(photo.kind || 'google')+'"':'')+'>'+content+'</div>';
+    (photo?' data-attempt="'+photo.attempt+'" data-source="'+escape(photo.kind || 'google')+'"':'')+
+    (photo?.fromDevice?' data-device-photo':'')+'>'+content+'</div>';
 }
 async function loadDinnerPhoto(container, payload) {
   const slot = container.querySelector('[data-live-dinner-photo]');
@@ -193,25 +232,27 @@ async function loadDinnerPhoto(container, payload) {
     session === dinnerPhotoSession && session.token === credential;
   const fallback = () => { slot.innerHTML = slot.dataset.detailPhoto === undefined ? dinnerPhotoLink(mapsUrl) : ''; };
   if (view.exhausted) { fallback(); return; }
-  async function display(attempt, image) {
+  async function display(attempt, image, skipDevice = false) {
     if (!image) {
-      const photo = await requestDinnerPhoto(payload, mapsUrl, restaurant, attempt);
+      const photo = await requestDinnerPhoto(payload, mapsUrl, restaurant, attempt, skipDevice);
       if (!current()) return;
       if (!validDinnerPhoto(photo)) { view.exhausted = true; fallback(); return; }
       attempt = photo.attempt;
       slot.dataset.source = photo.kind || 'google';
+      if (photo.fromDevice) slot.dataset.devicePhoto = '';
+      else delete slot.dataset.devicePhoto;
       slot.innerHTML = dinnerPhotoFigure(photo, restaurant, slot.dataset.detailPhoto !== undefined);
       image = slot.querySelector('img');
     }
     if (!image) return;
     function failed() {
       if (!current() || slot.querySelector('img') !== image) return;
-      const id = photoCacheId(payload), entry = session.entries.get(id);
-      if (entry?.photo?.url === image.getAttribute('src') && samePhotoVenue(entry, restaurant, mapsUrl)) session.entries.delete(id);
+      const fromDevice = slot.dataset.devicePhoto !== undefined;
+      discardDinnerPhoto(photoCacheId(payload), restaurant, mapsUrl, image.getAttribute('src'), fromDevice);
       fallback();
-      view.attempt = attempt + 1;
-      view.exhausted = view.attempt > 2 || slot.dataset.source === 'website';
-      if (!view.exhausted) return display(view.attempt);
+      view.attempt = fromDevice ? attempt : attempt + 1;
+      view.exhausted = view.attempt > 2 || (!fromDevice && slot.dataset.source === 'website');
+      if (!view.exhausted) return display(view.attempt, null, fromDevice);
     }
     if (image.complete && !image.naturalWidth) return failed();
     image.addEventListener('error', failed, {once:true});
@@ -221,16 +262,114 @@ async function loadDinnerPhoto(container, payload) {
 function dashboardDinnerPhoto(meal, venue) {
   if (venue?.image) return {url: venue.image, kind: 'guide'};
   const name = photoRestaurant(meal);
-  if (!meal.id || !name) return null;
-  const photo = cachedDinnerPhoto(meal.id, venueMaps(name, meal), name)?.photo;
-  return photo ? {url: photo.url, kind: photo.kind || 'google', attempt:photo.attempt} : null;
+  // On web and iOS the observer reads both cache tiers only for visible cards.
+  if (!meal.id || !name || dashboardPhotoObserver()) return null;
+  return cachedDinnerPhoto(meal.id, venueMaps(name, meal), name)?.photo;
 }
-function nextUpPhotoMarkup(photo, defer = false) {
-  const credit = photo.kind !== 'guide' && photo.kind !== 'website' ? '<span class="next-up-credit google-maps-credit" translate="no">Google Maps</span>' : '';
-  return '<img class="next-up-photo" '+(defer ? 'data-dashboard-src' : 'src')+'="'+escape(photo.url)+'" data-photo-kind="'+
-    escape(photo.kind || 'google')+'" data-attempt="'+(photo.attempt || 0)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'+credit;
+function nextUpPhotoMarkup(photo, defer = false, row = false) {
+  const creditClass = row ? 'dash-thumb-credit' : 'next-up-credit google-maps-credit';
+  const credit = photo.kind === 'google' ? '<span class="'+creditClass+'" translate="no">Google Maps</span>' : '';
+  return '<img '+(row ? '' : 'class="next-up-photo" ')+(defer ? 'data-dashboard-src' : 'src')+'="'+escape(photo.url)+'"'+
+    (row ? ' width="56" height="56"' : '')+' data-photo-kind="'+escape(photo.kind || 'google')+'" data-attempt="'+
+    (photo.attempt || 0)+'"'+(photo.fromDevice ? ' data-device-photo' : '')+' alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">'+credit;
 }
-function prefetchDinnerPhoto(id, attempt = 0) {
+function dashboardPhotoObserver() {
+  return globalThis.IntersectionObserver || globalThis.window?.IntersectionObserver;
+}
+function dashboardPhotosAllowed() {
+  return credential && !state.dashboardStale && !panel.open && !document.hidden && !globalThis.navigator?.connection?.saveData;
+}
+function disconnectDashboardPhotos(resetViews = false) {
+  root.dashboardPhotoWatch?.observer.disconnect();
+  root.dashboardPhotoWatch = null;
+  if (resetViews) {
+    root.dashboardPhotoViews = null;
+    root.nextPhotoView = null;
+    root.queuedNextPhoto = null;
+  }
+}
+function observeDashboardPhotos() {
+  if (state.dashboardStale || !credential || invite || !['dashboard','polls'].includes(view)) return;
+  const Observer = dashboardPhotoObserver();
+  if (!Observer) {
+    const next = root.querySelector('.next-up.no-photo');
+    if (next) prefetchDinnerPhoto(next.dataset.id);
+    return;
+  }
+  if (!dashboardPhotosAllowed() || root.dashboardPhotoWatch) return;
+  const targets = root.querySelectorAll('.dash-row[data-live-photo] .dash-row-thumb, .next-up[data-live-photo]');
+  if (!targets.length) return;
+  const watch = {session:currentDinnerPhotos(), visible:new Set(), queued:new Set(), running:new Set()};
+  root.dashboardPhotoWatch = watch;
+  root.dashboardPhotoViews ??= new Map();
+  watch.observer = new Observer(entries => {
+    if (root.dashboardPhotoWatch !== watch) return;
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting) {
+        watch.visible.add(target);
+        if (!target.querySelector('img[data-photo-kind]')) watch.queued.add(target);
+      } else {
+        watch.visible.delete(target);
+        watch.queued.delete(target);
+      }
+    }
+    drainDashboardPhotos();
+  }, {rootMargin:'48px 0px'});
+  for (const target of targets) watch.observer.observe(target);
+}
+function drainDashboardPhotos() {
+  const watch = root.dashboardPhotoWatch;
+  if (!watch || watch.session !== currentDinnerPhotos() || !dashboardPhotosAllowed()) return;
+  root.dashboardPhotoInFlight ??= 0;
+  for (const target of watch.queued) {
+    if (root.dashboardPhotoInFlight >= 3) break;
+    watch.queued.delete(target);
+    if (watch.running.has(target) || target.querySelector('img[data-photo-kind]')) continue;
+    const card = target.closest('[data-action="meal"]');
+    const id = card?.dataset.id, meal = state.meals.find(item => item.id === id);
+    if (!meal || !hasLiveDinnerPhoto(meal)) continue;
+    const restaurant = photoRestaurant(meal), mapsUrl = venueMaps(restaurant, meal);
+    const venue = openPhotoView(root.dashboardPhotoViews.get(id), id, restaurant, mapsUrl);
+    root.dashboardPhotoViews.set(id, venue);
+    if (venue.exhausted) continue;
+    watch.running.add(target);
+    root.dashboardPhotoInFlight++;
+    async function load() {
+      try {
+        const photo = await requestDinnerPhoto({id}, mapsUrl, restaurant, venue.attempt, venue.skipDevice);
+        if (watch !== root.dashboardPhotoWatch || watch.session !== currentDinnerPhotos()) return;
+        venue.skipDevice = false;
+        const latest = state.meals.find(item => item.id === id);
+        if (!latest || photoRestaurant(latest) !== restaurant || venueMaps(restaurant, latest) !== mapsUrl) return;
+        if (!photo) { venue.exhausted = true; return; }
+        if (!dashboardPhotosAllowed() || !watch.visible.has(target) || target.querySelector('img[data-photo-kind]')) return;
+        const row = target !== card;
+        target.insertAdjacentHTML(row ? 'beforeend' : 'afterbegin', nextUpPhotoMarkup(photo, false, row));
+        card.classList.remove('no-photo');
+      } finally {
+        watch.running.delete(target);
+        root.dashboardPhotoInFlight--;
+        drainDashboardPhotos();
+      }
+    }
+    void load();
+  }
+}
+function retryDashboardPhoto(card, attempt, skipDevice) {
+  const id = card.dataset.id, watch = root.dashboardPhotoWatch;
+  if (!dashboardPhotoObserver()) { prefetchDinnerPhoto(id, attempt, skipDevice); return; }
+  const venue = root.dashboardPhotoViews?.get(id);
+  if (!venue) return;
+  venue.attempt = attempt;
+  venue.skipDevice = skipDevice;
+  venue.exhausted = attempt > 2;
+  const target = card.querySelector('.dash-row-thumb') || card;
+  if (!venue.exhausted && watch?.visible.has(target)) {
+    watch.queued.add(target);
+    drainDashboardPhotos();
+  }
+}
+function prefetchDinnerPhoto(id, attempt = 0, skipDevice = false) {
   if (state.dashboardStale) return;
   const session = currentDinnerPhotos();
   const allowed = () => session === dinnerPhotoSession && session.token === credential &&
@@ -241,6 +380,7 @@ function prefetchDinnerPhoto(id, attempt = 0) {
   const name = photoRestaurant(meal);
   const requested = root.nextPhotoView = openPhotoView(root.nextPhotoView, id, name, venueMaps(name, meal));
   requested.attempt = Math.max(requested.attempt, attempt);
+  if (skipDevice) requested.skipDevice = true;
   if (requested.attempt > 2) requested.exhausted = true;
   const alreadyQueued = root.queuedNextPhoto?.id === id && root.queuedNextPhoto.session === session;
   if (!allowed() || requested.exhausted || requested.loading || alreadyQueued) return;
@@ -255,7 +395,8 @@ function prefetchDinnerPhoto(id, attempt = 0) {
     const venue = root.nextPhotoView = openPhotoView(root.nextPhotoView, id, restaurant, mapsUrl);
     if (venue.exhausted || venue.loading) return;
     venue.loading = true;
-    const photo = await requestDinnerPhoto({id}, mapsUrl, restaurant, venue.attempt);
+    const photo = await requestDinnerPhoto({id}, mapsUrl, restaurant, venue.attempt, venue.skipDevice);
+    venue.skipDevice = false;
     venue.loading = false;
     if (!photo) venue.exhausted = true;
     if (!photo || !allowed() || root.nextPhotoView !== venue) return;

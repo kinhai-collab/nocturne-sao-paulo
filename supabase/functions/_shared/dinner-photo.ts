@@ -1,5 +1,5 @@
 import {guidePhotoId} from './guide-photo.ts';
-import {placeDetails, placeMedia, selectedPlaceId, suitablePhotos, validPhotoResource, validPlaceId} from './place-photo.ts';
+import {placeDetails, placeMedia, placeWebsitePhoto, selectedPlaceId, suitablePhotos, validPhotoResource, validPlaceId} from './place-photo.ts';
 import {officialWebsitePhoto} from './website-photo.ts';
 
 interface Plan { id: string; version: number; details: any }
@@ -92,9 +92,10 @@ export async function planPhotoRestaurant(db: any, plan: Plan): Promise<string> 
 // CAS. The plan's private day/name list also survives worker restarts.
 let missDay = '';
 const recentMisses = new Set<string>();
+const attemptedLookups = new Set<string>();
 function missKey(plan: Plan, name: string) {
   const day = utcDay();
-  if (day !== missDay) { recentMisses.clear(); missDay = day; }
+  if (day !== missDay) { recentMisses.clear(); attemptedLookups.clear(); missDay = day; }
   return JSON.stringify([plan.id, name]);
 }
 function missedToday(plan: Plan, name: string) {
@@ -103,9 +104,14 @@ function missedToday(plan: Plan, name: string) {
   return recentMisses.has(key) || (misses?.day === missDay && Array.isArray(misses.names) && misses.names.includes(name));
 }
 
+function warmedToday(plan: Plan, name: string) {
+  const key = missKey(plan, name), history = plan.details.photoLookupMisses;
+  return attemptedLookups.has(key) || (history?.day === missDay && history.background?.includes(name));
+}
+
 // PostgreSQL's xmin identifies the snapshot whose options we checked. It also
 // changes on lazy saves and scheduling-data purges that keep the public version.
-async function savePhotoDetails(db: any, plan: Plan, name: string, foundId?: string) {
+async function savePhotoDetails(db: any, plan: Plan, name: string, change: {placeId: string} | 'miss' | 'claim') {
   if (!Number.isSafeInteger(plan.version) || !plan.details.restaurants?.includes(name)) return;
   try {
     const {data, error} = await db.from('meal_plans').select('id,version,xmin,details')
@@ -113,27 +119,40 @@ async function savePhotoDetails(db: any, plan: Plan, name: string, foundId?: str
     if (error || !data || !/^\d+$/.test(data.xmin) || !data.details.restaurants?.includes(name) ||
         selectedPlaceId(data.details, name)) return;
     const details = {...data.details};
-    if (foundId) {
+    if (typeof change === 'object') {
       const venues = Array.isArray(details.venues) ? details.venues : [];
       const retained = venues.filter((v: any) => v?.name !== name && details.restaurants.includes(v?.name) && validPlaceId(v?.placeId));
       if (retained.length >= 30) return;
-      details.venues = [...retained, {name, placeId: foundId}];
+      details.venues = [...retained, {name, placeId: change.placeId}];
     } else {
       const day = utcDay(), previous = details.photoLookupMisses;
-      const names: string[] = previous?.day === day && Array.isArray(previous.names) ? previous.names : [];
-      details.photoLookupMisses = {day, names: [...new Set([...names, name])]};
+      const history = previous?.day === day ? previous : {day, names: []};
+      const field = change === 'claim' ? 'background' : 'names';
+      const names: string[] = Array.isArray(history[field]) ? history[field] : [];
+      if (history.names?.includes(name) || names.includes(name)) return false;
+      details.photoLookupMisses = {...history, [field]: [...names, name]};
     }
-    await db.from('meal_plans').update({details})
+    const update = db.from('meal_plans').update({details})
       .eq('id', plan.id).eq('version', plan.version).eq('xmin', data.xmin);
+    if (change === 'claim') {
+      // Only the worker that installed this day's claim may start a warm lookup.
+      const {data: claimed, error: claimError} = await update.select('id').maybeSingle();
+      return !claimError && Boolean(claimed);
+    }
+    await update;
   } catch { /* A concurrent edit or unavailable store must not affect the photo. */ }
 }
 
 export async function savePlaceId(db: any, plan: Plan, name: string, placeId: unknown) {
   if (!validPlaceId(placeId) || selectedPlaceId(plan.details, name)) return;
-  await savePhotoDetails(db, plan, name, placeId);
+  await savePhotoDetails(db, plan, name, {placeId});
 }
 
-async function lookupPlace(db: any, plan: Plan, name: string, key: string, request: typeof fetch) {
+async function lookupPlace(db: any, plan: Plan, name: string, key: string, request: typeof fetch, background: boolean) {
+  // Background list refreshes also suppress repeats after transient errors or a
+  // successful lookup whose CAS lost a race. An explicit photo view can retry.
+  if (background && !await savePhotoDetails(db, plan, name, 'claim')) return null;
+  attemptedLookups.add(missKey(plan, name));
   const {data, error} = await db.rpc('meal_reserve_places_search');
   if (error || data !== true) return null;
   const response = await request('https://places.googleapis.com/v1/places:searchText', {
@@ -144,27 +163,25 @@ async function lookupPlace(db: any, plan: Plan, name: string, key: string, reque
   if (!response.ok) return null;
   const id = (await response.json()).places?.[0]?.id;
   if (validPlaceId(id)) {
-    const place = await placeDetails(id, key, request);
+    const place = await placeDetails(id, key, request, 'photos,displayName');
     if (matchesRestaurantName(name, place.displayName?.text)) {
       await savePlaceId(db, plan, name, id);
       return {id, place};
     }
   }
   recentMisses.add(missKey(plan, name));
-  await savePhotoDetails(db, plan, name);
+  await savePhotoDetails(db, plan, name, 'miss');
   return null;
 }
 
 // A create and its first detail view can overlap on the same worker. Share only
 // their in-flight lookup. Successful IDs and daily misses live on the plan.
 const lookingUp = new Map<string, ReturnType<typeof lookupPlace>>();
-async function findPlace(db: any, plan: Plan, name: string, key: string, request: typeof fetch) {
-  const id = selectedPlaceId(plan.details, name);
-  if (id) return {id, place: await placeDetails(id, key, request)};
+async function findMissingPlace(db: any, plan: Plan, name: string, key: string, request: typeof fetch, background = false) {
   const lookupKey = JSON.stringify([plan.id, plan.version, name]);
   let pending = lookingUp.get(lookupKey);
   if (!pending) {
-    pending = lookupPlace(db, plan, name, key, request).finally(() => lookingUp.delete(lookupKey));
+    pending = lookupPlace(db, plan, name, key, request, background).finally(() => lookingUp.delete(lookupKey));
     lookingUp.set(lookupKey, pending);
   }
   return await pending;
@@ -180,30 +197,38 @@ export async function resolveDinnerPhoto(db: any, plan: Plan, key: string | unde
   request: typeof fetch = fetch, website = officialWebsitePhoto) {
   const name = await planPhotoRestaurant(db, plan);
   const empty = {photo: null, photoRestaurant: name};
-  if (!key || !Number.isInteger(attempt) || attempt < 0 || attempt > 2 || !needsDinnerPhoto(plan.details, name) ||
-      (!selectedPlaceId(plan.details, name) && missedToday(plan, name))) return empty;
+  if (!key || !Number.isInteger(attempt) || attempt < 0 || attempt > 2 || !needsDinnerPhoto(plan.details, name)) return empty;
   try {
+    let id = selectedPlaceId(plan.details, name);
+    let place;
+    if (!id) {
+      if (missedToday(plan, name)) return empty;
+      const match = await findMissingPlace(db, plan, name, key, request);
+      if (!match) return empty;
+      ({id, place} = match);
+    }
     if (!await reservePhoto(db, plan.id)) return empty;
-    const match = await findPlace(db, plan, name, key, request);
-    if (!match) return empty;
-    const {id, place} = match;
-    const site = typeof place.websiteUri === 'string' && /^https?:\/\//i.test(place.websiteUri) && place.websiteUri;
+    place ??= await placeDetails(id, key, request);
     const seen = new Set<string>();
     const photos = suitablePhotos(place).filter(p => {
       if (!validPhotoResource(p.name, id) || seen.has(p.name)) return false;
       seen.add(p.name);
       return true;
-    }).slice(0, site ? 2 : 3);
-    for (let index = attempt; index < photos.length; index++) {
+    }).slice(0, 3);
+    for (let index = attempt; index < 3 && index <= photos.length; index++) {
       if (index !== attempt && !await reservePhoto(db, plan.id)) return empty;
-      try {
-        const result = await placeMedia(id, place, photos[index], key, request);
-        return {...result, photoRestaurant: name, attempt: index};
-      } catch { /* Try the next candidate under the same three-attempt budget. */ }
-    }
-    if (site && attempt <= photos.length) {
-      const result = await website(site);
-      return {...result, photoRestaurant: name, attempt: photos.length};
+      const candidate = photos[index];
+      if (candidate) {
+        try {
+          const result = await placeMedia(id, place, candidate, key, request);
+          return {...result, photoRestaurant: name, attempt: index};
+        } catch { /* Try the next candidate under the same three-attempt budget. */ }
+        if (index < 2) continue;
+      }
+      // Only exhausted candidates justify website Details. The last slot can
+      // still return a website image if even the third media request failed.
+      const result = await placeWebsitePhoto(id, key, request, website);
+      return {...result, photoRestaurant: name, attempt: index};
     }
   } catch { /* Limits and provider failures leave the normal fallback visible. */ }
   return empty;
@@ -223,10 +248,50 @@ export async function warmDinnerPlaceIds(db: any, planId: string, key: string | 
     if (!plan || plan.version !== version) return;
     if (!plan.details.restaurants?.includes(name) || selectedPlaceId(plan.details, name) ||
         !needsDinnerPhoto(plan.details, name) || missedToday(plan, name)) continue;
-    if (!await reservePhoto(db, plan.id)) return;
-    try { await findPlace(db, plan, name, key, request); } catch { /* Continue with remaining options. */ }
+    if (warmedToday(plan, name)) continue;
+    try { await findMissingPlace(db, plan, name, key, request, true); } catch { /* Continue with remaining options. */ }
     // The previous lookup may have appended a venue or a daily miss without
     // changing version. Build each subsequent CAS from the latest stored details.
     if (name !== names[names.length - 1]) plan = await read();
   }
+}
+
+async function warmListedPlaces(db: any, meals: any[], key: string, request: typeof fetch) {
+  const candidates = meals.filter(meal => {
+    const name = meal.photoRestaurant;
+    return needsDinnerPhoto(meal, name) && !selectedPlaceId(meal, name) && !attemptedLookups.has(missKey(meal, name));
+  });
+  let lookups = 0;
+  for (let start = 0; start < candidates.length; start += 100) {
+    // The list projection deliberately omits private daily misses. Recheck
+    // persisted IDs, misses and versions in batches scoped to authorized rows.
+    const group = candidates.slice(start, start + 100);
+    const {data, error} = await db.from('meal_plans').select('id,version,venues:details->venues,misses:details->photoLookupMisses')
+      .in('id', group.map(meal => meal.id));
+    if (error || !data) return;
+    const byId = new Map<string, {version: number; venues: unknown; misses: unknown}>(data.map((row: any) => [row.id, row]));
+    for (const meal of group) {
+      const row = byId.get(meal.id), name = meal.photoRestaurant;
+      if (!row || row.version !== meal.version) continue;
+      const plan = {id: meal.id, version: meal.version, details: {...meal, venues: row.venues, photoLookupMisses: row.misses}};
+      if (!plan.details.restaurants?.includes(name) ||
+          selectedPlaceId(plan.details, name) || missedToday(plan, name) || warmedToday(plan, name)) continue;
+      try { await findMissingPlace(db, plan, name, key, request, true); } catch { /* Try the next eligible meal. */ }
+      if (++lookups === 2) return;
+    }
+  }
+}
+
+export async function prepareDinnerList(db: any, meals: any[], key: string | undefined,
+  waitUntil: (job: Promise<void>) => void, request: typeof fetch = fetch) {
+  try {
+    await addPhotoRestaurants(db, meals);
+    if (!key) return;
+    // Yield the response turn before scanning even a large list for candidates.
+    // A runtime that rejects the background job must not start untracked work.
+    let scheduled = false;
+    const nextTurn = new Promise<void>(resolve => setTimeout(resolve, 0));
+    waitUntil(nextTurn.then(() => scheduled ? warmListedPlaces(db, meals, key, request) : undefined).catch(() => {}));
+    scheduled = true;
+  } catch { /* Ballot reads and optional background work must never fail the list. */ }
 }

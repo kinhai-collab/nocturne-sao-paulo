@@ -1,5 +1,7 @@
 import {strict as assert} from 'node:assert';
-import {matchesRestaurantName, photoRestaurant, resolveDinnerPhoto, savePlaceId, warmDinnerPlaceIds} from '../supabase/functions/_shared/dinner-photo.ts';
+import {matchesRestaurantName, photoRestaurant, prepareDinnerList, resolveDinnerPhoto, savePlaceId, warmDinnerPlaceIds} from '../supabase/functions/_shared/dinner-photo.ts';
+// A second module instance models an independent edge worker with its own memory.
+import * as otherWorker from '../supabase/functions/_shared/dinner-photo.ts?other-worker';
 
 const restaurant = 'Skyview Fusion Cuisine';
 const placeId = 'ChIJ_test';
@@ -30,7 +32,8 @@ function photos(displayName = restaurant) {
   };
 }
 
-function places(options: {ids?: (string | null)[]; displayName?: string; brokenPhoto?: string} = {}) {
+function places(options: {ids?: (string | null)[]; displayName?: string; brokenPhoto?: string; noPhotos?: boolean;
+  thirdPhoto?: boolean} = {}) {
   const calls: {url: URL; init: RequestInit}[] = [];
   const request = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
@@ -39,11 +42,20 @@ function places(options: {ids?: (string | null)[]; displayName?: string; brokenP
     if (url.pathname === '/v1/places:searchText') {
       return Response.json({places: (options.ids ?? [placeId]).map(id => ({id}))});
     }
-    if (url.pathname === '/v1/places/' + placeId) return Response.json(photos(options.displayName));
-    const media = ['/first/media', '/second/media'].find(path => url.pathname.endsWith(path));
+    if (url.pathname === '/v1/places/' + placeId) {
+      const fields = new Headers(init.headers).get('X-Goog-FieldMask')?.split(',');
+      const place = photos(options.displayName);
+      if (options.noPhotos) place.photos = [];
+      if (options.thirdPhoto) place.photos.push({name: 'places/' + placeId + '/photos/third', widthPx: 900, heightPx: 600});
+      return Response.json(Object.fromEntries(Object.entries(place).filter(([key]) => fields?.includes(key))));
+    }
+    const media = ['/first/media', '/second/media', '/third/media'].find(path => url.pathname.endsWith(path));
     if (media) {
-      if (media === '/' + options.brokenPhoto + '/media') return new Response(null, {status: 503});
-      return Response.json({photoUri: media === '/first/media' ? firstPhoto : secondPhoto});
+      if (media === '/' + options.brokenPhoto + '/media' || options.brokenPhoto === 'all' ||
+          (options.brokenPhoto === 'first-two' && media !== '/third/media')) {
+        return new Response(null, {status: 503});
+      }
+      return Response.json({photoUri: 'https://lh3.googleusercontent.com' + media.replace('/media', '')});
     }
     throw Error('Unexpected stub request ' + url.pathname);
   }) as typeof fetch;
@@ -57,7 +69,7 @@ function places(options: {ids?: (string | null)[]; displayName?: string; brokenP
 
 type Member = {meal_id: string; restaurants: string[]};
 
-function database(plan: ReturnType<typeof dinner>, members: Member[] = [], deniedRpc = '') {
+function database(plan: ReturnType<typeof dinner>, members: Member[] = [], deniedRpc = '', otherPlans: ReturnType<typeof dinner>[] = []) {
   const stored = structuredClone(plan);
   const hooks: {beforeUpdate?: () => void} = {};
   const writes: {values: any; filters: [string, unknown][]}[] = [];
@@ -69,12 +81,12 @@ function database(plan: ReturnType<typeof dinner>, members: Member[] = [], denie
     },
     from(table: string) {
       assert(['meal_plans', 'meal_plan_members'].includes(table));
-      const rows: any[] = table === 'meal_plans' ? [stored] : members;
+      const rows: any[] = table === 'meal_plans' ? [stored, ...otherPlans] : members;
       const filters: [string, unknown][] = [];
       const listFilters: [string, unknown[]][] = [];
-      let update: any, single = false;
+      let update: any, single = false, fields = '';
       const query = {
-        select() { return query; },
+        select(columns: string) { fields = columns; return query; },
         update(values: any) { update = values; return query; },
         eq(field: string, value: unknown) { filters.push([field, value]); return query; },
         in(field: string, values: unknown[]) { listFilters.push([field, values]); return query; },
@@ -90,7 +102,10 @@ function database(plan: ReturnType<typeof dinner>, members: Member[] = [], denie
             writes.push({values: structuredClone(update), filters: [...filters]});
             for (const row of matching) Object.assign(row, structuredClone(update), {xmin: String(Number(row.xmin) + 1)});
           }
-          return Promise.resolve({data: structuredClone(single ? matching[0] ?? null : matching), error: null}).then(resolve);
+          const result = fields.includes('misses:details->photoLookupMisses') ? matching.map(row => ({
+            id: row.id, version: row.version, venues: row.details.venues, misses: row.details.photoLookupMisses,
+          })) : matching;
+          return Promise.resolve({data: structuredClone(single ? result[0] ?? null : result), error: null}).then(resolve);
         },
       };
       return query;
@@ -144,7 +159,7 @@ Deno.test('A missing ID uses one IDs-only search with the plan city, verifies De
     assert(textQuery.includes(location || 'Toronto'));
     if (location) assert(!textQuery.includes('Toronto'));
     assert.deepEqual(new Headers(mock.calls[1].init.headers).get('X-Goog-FieldMask')?.split(',').sort(),
-      ['displayName', 'photos', 'websiteUri']);
+      ['displayName', 'photos']);
     assert.equal(reservations.filter(r => r.name === 'meal_reserve_places_search').length, 1);
     assert.deepEqual(reservations.filter(r => r.name === 'meal_reserve_invitation_photo').map(r => r.args), [{plan_id: plan.id}]);
     assert.deepEqual(stored.details.venues, [...plan.details.venues, {name: restaurant, placeId}]);
@@ -163,6 +178,7 @@ Deno.test('A cancelled plan with a saved ID goes directly to Details and media',
   const result = await resolveDinnerPhoto(db, plan, 'test-key', 0, mock.request, mock.website);
   assert.equal(result.photo?.url, firstPhoto);
   assert.deepEqual(mock.calls.map(({url}) => url.pathname), ['/v1/places/' + placeId, '/v1/places/' + placeId + '/photos/first/media']);
+  assert.equal(new Headers(mock.calls[0].init.headers).get('X-Goog-FieldMask'), 'photos');
   assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_invitation_photo']);
   assert.equal(writes.length, 0);
 });
@@ -221,18 +237,19 @@ Deno.test('Lazy saves reject null and invalid Place IDs before writing', async (
 
 Deno.test('Background lookup resolves missing options, skips saved IDs and never downloads media', async () => {
   const plan = dinner({restaurant: '', venues: [{name: 'Cedar Table', placeId: 'cedar-id'}]});
-  const {db, stored} = database(plan);
+  const {db, stored, reservations} = database(plan);
   const mock = places();
   await warmDinnerPlaceIds(db, plan.id, 'test-key', mock.request);
   await warmDinnerPlaceIds(db, plan.id, 'test-key', mock.request);
   assert.deepEqual(mock.calls.map(({url}) => url.pathname), ['/v1/places:searchText', '/v1/places/' + placeId]);
+  assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_places_search']);
   assert.deepEqual(stored.details.venues, [{name: 'Cedar Table', placeId: 'cedar-id'}, {name: restaurant, placeId}]);
 });
 
 Deno.test('An absent ID or a strict name mismatch never creates a venue or repeats the lookup that day', async () => {
   for (const options of [{ids: []}, {ids: [null]}, {ids: [placeId, 'ignored'], displayName: 'Skyview Bistro'}]) {
     const plan = dinner();
-    const {db, stored} = database(plan);
+    const {db, stored, reservations} = database(plan);
     const mock = places(options);
     const resolve = () => resolveDinnerPhoto(db, structuredClone(stored), 'test-key', 0, mock.request, mock.website);
     assert.equal((await resolve()).photo, null);
@@ -242,6 +259,7 @@ Deno.test('An absent ID or a strict name mismatch never creates a venue or repea
     assert.equal(mock.calls.filter(({url}) => url.pathname.endsWith('/media')).length, 0);
     assert.deepEqual(mock.websiteCalls, []);
     assert.deepEqual(stored.details.venues, []);
+    assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_places_search']);
   }
 });
 
@@ -273,7 +291,7 @@ Deno.test('A worker remembers a miss if its save races an edit, scoped to that p
 
 Deno.test('Plan-photo and search reservations each fail closed when denied', async () => {
   for (const denied of ['meal_reserve_invitation_photo', 'meal_reserve_places_search']) {
-    const plan = dinner();
+    const plan = dinner(denied === 'meal_reserve_invitation_photo' ? {venues: [{name: restaurant, placeId}]} : {});
     const {db} = database(plan, [], denied);
     const mock = places();
     const result = await resolveDinnerPhoto(db, plan, 'test-key', 0, mock.request, mock.website);
@@ -294,6 +312,8 @@ Deno.test('Attempts use successive suitable Places photos then the official webs
   }
   assert.deepEqual(urls, [firstPhoto, secondPhoto, exampleWebsite + 'food.jpg']);
   assert.deepEqual(mock.websiteCalls, [exampleWebsite]);
+  assert.deepEqual(mock.calls.filter(({url}) => !url.pathname.endsWith('/media')).map(({init}) =>
+    new Headers(init.headers).get('X-Goog-FieldMask')), ['photos', 'photos', 'photos', 'websiteUri']);
   assert.deepEqual(mock.calls.filter(({url}) => url.pathname.endsWith('/media')).map(({url}) => url.pathname),
     ['/v1/places/' + placeId + '/photos/first/media', '/v1/places/' + placeId + '/photos/second/media']);
 });
@@ -307,4 +327,127 @@ Deno.test('A failed media call advances to the next suitable photo and reports i
   assert('attempt' in result);
   assert.equal(result.attempt, 1);
   assert.deepEqual(mock.websiteCalls, []);
+});
+
+Deno.test('With no usable Google photos, the separate website-only request supplies the first attempt', async () => {
+  const plan = dinner({venues: [{name: restaurant, placeId}]});
+  const {db} = database(plan);
+  const mock = places({noPhotos: true});
+  const result = await resolveDinnerPhoto(db, plan, 'test-key', 0, mock.request, mock.website);
+  assert.equal(result.photo?.kind, 'website');
+  assert.deepEqual(mock.calls.map(({init}) => new Headers(init.headers).get('X-Goog-FieldMask')), ['photos', 'websiteUri']);
+  assert.equal((await resolveDinnerPhoto(db, plan, 'test-key', 1, mock.request, mock.website)).photo, null);
+  assert.deepEqual(mock.websiteCalls, [exampleWebsite]);
+});
+
+Deno.test('A good third Google candidate avoids website Details; three failed media calls allow the site in the final slot', async () => {
+  for (const brokenPhoto of ['first-two', 'all']) {
+    const plan = dinner({venues: [{name: restaurant, placeId}]});
+    const {db, reservations} = database(plan);
+    const mock = places({thirdPhoto: true, brokenPhoto});
+    const result = await resolveDinnerPhoto(db, plan, 'test-key', 0, mock.request, mock.website);
+    assert.equal(result.photo?.url, brokenPhoto === 'all' ? exampleWebsite + 'food.jpg' : 'https://lh3.googleusercontent.com/third');
+    assert.equal('attempt' in result && result.attempt, 2);
+    assert.deepEqual(mock.calls.map(({url, init}) => new Headers(init.headers).get('X-Goog-FieldMask') || url.pathname.split('/').at(-2)),
+      ['photos', 'first', 'second', 'third', ...(brokenPhoto === 'all' ? ['websiteUri'] : [])]);
+    assert.deepEqual(reservations.map(r => r.name), Array(3).fill('meal_reserve_invitation_photo'));
+  }
+});
+
+function listMeal(plan: ReturnType<typeof dinner>) {
+  const {restaurant, restaurants, venues, location, timeZone} = plan.details;
+  return {id: plan.id, version: plan.version, restaurant, restaurants, venues, location, timeZone,
+    organizer: false, restaurantTallies: [], responses: []};
+}
+
+Deno.test('List warms at most two authorized missing IDs, uses guest votes for the leader and keeps ballots and misses private', async () => {
+  const missed = dinner({photoLookupMisses: {day: new Date().toISOString().slice(0, 10), names: [restaurant]}});
+  const guide = dinner({restaurant: 'Evvai', restaurants: ['Evvai'], timeZone: 'America/Sao_Paulo'});
+  const known = dinner({venues: [{name: restaurant, placeId}]});
+  const leader = dinner({restaurant: ''}), decided = dinner({location: 'Vaughan'}), extra = dinner({location: 'Hamilton'});
+  const visible = [missed, guide, known, leader, decided, extra].map(listMeal);
+  const {db, reservations, writes} = database(missed, [
+    {meal_id: leader.id, restaurants: ['Cedar Table']}, {meal_id: crypto.randomUUID(), restaurants: [restaurant]},
+  ], '', [guide, known, leader, decided, extra, dinner({location: 'PRIVATE_OTHER_GROUP'})]);
+  const mock = places({ids: []});
+  const jobs: Promise<void>[] = [];
+  await prepareDinnerList(db, visible, 'test-key', job => jobs.push(job), mock.request);
+  await Promise.all(jobs);
+  assert.deepEqual(mock.calls.map(({init}) => JSON.parse(String(init.body)).textQuery),
+    ['Cedar Table Toronto', restaurant + ' Vaughan']);
+  assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_places_search', 'meal_reserve_places_search']);
+  assert.deepEqual(writes.map(w => w.filters.find(([key]) => key === 'id')?.[1]), [leader.id, leader.id, decided.id, decided.id]);
+  assert.deepEqual(visible, [missed, guide, known, leader, decided, extra].map((p, index) => ({
+    ...listMeal(p), photoRestaurant: index === 3 ? 'Cedar Table' : p.details.restaurant,
+  })));
+});
+
+Deno.test('Simultaneous list workers claim one search even when the provider fails before a venue or confirmed miss can be saved', async () => {
+  const plan = dinner(), {db, stored, reservations} = database(plan);
+  let requests = 0;
+  const unavailable = (async () => { requests++; throw Error('Provider timeout'); }) as typeof fetch;
+  const jobs: Promise<void>[] = [];
+  await Promise.all([prepareDinnerList, otherWorker.prepareDinnerList].map(prepare =>
+    prepare(db, [listMeal(plan)], 'test-key', (job: Promise<void>) => jobs.push(job), unavailable)));
+  await Promise.all(jobs);
+  assert.equal(requests, 1);
+  assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_places_search']);
+  assert.equal(stored.version, plan.version);
+  assert.deepEqual((stored.details as any).photoLookupMisses, {day: new Date().toISOString().slice(0, 10), names: [], background: [restaurant]});
+  const mock = places();
+  assert.equal((await resolveDinnerPhoto(db, stored, 'test-key', 0, mock.request, mock.website)).photo?.url, firstPhoto,
+    'An interrupted background attempt is not a confirmed miss for a visible photo');
+  assert.equal((await otherWorker.resolveDinnerPhoto(db, stored, 'test-key', 0, mock.request, mock.website)).photo?.url, firstPhoto);
+  assert.equal(mock.calls.filter(({url}) => url.pathname.endsWith(':searchText')).length, 1);
+});
+
+Deno.test('An overlapping visible photo shares the local background lookup, then reserves only its own media attempt', async () => {
+  const plan = dinner(), {db, stored, reservations} = database(plan);
+  const mock = places(), jobs: Promise<void>[] = [];
+  let started!: () => void, release!: () => void;
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const request = (async (input, init) => {
+    if (String(input).endsWith(':searchText')) { started(); await pending; }
+    return mock.request(input, init);
+  }) as typeof fetch;
+  await prepareDinnerList(db, [listMeal(plan)], 'test-key', job => jobs.push(job), request);
+  await entered;
+  const view = resolveDinnerPhoto(db, structuredClone(stored), 'test-key', 0, request, mock.website);
+  release();
+  assert.equal((await view).photo?.url, firstPhoto);
+  await Promise.all(jobs);
+  assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_places_search', 'meal_reserve_invitation_photo']);
+  assert.deepEqual(mock.calls.map(({url}) => url.pathname), [
+    '/v1/places:searchText', '/v1/places/' + placeId, '/v1/places/' + placeId + '/photos/first/media',
+  ]);
+});
+
+Deno.test('An unresolved lookup, failing provider and unavailable background runtime never hold or fail the list', async () => {
+  const plan = dinner(), meals = [listMeal(plan)];
+  const {db, reservations} = database(plan);
+  let release!: () => void, started!: () => void, returned = false, earlyCandidateReads = 0;
+  Object.defineProperty(meals[0], 'venues', {enumerable: true, get() {
+    if (!returned) earlyCandidateReads++;
+    return [];
+  }});
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  const failing = (async () => { started(); await pending; throw Error('Provider timeout'); }) as typeof fetch;
+  const jobs: Promise<void>[] = [];
+  const list = prepareDinnerList(db, meals, 'test-key', job => jobs.push(job), failing).then(() => { returned = true; });
+  await entered;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  try { assert(returned, 'Member can read the list before the lookup finishes'); } finally { release(); }
+  assert.equal(earlyCandidateReads, 0, 'Candidate scans also yield the list response turn');
+  await list;
+  await Promise.all(jobs);
+  await prepareDinnerList(db, meals, 'test-key', job => jobs.push(job), failing);
+  await Promise.all(jobs);
+  assert.deepEqual(reservations.map(r => r.name), ['meal_reserve_places_search'], 'A transient lookup is not repeated today');
+  const unscheduled = dinner(), separate = database(unscheduled);
+  await prepareDinnerList(separate.db, [listMeal(unscheduled)], 'test-key', () => { throw Error('No worker'); }, failing);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(separate.reservations, [], 'A rejected background registration does not start a provider request');
+  assert.deepEqual(meals, [{...listMeal(plan), photoRestaurant: restaurant}]);
 });

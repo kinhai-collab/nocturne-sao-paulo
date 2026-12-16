@@ -18,10 +18,11 @@ function googleLink(value: unknown): string | undefined {
   } catch { /* Ignore untrusted links in provider data. */ }
 }
 
-export async function placeDetails(placeId: string, key: string, request: typeof fetch) {
+export async function placeDetails(placeId: string, key: string, request: typeof fetch,
+  fields: 'photos' | 'photos,displayName' | 'websiteUri' = 'photos') {
   if (!validPlaceId(placeId)) throw Error('Invalid place.');
   const details = await request('https://places.googleapis.com/v1/places/' + placeId, {
-    headers: {'X-Goog-Api-Key':key, 'X-Goog-FieldMask':'photos,websiteUri,displayName'},
+    headers: {'X-Goog-Api-Key':key, 'X-Goog-FieldMask':fields},
     signal:AbortSignal.timeout(6000), cache:'no-store',
   });
   if (!details.ok) throw Error('Photo unavailable.');
@@ -58,12 +59,28 @@ export async function placeMedia(placeId: string, place: any, photo: any, key: s
     }))}};
 }
 
-export async function freshPlacePhoto(placeId: string, key: string, request: typeof fetch = fetch, website=officialWebsitePhoto, maxWidthPx=800) {
-  const place = await placeDetails(placeId, key, request);
-  const photo = suitablePhotos(place)[0];
-  if (photo) return placeMedia(placeId, place, photo, key, request, maxWidthPx);
-  if (typeof place.websiteUri === 'string') {
-    try { return await website(place.websiteUri); } catch { /* No usable website image. */ }
+export async function placeWebsitePhoto(placeId: string, key: string, request: typeof fetch, website = officialWebsitePhoto) {
+  const {websiteUri} = await placeDetails(placeId, key, request, 'websiteUri');
+  if (typeof websiteUri === 'string' && /^https?:\/\//i.test(websiteUri)) {
+    try { return await website(websiteUri); } catch { /* No usable website image. */ }
   }
   return {photo:null};
+}
+
+export async function freshPlacePhoto(placeId: string, key: string, request: typeof fetch = fetch, website=officialWebsitePhoto, maxWidthPx=800) {
+  const place = await placeDetails(placeId, key, request);
+  const photos = suitablePhotos(place);
+  const photo = photos.find(p => validPhotoResource(p.name, placeId));
+  if (photo) {
+    try { return await placeMedia(placeId, place, photo, key, request, maxWidthPx); }
+    catch (mediaError) {
+      // Browsing reserves a single media lookup. The site can still supply an
+      // image if that reference expired or the provider failed to resolve it.
+      const fallback = await placeWebsitePhoto(placeId, key, request, website);
+      if (fallback.photo) return fallback;
+      throw mediaError;
+    }
+  }
+  if (photos.length) throw Error('Invalid photo resource.');
+  return placeWebsitePhoto(placeId, key, request, website);
 }
