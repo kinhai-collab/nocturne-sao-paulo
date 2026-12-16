@@ -492,7 +492,8 @@ html:has(.dock) { scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom)
   pointer-events: none;
   background: linear-gradient(180deg, #1e0f0ca6 40px, transparent 32%);
 }
-.dinner-detail.is-cancelled .dinner-detail-photo img { filter: saturate(.5); }
+.dinner-detail.is-cancelled .dinner-detail-photo img,
+.invite-summary.is-cancelled :is(.dinner-photo,.live-dinner-photo) img { filter: saturate(.5) brightness(.75); }
 .dinner-detail-photo figcaption {
   position: absolute;
   z-index: 3;

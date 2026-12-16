@@ -12,6 +12,7 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
   const methods:string[]=[];
   const removedAvatars: string[][] = [];
   const placesQueries:any[]=[];
+  const photoReads:string[]=[];
   let lookupPlan:any={id:'11111111-1111-4111-8111-111111111111',owner:'someone-else'},lookupMember=false;
   let previewDetails:any={title:'Invitation',hostName:'Host',location:'Toronto'};
   const originalConsole={log:console.log,warn:console.warn,error:console.error};
@@ -46,8 +47,14 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     if(url.pathname.endsWith('/meal_remembered_sessions'))return Response.json({account:rememberedMicrosoft?'raw-microsoft-sub':'remembered-google',display_name:'Remembered Name',microsoft:rememberedMicrosoft});
     if(url.pathname.endsWith('/meal_microsoft_links'))return Response.json({google_sub:'canonical-google'});
     if(url.pathname.endsWith('/meal_plans')) {
+      if(url.searchParams.has('id') && ['id,version,details','details'].includes(url.searchParams.get('select') || '')) {
+        photoReads.push(url.searchParams.get('select')!);
+        // A failed background lookup must leave a successful create/edit intact.
+        if(url.searchParams.get('select')==='id,version,details')return Response.json({code:'synthetic_failure'},{status:400});
+        return Response.json({details:{venues:[]}});
+      }
       assert.equal(url.searchParams.get('invite'),'eq.22222222-2222-4222-8222-222222222222');
-      if(url.searchParams.get('select')==='id,details')return Response.json({id:lookupPlan.id,
+      if(url.searchParams.get('select')==='id,version,details')return Response.json({id:lookupPlan.id,version:1,
         details:previewDetails});
       assert.equal(url.searchParams.get('select'),'id,owner');
       return Response.json(lookupPlan);
@@ -85,10 +92,10 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert(handler);
     const beforePreview=methods.length;
     assert.deepEqual(await call({action:'preview',invite:id2}),{status:200,
-      body:{title:'Invitation',location:'Toronto',cancelled:false,hasPhoto:false,hostName:'Host'}});
+      body:{title:'Invitation',location:'Toronto',photoRestaurant:'',cancelled:false,hasPhoto:false,hostName:'Host'}});
     assert.deepEqual(methods.slice(beforePreview),['GET'],'Signed-in preview only reads; no view tracking write');
     assert.equal(calls.length,0,'Preview never calls a social or other mutating RPC');
-    previewDetails={title:'Dinner',location:'Toronto',restaurant:'Cedar',cancelled:false,hostName:'  Chloe Smith  ',
+    previewDetails={title:'Dinner',location:'Toronto',timeZone:'America/Toronto',restaurant:'Cedar',cancelled:false,hostName:'  Chloe Smith  ',
       guests:['PRIVATE_GUEST'],attending:['PRIVATE_ATTENDEE'],times:['PRIVATE_TIME'],selectedTime:'PRIVATE_SELECTED_TIME',
       responses:[{name:'PRIVATE_RESPONSE'}],members:['PRIVATE_MEMBER'],targets:['PRIVATE_TARGET'],
       venues:[{name:'PRIVATE_VENUE',placeId:'PRIVATE_PLACE'}],groups:['PRIVATE_GROUP'],joinedCount:987,
@@ -96,8 +103,8 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
       diets:[{name:'PRIVATE_DIET_NAME',tags:['halal'],note:'PRIVATE_DIET_NOTE'}]};
     const publicPreview=await call({action:'preview',invite:id2},'');
     assert.deepEqual(publicPreview,{status:200,body:{title:'Dinner',location:'Toronto',restaurant:'Cedar',
-      cancelled:false,hasPhoto:false,hostName:'Chloe'}});
-    assert.deepEqual(Object.keys(publicPreview.body).sort(),['title','location','restaurant','cancelled','hasPhoto','hostName'].sort());
+      photoRestaurant:'Cedar',cancelled:false,hasPhoto:true,hostName:'Chloe'}});
+    assert.deepEqual(Object.keys(publicPreview.body).sort(),['title','location','restaurant','photoRestaurant','cancelled','hasPhoto','hostName'].sort());
     assert.doesNotMatch(JSON.stringify(publicPreview.body),/PRIVATE_|987|Smith|guests|attending|times|selectedTime|responses|members|targets|venues|groups/);
     previewDetails.hostRemoved=true;
     assert.deepEqual((await call({action:'preview',invite:id2},'')).body,
@@ -316,6 +323,17 @@ Deno.test('Social handler: verified identities, strict validation, allowlisted p
     assert.equal(calls.at(-1)!.rpc,'meal_planner_action');
     assert.deepEqual(calls.at(-1)!.body.payload.targets,[id]);assert.deepEqual(calls.at(-1)!.body.payload.groups,[id2]);
     assert(!('targets' in calls.at(-1)!.body.payload.details));assert(!('groups' in calls.at(-1)!.body.payload.details));
+    for(const action of ['create','manage']) {
+      const pending=jobs.length,reads=photoReads.length;
+      const photoPlanId=crypto.randomUUID();
+      rpcResult={id:photoPlanId};
+      const saved=await call({action,...(action==='manage'?{id:photoPlanId,version:1}:{}),details:{...details,restaurants:['Typed Table']}});
+      assert.deepEqual(saved,{status:200,body:{id:photoPlanId}});
+      await Promise.all(jobs.slice(pending));
+      assert(jobs.length>pending);
+      assert(photoReads.slice(reads).includes('id,version,details'),'Missing background photo lookup on '+action);
+    }
+    rpcResult={id};
     rememberedMicrosoft=true;
     await call({action:'create',details,targets:[id]});
     assert.equal(calls.at(-1)!.rpc,'meal_microsoft_action');assert.deepEqual(calls.at(-1)!.body.payload.targets,[id]);

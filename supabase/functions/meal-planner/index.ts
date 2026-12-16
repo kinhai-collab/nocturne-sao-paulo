@@ -7,7 +7,8 @@ import type {Signal} from '../_shared/ai/index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2.117.3';
 import { createRemoteJWKSet, jwtVerify } from 'npm:jose@6.2.12';
 import {calendarAction,canonicalAccount,saveCalendarEmail,runCalendarJobs} from '../_shared/calendar.ts';
-import {selectedPlaceId,freshPlacePhoto} from '../_shared/place-photo.ts';
+import {selectedPlaceId,validPlaceId} from '../_shared/place-photo.ts';
+import {addPhotoRestaurants, dinnerGuideId, needsDinnerPhoto, planPhotoRestaurant, resolveDinnerPhoto, warmDinnerPlaceIds} from '../_shared/dinner-photo.ts';
 import {searchPlacePhoto} from '../_shared/search-photo.ts';
 import {DIET_TAGS,validDietTerms,placesTextQuery} from '../_shared/diet-terms.ts';
 declare const EdgeRuntime: { waitUntil(task: Promise<unknown>): void };
@@ -109,15 +110,11 @@ async function nativeSignIn(input: unknown) {
   }
 }
 
-async function dinnerPhoto(plan: any) {
-  const placeId = selectedPlaceId(plan.details);
-  if (!placeId) return reply({photo:null});
-  const key = Deno.env.get('GOOGLE_PLACES_API_KEY');
-  if (!key) return reply({error:'Restaurant photo unavailable.'},503);
-  const {data:reserved,error} = await db.rpc('meal_reserve_invitation_photo',{plan_id:plan.id});
-  if (error || !reserved) return reply({error:'View restaurant photos on Google Maps.'},429);
-  try { return reply(await freshPlacePhoto(placeId,key)); }
-  catch { return reply({error:'View restaurant photos on Google Maps.'},502); }
+async function dinnerPhoto(plan: any, attempt: unknown = 0) {
+  if (typeof attempt !== 'number' || !Number.isInteger(attempt) || attempt < 0 || attempt > 2)
+    return reply({error:'Invalid photo attempt.'},400);
+  try { return reply(await resolveDinnerPhoto(db, plan, Deno.env.get('GOOGLE_PLACES_API_KEY'), attempt)); }
+  catch { return reply({photo:null}); }
 }
 
 async function handleRequest(req: Request): Promise<Response> {
@@ -154,13 +151,16 @@ async function handleRequest(req: Request): Promise<Response> {
   // An unguessable invitation link reveals only the dinner summary, never membership or responses.
   if (input.action === 'preview' || input.action === 'preview-photo') {
     if (typeof input.invite !== 'string' || !uuid.test(input.invite)) return reply({ error: 'This invitation is unavailable.' }, 404);
-    const { data, error } = await db.from('meal_plans').select('id,details').eq('invite', input.invite).maybeSingle();
+    const { data, error } = await db.from('meal_plans').select('id,version,details').eq('invite', input.invite).maybeSingle();
     if (error) return reply({ error: 'Could not load this invitation. Please retry.' }, 503);
     if (!data) return reply({ error: 'This invitation is unavailable. Ask the host for a new link.' }, 404);
-    if (input.action === 'preview-photo') return dinnerPhoto(data);
+    if (input.action === 'preview-photo') return dinnerPhoto(data, input.attempt);
     const d = data.details;
-    return reply({ title: d.title, location: d.location, restaurant: d.restaurant,
-      cancelled: d.cancelled === true, hasPhoto:Boolean(selectedPlaceId(d)),
+    const photoRestaurant = await planPhotoRestaurant(db, data).catch(() => '');
+    const guide = dinnerGuideId(photoRestaurant, d);
+    return reply({ title: d.title, location: d.location, restaurant: d.restaurant, photoRestaurant,
+      ...(!d.location?.trim() && guide ? {photoGuideId: guide} : {}),
+      cancelled: d.cancelled === true, hasPhoto:Boolean(photoRestaurant && !guide),
       ...(d.hostRemoved === true ? {hostRemoved: true, hostName: 'Your host'} :
         {hostName: typeof d.hostName === 'string' && !d.hostName.includes('@') ? d.hostName.trim().split(/\s+/)[0] || 'Your host' : 'Your host'}) });
   }
@@ -425,7 +425,7 @@ async function handleRequest(req: Request): Promise<Response> {
     if(typeof input.action==='string'&&input.action.startsWith('agent-'))return reply({error:'unavailable'},409);
     if (input.action === 'dinner-photo') {
       if (typeof input.id !== 'string' || !uuid.test(input.id)) return reply({error:'Dinner unavailable.'},404);
-      const {data:plan,error} = await db.from('meal_plans').select('id,owner,details').eq('id',input.id).maybeSingle();
+      const {data:plan,error} = await db.from('meal_plans').select('id,owner,version,details').eq('id',input.id).maybeSingle();
       if (error) return reply({error:'Restaurant photo unavailable.'},503);
       if (!plan) return reply({error:'Dinner unavailable.'},404);
       if (plan.owner !== canonical) {
@@ -433,7 +433,7 @@ async function handleRequest(req: Request): Promise<Response> {
         if (memberError) return reply({error:'Restaurant photo unavailable.'},503);
         if (!member) return reply({error:'Open the invitation to join this dinner first.'},403);
       }
-      return dinnerPhoto(plan);
+      return dinnerPhoto(plan, input.attempt);
     }
     if (!remembered && verifiedEmail) await saveCalendarEmail(db,canonical,verifiedEmail);
     if (typeof input.action === 'string' && input.action.startsWith('calendar-')) {
@@ -508,6 +508,7 @@ async function handleRequest(req: Request): Promise<Response> {
       }
     }
     let payload;
+    let warmPhotoIds = false;
     let linkedGoogle = null;
     let chosen: {name:string; placeId?:string} | undefined;
     if (action === 'link' && microsoft && !remembered && typeof googleCredential === 'string' && googleCredential.length <= 10000) {
@@ -554,14 +555,22 @@ async function handleRequest(req: Request): Promise<Response> {
       let timeZone = details.timeZone;
       let hostName = name;
       let venues=details.venues;
+      let photoLookupMisses;
       if (venues !== undefined && (!Array.isArray(venues)||venues.length>30||venues.some(v=>
-        !details.restaurants.includes(v.name)||typeof v.placeId!=='string'||! /^[\w-]{1,255}$/.test(v.placeId)))) return reply({error:'Check the restaurant choices.'},400);
+        !v || !details.restaurants.includes(v.name) || !validPlaceId(v.placeId)))) return reply({error:'Check the restaurant choices.'},400);
       if (action === 'manage') {
         const { data: existing, error: lookupError } = await db.from('meal_plans').select('details').eq('id', id).maybeSingle();
         if (lookupError) return reply({ error: 'Could not check the dinner time zone. Please retry.' }, 503);
         timeZone ??= existing?.details?.timeZone;
         hostName = existing?.details?.hostName || 'Your host';
-        venues ??= existing?.details?.venues || [];
+        // Older clients may submit the empty venues array they opened before a
+        // background lookup completed. Preserve IDs for the retained options.
+        const retained = (existing?.details?.venues || []).filter((v: any) =>
+          restaurants.includes(v?.name) && validPlaceId(v?.placeId) && !venues?.some((item: any) => item.name === v.name));
+        venues = [...(venues || []), ...retained].slice(0, 30);
+        const misses = existing?.details?.photoLookupMisses;
+        if (misses?.day === new Date().toISOString().slice(0, 10) && Array.isArray(misses.names))
+          photoLookupMisses = {day: misses.day, names: misses.names.filter((n: string) => restaurants.includes(n))};
         if (restaurant && restaurant !== existing?.details?.restaurant) {
           chosen = {name:restaurant, placeId:venues.find((v:{name:string}) => v.name === restaurant)?.placeId};
         }
@@ -572,10 +581,12 @@ async function handleRequest(req: Request): Promise<Response> {
         calendarEnabled: details.calendarEnabled === true,
         cancelled: details.cancelled === true,
         venues:(venues||[]).map((v:{name:string;placeId:string})=>({name:v.name,placeId:v.placeId})),
+        ...(photoLookupMisses ? {photoLookupMisses} : {}),
         ...(timeZone ? { timeZone } : {}),
       } };
       if (action==='create') payload={...payload,...(input.targets===undefined?{}:{targets:input.targets}),
         ...(input.groups===undefined?{}:{groups:input.groups})};
+      warmPhotoIds = restaurants.some((n: string) => !selectedPlaceId({venues}, n) && needsDinnerPhoto({location, timeZone}, n));
     } else return reply({ error: 'Invalid planner request.' }, 400);
 
     const { data, error } = microsoft
@@ -590,6 +601,15 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     if(!data?.error&&['create','manage','respond','rsvp','join'].includes(action)) {
       EdgeRuntime.waitUntil(runCalendarJobs(db,data.id,1).catch(()=>{}));
+    }
+    if (!data?.error && data?.id && warmPhotoIds) {
+      try {
+        EdgeRuntime.waitUntil(warmDinnerPlaceIds(db, data.id, Deno.env.get('GOOGLE_PLACES_API_KEY')).catch(() => {}));
+      } catch { /* Scheduling a background photo lookup must not fail the saved edit. */ }
+    }
+    if (action === 'list' && Array.isArray(data)) {
+      // A photo read must never prevent a signed-in member from seeing their meals.
+      try { await addPhotoRestaurants(db, data); } catch { /* The next list refresh retries. */ }
     }
     // Observe only successful existing operations. Pass restaurant choices, never time votes or RSVP answers.
     if (!data?.error && data?.id === id && id) {

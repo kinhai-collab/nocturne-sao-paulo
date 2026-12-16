@@ -121,12 +121,15 @@ test('Live-search restaurants use a verified configured service, with safe stati
 });
 test('Every generated preview has server-rendered metadata, an existing JPEG and no dinner token',()=>{
   const venues=JSON.parse(fs.readFileSync('planner-venues.js','utf8').split('=').slice(1).join('=').trim().replace(/;$/,''));
+  const photoIds = {};
   for(const venue of venues) {
+    if (venue.image) (photoIds[venue.region] ??= {})[venue.name.toLowerCase()] = venue.id;
     const html=fs.readFileSync('invite/'+venue.id+'.html','utf8');
     assert.match(html,/og:title/);assert.match(html,/og:image/);assert.match(html,/image\/jpeg/);assert.match(html,/no-referrer/);
     assert(!html.includes(meal.invite));assert(!html.includes('code='));
     const image=fs.readFileSync('assets/invitations/'+venue.id+'.jpg');assert.equal(image[0],255);assert.equal(image[1],216);
   }
+  assert.deepEqual(require('../supabase/functions/_shared/guide-photo-ids.json'), photoIds);
 });
 
 const publicBase='https://kinhai-collab.github.io/nocturne-sao-paulo/';

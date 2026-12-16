@@ -84,6 +84,11 @@ test('cache contains only dashboard fields and the five drawn avatars with total
     hostRemoved: true, guests: ['Private invitee'], hostProfile: handle, attendanceResponses: meal.attendanceResponses});
   const [projected] = cache.dashboardCacheSnapshot([poll]);
   assert.deepEqual(plain(projected.restaurants), ['Cedar']);
+  const voted = {...poll, restaurants:['Cedar','Elm'], photoRestaurant:'Elm'};
+  const leaderSnapshot = cache.dashboardCacheSnapshot([voted]);
+  assert.equal(leaderSnapshot[0].photoRestaurant, 'Elm');
+  assert.equal(cache.matchesSnapshot([{...voted, photoRestaurant:'Cedar'}], leaderSnapshot), false);
+  assert.equal(cache.dashboardCacheSnapshot([{...poll, photoRestaurant:url}])[0].photoRestaurant, undefined);
   assert.deepEqual(plain(projected.dashboardGuests), {going: 0, invited: 0, avatars: []});
   assert.equal(projected.hostProfile, '');
 });

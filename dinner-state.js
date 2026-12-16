@@ -82,6 +82,7 @@
       });
       const hostName = displayText(meal.hostName);
       const restaurant = displayText(meal.restaurant);
+      const leader = !restaurant && meal.restaurants?.includes(meal.photoRestaurant) ? displayText(meal.photoRestaurant) : '';
       const hostRemoved = meal.hostRemoved === true;
       const organizer = meal.organizer === true;
       return {
@@ -93,6 +94,7 @@
         duration: Number.isFinite(meal.duration) ? meal.duration : 90,
         restaurant,
         restaurants: !restaurant && Array.isArray(meal.restaurants) ? meal.restaurants.map(displayText).filter(Boolean) : [],
+        ...(leader ? {photoRestaurant: leader} : {}),
         location: displayText(meal.location),
         status: displayText(meal.status),
         organizer,

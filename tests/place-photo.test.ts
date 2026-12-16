@@ -2,10 +2,10 @@ import {strict as assert} from 'node:assert';
 import {freshPlacePhoto,selectedPlaceId} from '../supabase/functions/_shared/place-photo.ts';
 
 const details={restaurant:'Live restaurant',venues:[{name:'Another',placeId:'wrong'},{name:'Live restaurant',placeId:'ChIJ_test'}]};
-Deno.test('Photo is bound to the selected restaurant, never the first poll option',()=>{
+Deno.test('A chosen restaurant, including on a cancelled plan, uses its own saved place ID',()=>{
   assert.equal(selectedPlaceId(details),'ChIJ_test');
   assert.equal(selectedPlaceId({...details,restaurant:''}),null);
-  assert.equal(selectedPlaceId({...details,cancelled:true}),null);
+  assert.equal(selectedPlaceId({...details,cancelled:true}),'ChIJ_test');
   assert.equal(selectedPlaceId({...details,restaurant:'Unknown'}),null);
   assert.equal(selectedPlaceId({...details,venues:[{name:'Live restaurant',placeId:'../secret'}]}),null);
 });
@@ -25,7 +25,8 @@ Deno.test('Resolve a fresh photo reference each time, resize to 800 and retain c
   assert.equal(mock.calls.length,4);
   assert.equal(mock.calls[0].url,mock.calls[2].url);
   assert.equal(mock.calls[0].options.cache,'no-store');
-  assert.equal((mock.calls[0].options.headers as Record<string,string>)['X-Goog-FieldMask'],'photos,websiteUri');
+  const fields=new Headers(mock.calls[0].options.headers).get('X-Goog-FieldMask');
+  assert.deepEqual(fields?.split(',').sort(),['displayName','photos','websiteUri']);
   assert.match(mock.calls[1].url,/maxWidthPx=800/);
   assert(!JSON.stringify(result).includes('private-test-key'));
   assert.equal(result.photo?.authors[0].name,'Photographer');

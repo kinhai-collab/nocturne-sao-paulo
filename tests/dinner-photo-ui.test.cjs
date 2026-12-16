@@ -4,6 +4,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const {baseMeal, dinnerHarness, dashboardHarness, first, mobile, planner, section} = require('./helpers/dinner-render.cjs');
+const {plannerPage} = require('./helpers/planner-page.cjs');
 
 const meal = baseMeal({organizer:true, selectedTime:first, restaurant:'Cedar', hasPhoto:true, version:1});
 const photo = {url:'https://lh3.googleusercontent.com/dining-room', authors:[{name:'Alex'}]};
@@ -55,6 +56,9 @@ test('host thread updates in place, overlapping detail renders share the photo, 
   assert.equal(requests.length, 2);
   slots[2].image.error();
   assert.equal(slots[2].innerHTML, '', 'failed detail images reveal the cuisine tile');
+  assert.equal(requests[2].payload.attempt, 1);
+  requests[2].resolve({photo:null});
+  await settle();
   assert.match(h.dinnerPhotoMarkup(meal), /View photos on Google Maps/, 'the invitation landing retains its fallback');
   assert.doesNotMatch(h.dinnerPhotoMarkup(meal), /<figure>/);
 });
@@ -64,7 +68,7 @@ test('photo TTL, short quota backoff, validation, and venue changes within the s
   let now = 1000;
   h.Date = {now: () => now};
   async function result(restaurant, body, status) {
-    const previous = requests.length, pending = h.requestDinnerPhoto(meal.id, h.venueMaps(restaurant, meal));
+    const previous = requests.length, pending = h.requestDinnerPhoto({id:meal.id}, h.venueMaps(restaurant, meal), restaurant);
     assert.equal(requests.length, previous + 1);
     if (status) requests.at(-1).reject(Object.assign(Error('Unavailable'), {status}));
     else requests.at(-1).resolve(body);
@@ -79,10 +83,16 @@ test('photo TTL, short quota backoff, validation, and venue changes within the s
     await result('Cedar', null, status);
     const count = requests.length;
     now += 59_999;
-    assert.equal(await h.requestDinnerPhoto(meal.id, h.venueMaps('Cedar', meal)), null);
+    assert.equal(await h.requestDinnerPhoto({id:meal.id}, h.venueMaps('Cedar', meal), 'Cedar'), null);
     assert.equal(requests.length, count);
     now++;
   }
+  await result('Cedar', {photo:null, photoRestaurant:'Cedar'});
+  const before = requests.length;
+  now += 59_999;
+  assert.equal(await h.requestDinnerPhoto({id:meal.id}, h.venueMaps('Cedar', meal), 'Cedar'), null);
+  assert.equal(requests.length, before);
+  now++;
   await result('Cedar', null, 503);
   await result('Cedar', {photo:{url:'https://googleusercontent.com.attacker.example/invalid'}});
   await result('Cedar', {photo:{kind:'website', url:'http://example.org/insecure'}});
@@ -91,13 +101,23 @@ test('photo TTL, short quota backoff, validation, and venue changes within the s
   await result('Elm', {photo});
 });
 
+test('lazily saving the same venue reuses the photo, while a change between two known place IDs does not', async () => {
+  const h = dinnerHarness(meal), requests = photos(h);
+  const pending = h.requestDinnerPhoto({id:meal.id}, h.venueMaps('Cedar', meal), 'Cedar');
+  requests[0].resolve({photo});
+  await pending;
+  const withId = {...meal, venues:[{name:'Cedar', placeId:'saved-id'}]};
+  assert.match(h.dinnerPhotoMarkup(withId), /<figure>/);
+  assert.doesNotMatch(h.dinnerPhotoMarkup({...meal, venues:[{name:'Cedar', placeId:'different'}]}), /<figure>/);
+});
+
 test('sign-out clears photos, and an outstanding response cannot refill the next session', async () => {
   const h = dinnerHarness(meal, false, {credential:'session'}), requests = photos(h);
   const mapsUrl = h.venueMaps('Cedar', meal);
-  const first = h.requestDinnerPhoto(meal.id, mapsUrl);
+  const first = h.requestDinnerPhoto({id:meal.id}, mapsUrl, 'Cedar');
   requests[0].resolve({photo});
   await first;
-  const late = h.requestDinnerPhoto('other', mapsUrl);
+  const late = h.requestDinnerPhoto({id:'other'}, mapsUrl, 'Cedar');
   Object.assign(h, {savedSession: () => null, forgetSession() {}, clearAccountPlaceLists() {}, render() {},
     window:{EnkaiNativeApp:{native:true}}, calendarChecks:new Map(), calendarStatusAt:0, calendarAccount:null, state:{meals:[]}, view:'dashboard'});
   vm.runInContext(section(planner, 'async function signOut()', '\nconst rememberSelected'), h);
@@ -207,7 +227,7 @@ test('returning to the dashboard attaches a photo cached while hidden without a 
 test('cached website photos have no Google credit, and guide thumbnails take precedence over the cache', async () => {
   const h = dashboardHarness([meal]), requests = photos(h);
   const url = 'https://restaurant.example/dining-room.jpg';
-  const pending = h.requestDinnerPhoto(meal.id, h.venueMaps(meal.restaurant, meal));
+  const pending = h.requestDinnerPhoto({id:meal.id}, h.venueMaps(meal.restaurant, meal), meal.restaurant);
   requests[0].resolve({photo:{kind:'website', url}});
   await pending;
   const card = h.card(meal, 'next-up');
@@ -229,7 +249,7 @@ test('a broken dashboard image reveals its existing cuisine tile and invalidates
   const h = dashboardHarness([dinner]), requests = photos(h), handlers = {};
   h.root.addEventListener = (type, fn, capture) => {assert.ok(capture); handlers[type] = fn;};
   vm.runInContext(section(planner, 'function dashboardImageEvent(', "root.addEventListener('submit'"), h);
-  const pending = h.requestDinnerPhoto(dinner.id, h.venueMaps(dinner.restaurant, dinner));
+  const pending = h.requestDinnerPhoto({id:dinner.id}, h.venueMaps(dinner.restaurant, dinner), dinner.restaurant);
   requests[0].resolve({photo});
   await pending;
   const row = h.card(dinner);
@@ -247,7 +267,147 @@ test('a broken dashboard image reveals its existing cuisine tile and invalidates
   assert.equal(requests.length, 1);
 });
 
-test('detail photo keeps a guide image across an area edit and falls back to a cuisine tile for an uncached new venue', () => {
+test('the Next Up image retries at idle using the next candidate and stops at the third one', async () => {
+  const h = dashboardHarness([meal]), requests = photos(h), idle = [], inserts = [];
+  h.navigator = {};
+  h.window = {requestIdleCallback:fn => idle.push(fn)};
+  const card = {dataset:{id:meal.id}, classList:{add() {}, remove() {}}, insertAdjacentHTML:(_, markup) => inserts.push(markup)};
+  h.root.querySelector = selector => selector === '.next-up.no-photo' ? card : null;
+  h.root.addEventListener = () => {};
+  vm.runInContext(section(planner, 'function dashboardImageEvent(', "root.addEventListener('submit'"), h);
+  h.render();
+  for (const attempt of [0,1,2]) {
+    const pending = idle.shift()();
+    const url = photo.url + attempt;
+    assert.equal(requests[attempt].payload.attempt, attempt);
+    requests[attempt].resolve({photo:{...photo,url}, attempt});
+    await pending;
+    assert.ok(inserts[attempt].includes('data-attempt="'+attempt+'"'));
+    const image = {dataset:{photoKind:'google', attempt:String(attempt)}, matches:()=>true, closest:()=>card,
+      getAttribute:()=>url, remove() {}};
+    h.dashboardImageEvent({target:image,type:'error'});
+  }
+  assert.deepEqual(idle, []);
+  h.render();
+  assert.deepEqual(idle, [], 'routine dashboard redraws retain the terminal fallback');
+  h.view = 'discover';
+  h.render();
+  h.view = 'dashboard';
+  h.render();
+  const reopened = idle.shift()();
+  assert.equal(requests.at(-1).payload.attempt, 0);
+  requests.at(-1).resolve({photo});
+  await reopened;
+  assert.equal(requests.length, 4);
+});
+
+function liveSlot(h, plan, name, detail) {
+  const image = {
+    addEventListener(type, fn) {this[type] = fn;},
+    getAttribute() {return slot.innerHTML.match(/src="([^"]+)"/)?.[1];},
+  };
+  const slot = {
+    innerHTML:'', image, isConnected:true,
+    dataset:{mapsUrl:h.venueMaps(name, plan), restaurant:name, ...(detail ? {detailPhoto:''} : {})},
+    querySelector(selector) {return selector === 'img' && this.innerHTML.includes('<img') ? image : null;},
+  };
+  return slot;
+}
+
+test('detail and invitation requests support typed, undecided, and cancelled plans and stop after three image failures', async () => {
+  for (const dinner of [
+    {...meal, venues:[], hasPhoto:false},
+    {...meal, restaurant:'', restaurants:['Cedar','Elm','Maple'], photoRestaurant:'Elm'},
+    {...meal, cancelled:true},
+  ]) {
+    for (const preview of [false, true]) {
+      const h = dinnerHarness(dinner), requests = photos(h);
+      const name = dinner.restaurant || dinner.photoRestaurant;
+      const payload = preview ? {invite:'invite-code'} : {id:dinner.id};
+      const plan = {...dinner, ...(preview ? {id:undefined, ...payload} : {})};
+      assert.match(h.dinnerPhotoMarkup(plan), new RegExp('data-restaurant="' + name + '"'));
+      let slot = liveSlot(h, plan, name, !preview);
+      const surface = {querySelector:() => slot};
+      const pending = h.loadDinnerPhoto(surface, payload);
+      for (const attempt of [0,1,2]) {
+        assert.deepEqual({...requests[attempt].payload}, {...payload, attempt});
+        assert.equal(requests[attempt].action, preview ? 'preview-photo' : 'dinner-photo');
+        const url = photo.url + attempt;
+        requests[attempt].resolve({photo:{...photo, url}, attempt, photoRestaurant:name});
+        await settle();
+        assert.ok(slot.innerHTML.includes(url));
+        slot.image.error();
+      }
+      await pending;
+      assert.equal(requests.length, 3);
+      assert.doesNotMatch(slot.innerHTML, /<img/);
+      assert.equal(slot.innerHTML.includes('View photos on Google Maps'), preview);
+      slot = liveSlot(h, plan, name, !preview);
+      await h.loadDinnerPhoto(surface, payload);
+      assert.equal(requests.length, 3, 'redrawing the same open view retains its terminal fallback');
+      const reopened = h.loadDinnerPhoto({querySelector:() => liveSlot(h, plan, name, !preview)}, payload);
+      assert.equal(requests.at(-1).payload.attempt, 0, 'a fresh view can retry the first candidate');
+      requests.at(-1).resolve({photo});
+      await reopened;
+    }
+  }
+});
+
+test('image retry continues past a server-skipped candidate and a website error ends the chain', async () => {
+  const h = dinnerHarness(meal), requests = photos(h);
+  const slot = liveSlot(h, meal, meal.restaurant, true);
+  const pending = h.loadDinnerPhoto({querySelector:() => slot}, {id:meal.id});
+  requests[0].resolve({photo, attempt:1});
+  await pending;
+  slot.image.error();
+  assert.equal(requests[1].payload.attempt, 2);
+  requests[1].resolve({photo:{kind:'website', url:'https://restaurant.example/photo.jpg'}, attempt:2});
+  await settle();
+  slot.image.error();
+  assert.equal(requests.length, 2);
+  assert.equal(slot.innerHTML, '');
+});
+
+test('a changed leader cannot populate the previous restaurant’s cached photo', async () => {
+  const h = dinnerHarness(meal), requests = photos(h);
+  const dinner = {...meal, restaurant:'', restaurants:['Cedar','Elm'], photoRestaurant:'Cedar'};
+  const pending = h.requestDinnerPhoto({id:dinner.id}, h.venueMaps('Cedar', dinner), 'Cedar');
+  requests[0].resolve({photo, photoRestaurant:'Elm'});
+  assert.equal(await pending, undefined);
+  assert.doesNotMatch(h.dinnerPhotoMarkup(dinner), /<figure>/);
+  assert.doesNotMatch(h.dinnerPhotoMarkup({...dinner, photoRestaurant:'Elm'}), /<figure>/);
+});
+
+test('closing a detail and leaving an invitation release their per-open retry state', async () => {
+  const page = await plannerPage();
+  page.window.stopRestaurantPhotos = () => {};
+  page.panel.classList = {remove() {}};
+  page.panel.open = true;
+  page.panel.heroPhotoView = {exhausted:true};
+  page.panel.close();
+  page.panel.emit('close', {});
+  assert.equal(page.panel.heroPhotoView, null);
+  page.root.heroPhotoView = {exhausted:true};
+  page.run("invite=null; view='dashboard'; render()");
+  assert.equal(page.root.heroPhotoView, null);
+});
+
+test('a guide leader uses the bundled image on detail, dashboard and a preview with a blank location', () => {
+  const h = dashboardHarness([meal]), requests = photos(h);
+  const guide = {id:'local-guide', name:'Elm', location:'Toronto', image:'assets/guide.webp', source:'#'};
+  h.window = {ENKAI_VENUES:[guide]};
+  h.guideVenue = (name, location) => name === guide.name && location === guide.location ? guide : null;
+  const poll = {...meal, restaurant:'', restaurants:['Cedar','Elm'], photoRestaurant:'Elm', location:''};
+  assert.ok(!h.hasLiveDinnerPhoto(poll));
+  assert.match(h.dinnerPhotoMarkup(poll), /assets\/guide.webp/);
+  assert.match(h.card(poll, 'next-up'), /assets\/guide.webp/);
+  const preview = {photoRestaurant:'Elm', location:'', photoGuideId:guide.id};
+  assert.match(h.dinnerPhotoMarkup(preview), /assets\/guide.webp/);
+  assert.equal(h.dinnerPhotoMarkup({restaurant:'', restaurants:[]}), '');
+  assert.deepEqual(requests, []);
+});
+
+test('an area edit keeps the guide image, and a changed selection or poll leader refetches the open hero', async () => {
   const h = dinnerHarness(meal), requests = photos(h);
   const guide = {image:'images/cedar.webp', source:'https://example.test'};
   h.guideVenue = name => name === 'Cedar' ? guide : null;
@@ -255,13 +415,35 @@ test('detail photo keeps a guide image across an area edit and falls back to a c
   const hero = {outerHTML:'original photo node', querySelector:selector=>selector==='img'?image:null};
   const response = {querySelector:()=>null};
   const slots={'.dinner-detail-photo':hero,'[data-dinner-response]':response,'[data-detail-action]':{}};
-  h.panel.querySelector=selector=>selector==='.dinner-detail'?{querySelector:s=>slots[s],classList:{toggle(){}}}:null;
+  h.panel.querySelector=selector=>selector==='.dinner-detail'?{querySelector:s=>slots[s],classList:{toggle(){}}}:slots[selector];
   h.document={activeElement:null};
   h.syncPinnedActionLayout=()=>{};
   h.repaintDinnerDetail(meal,{...meal,location:'Toronto west'});
   assert.equal(hero.outerHTML,'original photo node');
+  assert.deepEqual(requests, []);
+  slots['[data-live-dinner-photo]'] = liveSlot(h, meal, 'Elm', true);
   h.repaintDinnerDetail(meal,{...meal,restaurant:'Elm'});
-  assert.match(hero.outerHTML,/detail-cuisine-tile/);
-  assert.doesNotMatch(hero.outerHTML,/Opening restaurant photo|data-live-dinner-photo|google-maps-credit/);
-  assert.deepEqual(requests,[]);
+  assert.match(hero.outerHTML,/data-live-dinner-photo data-restaurant="Elm"/);
+  requests[0].resolve({photo});
+  await settle();
+  assert.ok(slots['[data-live-dinner-photo]'].innerHTML.includes(photo.url));
+
+  const poll = {...meal, restaurant:'', restaurants:['Elm','Oak'], photoRestaurant:'Elm'};
+  slots['[data-live-dinner-photo]'] = liveSlot(h, poll, 'Oak', true);
+  h.repaintDinnerDetail(poll,{...poll,photoRestaurant:'Oak'});
+  assert.match(hero.outerHTML,/data-live-dinner-photo data-restaurant="Oak"/);
+  assert.ok(!hero.outerHTML.includes(photo.url));
+  requests[1].resolve({photo:{...photo,url:photo.url+'-oak'}});
+  await settle();
+  assert.ok(slots['[data-live-dinner-photo]'].innerHTML.includes(photo.url+'-oak'));
+
+  const branch = id => ({...poll, photoRestaurant:'Oak', venues:[{name:'Oak', placeId:id}]});
+  const changed = branch('oak-south');
+  slots['[data-response-body]'] = {};
+  slots['[data-live-dinner-photo]'] = liveSlot(h, changed, 'Oak', true);
+  h.repaintDinnerDetail(branch('oak-north'), changed);
+  assert.equal(requests.length, 3);
+  requests[2].resolve({photo:{...photo,url:photo.url+'-south'}});
+  await settle();
+  assert.ok(slots['[data-live-dinner-photo]'].innerHTML.includes(photo.url+'-south'));
 });

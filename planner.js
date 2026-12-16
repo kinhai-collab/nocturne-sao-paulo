@@ -8,12 +8,20 @@ function dashboardImageEvent(event) {
     image.classList.add('is-ready');
     return;
   }
-  const id = image.closest('[data-action="meal"]')?.dataset.id;
+  const card = image.closest('[data-action="meal"]');
+  const id = card?.dataset.id;
   if (id && credential) {
     const {entries} = currentDinnerPhotos();
     if (entries.get(id)?.photo?.url === image.getAttribute('src')) entries.delete(id);
   }
+  const credit = image.nextElementSibling;
+  if (credit?.matches('.next-up-credit, .dash-thumb-credit')) credit.remove();
   image.remove();
+  const attempt = Number(image.dataset?.attempt);
+  if (id && ['google','website'].includes(image.dataset?.photoKind)) {
+    card.classList.add('no-photo');
+    prefetchDinnerPhoto(id, image.dataset.photoKind === 'website' ? 3 : attempt + 1);
+  }
 }
 root.addEventListener('load', dashboardImageEvent, true);
 root.addEventListener('error', dashboardImageEvent, true);
@@ -573,8 +581,18 @@ const namedCuisine = /\b(japanese|korean|vietnamese|chinese|thai|indian|italian|
 const homeCuisine = {key: 'home', label: 'Home', emoji: '🏡', color: '#796048'};
 const defaultCuisine = {key: 'dinner', label: 'Dining', emoji: '🍽', color: '#655653'};
 
+function photoRestaurant(meal) {
+  return meal.restaurant || meal.photoRestaurant || meal.restaurants?.[0] || '';
+}
+function photoLocation(meal) {
+  const location = meal.location?.trim();
+  if (location) return location;
+  if (meal.photoGuideId) return window.ENKAI_VENUES?.find(v => v.id === meal.photoGuideId)?.location || '';
+  const zone = meal.timeZone || '';
+  return zone.includes('/') && !zone.startsWith('Etc/') ? zone.split('/').pop().replaceAll('_', ' ') : '';
+}
 function cuisineFor(meal, venue) {
-  const restaurant = String(meal.restaurant || '').trim();
+  const restaurant = photoRestaurant(meal).trim();
   if (!restaurant) {
     const home = /\b(home|potluck|cook(?:ing|out)?|my place|backyard)\b/i;
     return home.test([meal.title, meal.location].join(' ')) ? homeCuisine : defaultCuisine;
@@ -646,6 +664,9 @@ function message(text) {
 }
 function show(title, body, preserveDeviceSheet = false) {
   if (panel.dinnerRefresh) stopDinnerRefresh();
+  if (!panel.open || title !== null) panel.heroPhotoView = null;
+  root.nextPhotoView = null;
+  root.queuedNextPhoto = null;
   if(typeof notificationScreen!=='undefined'&&title!=='Notifications')notificationScreen=false;
   if (!preserveDeviceSheet) deviceSheet = null;
   // The dinner hero supplies its own labelled heading, close control and notice.
@@ -671,11 +692,12 @@ function attendingGuests(meal) {
 function card(meal, variant = 'row') {
   const dinner = dinnerState(meal);
   const restaurant = meal.restaurant || meal.restaurants?.join(' · ') || 'Restaurant to be decided';
-  const venue = meal.restaurant && guideVenue(meal.restaurant, meal.location);
+  const name = photoRestaurant(meal);
+  const venue = name && guideVenue(name, photoLocation(meal));
   const cuisine = cuisineFor(meal, venue);
   const photo = dashboardDinnerPhoto(meal, venue);
   const summary = goingSummary(meal);
-  const area = meal.location?.trim() || venue?.location;
+  const area = meal.location?.trim() || (meal.restaurant && venue?.location);
   const when = dinnerWhenParts(meal);
   const fullDate = when.time ? new Date(meal.selectedTime).toLocaleString('en-US', {
     timeZone: mealZone(meal), weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
@@ -924,6 +946,11 @@ async function deleteAccount(form) {
   message('Your Enkai account was deleted.');
 }
 function render() {
+  if (invite || view !== 'dashboard' || !credential || restoringSignIn) {
+    root.nextPhotoView = null;
+    root.queuedNextPhoto = null;
+  }
+  if (!invite || !invitationPreview || inviteError) root.heroPhotoView = null;
   if(typeof paintNotificationBell==='function')paintNotificationBell();
   if(restoringSignIn) {
     root.innerHTML=`<section class="hero"${invite ? ' data-invite-landing' : ''}><h1>Enkai</h1><p role="status">Opening your planner…</p></section>
@@ -964,6 +991,7 @@ function render() {
   });
   syncPinnedActionLayout();
   hydrateDashboardMedia(false);
+  if (invite && invitationPreview && !inviteError) loadDinnerPhoto(root, {invite});
   if (typeof mountSavedPeople === 'function') mountSavedPeople(root.querySelector('[data-saved-people]'));
   if (settingsVisible) {
     const screen = root.querySelector('[data-settings-view]');
@@ -1293,7 +1321,7 @@ function choices(values, name, selected, label) {
 }
 function mealPlanDetails(meal) {
   const details={...meal};
-  for (const key of ['id','version','invite','myVote','responses','organizer','hostProfile','joinedCount','hasOtherResponses','restaurantTallies','attendanceResponses','calendarSync','myCalendar','suggested','agentResult','targets','groups','connections','invitations']) delete details[key];
+  for (const key of ['id','version','invite','myVote','responses','organizer','hostProfile','joinedCount','hasOtherResponses','restaurantTallies','photoRestaurant','attendanceResponses','calendarSync','myCalendar','suggested','agentResult','targets','groups','connections','invitations']) delete details[key];
   return details;
 }
 const agentConversations = new Map();
@@ -1522,9 +1550,10 @@ function dinnerPlaceMarkup(meal) {
     <div class="dinner-place-copy"><h3 class="dinner-place-name">${escape(meal.restaurant || 'Restaurant to be decided')}</h3>${address ? '<p>'+escape(address)+'</p>' : ''}</div>
     ${meal.restaurant ? '<div class="dinner-place-links"><a href="'+escape(venueMaps(meal.restaurant,meal))+'" target="_blank" rel="noopener">Directions</a>'+save+'</div>' : ''}`;
 }
-function detailPhotoMarkup(meal, cachedOnly = false) {
-  const cuisine = cuisineFor(meal, meal.restaurant && guideVenue(meal.restaurant,meal.location));
-  return `<div class="dinner-detail-photo" style="--cuisine-color:${cuisine.color}"><span class="detail-cuisine-tile" aria-hidden="true">${cuisine.emoji}</span>${dinnerPhotoMarkup(meal, {detail:true, cachedOnly})}</div>`;
+function detailPhotoMarkup(meal) {
+  const name = photoRestaurant(meal);
+  const cuisine = cuisineFor(meal, name && guideVenue(name,photoLocation(meal)));
+  return `<div class="dinner-detail-photo" style="--cuisine-color:${cuisine.color}"><span class="detail-cuisine-tile" aria-hidden="true">${cuisine.emoji}</span>${dinnerPhotoMarkup(meal, {detail:true})}</div>`;
 }
 function dinnerResponseMarkup(meal, dinner) {
   if (meal.cancelled || dinner.stage === 'past') return '';
@@ -1621,15 +1650,23 @@ function repaintDinnerDetail(previousMeal, meal) {
     action.dinnerAction = next;
   }
   syncPinnedActionLayout();
-  if (previousMeal.restaurant !== meal.restaurant || previousMeal.location !== meal.location) {
-    // A poll tick uses only the bundled photo or the already populated cache.
+  const previousName = photoRestaurant(previousMeal), name = photoRestaurant(meal);
+  const priorId = previousMeal.venues?.find(v => v.name === previousName)?.placeId;
+  const newId = meal.venues?.find(v => v.name === name)?.placeId;
+  const changedPlace = name === previousName && priorId && newId && priorId !== newId;
+  if (changedPlace) {
+    // An earlier photo for the same name may predate the first saved ID.
+    const {entries} = currentDinnerPhotos();
+    if (entries.get(meal.id)?.mapsUrl !== venueMaps(name, meal)) entries.delete(meal.id);
+    panel.heroPhotoView = null;
+  }
+  if (previousName !== name || changedPlace || photoLocation(previousMeal) !== photoLocation(meal)) {
     const hero = detail.querySelector('.dinner-detail-photo');
     const currentSource = hero.querySelector('img')?.getAttribute('src');
-    const nextImage = dashboardDinnerPhoto(meal, meal.restaurant && guideVenue(meal.restaurant,meal.location));
-    const placeId = plan => plan.venues?.find(place => place.name === plan.restaurant)?.placeId;
-    const sameLivePlace = hero.querySelector('[data-live-dinner-photo]') && placeId(meal) && placeId(meal)===placeId(previousMeal);
-    if (!currentSource || (nextImage ? currentSource !== nextImage.url : !sameLivePlace)) {
-      hero.outerHTML = detailPhotoMarkup(meal, true);
+    const guide = name && guideVenue(name,photoLocation(meal));
+    if (previousName !== name || !guide?.image || currentSource !== guide.image) {
+      hero.outerHTML = detailPhotoMarkup(meal);
+      loadDinnerPhoto(panel, {id:meal.id});
     }
   }
   update('[data-detail-agent]', agentCard(previousMeal, previous), agentCard(meal, current));
@@ -1724,7 +1761,13 @@ function busyForm() {
     <label>Start <input type="datetime-local" name="start" required></label><label>End <input type="datetime-local" name="end" required></label><button class="primary">Add block</button></form>`);
 }
 
-panel.addEventListener('close',()=>{ if (!panel.open && panel.dinnerRefresh) stopDinnerRefresh(); stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout(); });
+panel.addEventListener('close',()=>{
+  if (!panel.open) {
+    panel.heroPhotoView = null;
+    if (panel.dinnerRefresh) stopDinnerRefresh();
+  }
+  stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout();
+});
 panel.addEventListener('input',persistOpenDraft);
 panel.addEventListener('close',()=>{notificationScreen=false;notificationListRequest++;});
 panel.addEventListener('change',persistOpenDraft);
@@ -1767,7 +1810,7 @@ panel.addEventListener('toggle', event=>{
 }, true);
 panel.addEventListener('error', event=>{
   const image = event.target;
-  if (image.matches?.('.dinner-detail-photo img')) image.closest('figure')?.remove();
+  if (image.matches?.('.dinner-detail-photo .dinner-photo img')) image.closest('figure')?.remove();
 }, true);
 panel.addEventListener('input',event=>{
   if (['respond','manage'].includes(event.target.form?.dataset.form)) event.target.form.dataset.edited = 'true';
