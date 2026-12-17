@@ -355,7 +355,7 @@ test('connections, attendees, polls and invitations keep their legacy names and 
   h.document.addEventListener = () => {};
   vm.runInContext(profileScript + '\n' + fs.readFileSync('planner-social.js','utf8'), h);
   vm.runInContext(section(planner, 'async function api(', '\nasync function refresh('), h);
-  vm.runInContext(section(mobile, 'function invitationLanding()', '\nfunction betaInviteLink('), h);
+  vm.runInContext(section(mobile, 'function invitationLanding(', '\nfunction betaInviteLink('), h);
   await h.loadSocialChoices();
   await h.loadSocialInvitations(()=>false);
   const attendee = renderDinner(baseMeal({organizer:false, selectedTime:first, restaurant:'Cedar',

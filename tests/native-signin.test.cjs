@@ -190,6 +190,15 @@ test('linking uses Microsoft then Google proofs in one request and refreshes acc
   assert.equal(h.panel.open, false);
 });
 
+test('native Microsoft invite authorization passes a login hint without requesting the account picker', async () => {
+  const h = harness();
+  await h.window.EnkaiNativeApp.signIn('microsoft', {persistent:true, openingInvite:true, loginHint:'rae@example.test'});
+  const request = new URL(h.starts[0].url).searchParams;
+  assert.equal(request.has('prompt'), false);
+  assert.equal(request.get('login_hint'), 'rae@example.test');
+  assert.equal(h.requests[0].body.persistent, true);
+});
+
 test('cancelling either linking sheet preserves the signed-in account and sends no codes', async () => {
   for (const cancelAt of [1, 2]) {
     const h = plannerHarness(harness({plugin: ({url}, count) => {

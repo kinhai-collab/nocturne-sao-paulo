@@ -34,6 +34,7 @@ test('deletion is single-submit and clears both Enkai sessions, drafts, legacy p
     'mesa-draft-test-poll':'["old-place"]','mesa-live-test-poll-cached-1':'["old-place"]','mesa-live-test-poll-cached-2':'[]',
     'another-app':'keep'};
   for (const [key,value] of Object.entries({'nocturne-planner-session':'saved-session',
+    'enkai-signin-hint':JSON.stringify({provider:'google', hint:'old@example.test', at:1}),
     'enkai-private-places-v1':'{"version":1,"importChunks":[{"id":"old-import"}],"lists":[{"places":[{"name":"Old place"}]}]}',
     'nocturne-planner-preview-v1':'{"wishes":[{"name":"Old place"}]}','mesa-favorites':'["old-place"]',
     'nocturne-beyond-saved':'["old-place"]','nocturne-ontario-saved':'["old-place"]',
@@ -59,7 +60,8 @@ test('deletion is single-submit and clears both Enkai sessions, drafts, legacy p
   assert.equal(page.run('credential'),''); assert.equal(page.run('view'),'dashboard');
   assert.equal(page.panel.open,false); assert.match(page.root.innerHTML,/Get started/);
   assert.equal(page.notice.textContent,'Your Enkai account was deleted.');
-  assert.deepEqual(Object.fromEntries(page.localStorage.values),otherStorage); assert.equal(page.sessionStorage.values.size,0);
+  assert.deepEqual(Object.fromEntries(page.localStorage.values),{...otherStorage,'enkai-explicit-signout':'1'});
+  assert.equal(page.sessionStorage.values.size,0);
   assert.equal(page.run('state.busy.length + state.meals.length + socialData.groups.length + notificationItems.length + agentChecks.size + accountPlaces.data.lists.length'),0);
   assert.equal(page.run('calendarAccount'),null);
   page.run('syncGuideSaves()'); assert.equal(page.run('deviceImportData().count'),0);

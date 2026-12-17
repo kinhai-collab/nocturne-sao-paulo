@@ -20,7 +20,7 @@ function harness(age = 15_000) {
       if (selector.includes('details[open]')) return editing;
       return null;
     }, querySelectorAll:() => []};
-  const h = vm.createContext({Date:{now:() => now}, URLSearchParams, location:{search:''},
+  const h = vm.createContext({Date:{now:() => now}, URLSearchParams, location:{search:''}, microsoftResponseFrame:false,
     setTimeout(fn, delay) {const id = ++timerId; timers.set(id, {fn, at:now + delay}); return id;},
     clearTimeout:id => timers.delete(id),
     document:{hidden:false, querySelectorAll:() => [], addEventListener:(event, fn) => {events[event] = fn;}},

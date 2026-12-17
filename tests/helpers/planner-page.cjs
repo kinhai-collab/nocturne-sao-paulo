@@ -21,7 +21,7 @@ function surface() {
 async function plannerPage(reply = async () => Response.json({ok:true}), options = {}) {
   const root = surface(), panel = surface(), document = surface(), window = surface();
   const notice = {}, dialogNotice = {scrollIntoView() {}}, accountButton = {};
-  const location = new URL('https://app.example/planner.html'), requests = [];
+  const location = new URL(options.url || 'https://app.example/planner.html'), requests = [];
   const localStorage = options.localStorage || storage(), sessionStorage = options.sessionStorage || storage();
   const confirm = {disabled:true}, input = {value:'', name:'confirmation', matches:()=>false};
   const form = {dataset:{form:'delete-account'}, elements:{confirmation:input},
@@ -37,18 +37,21 @@ async function plannerPage(reply = async () => Response.json({ok:true}), options
   window.ENKAI_VENUES = [{id:'old-place',savedKey:'mesa-favorites',name:'Old place',location:'Toronto'}];
   const renders = [];
   Object.defineProperty(root, 'innerHTML', {get: () => renders.at(-1) || '', set: html => renders.push(html)});
-  options.prepare?.({root, document, window});
   const updateLocation = (_, __, url) => {location.href = url.href;};
   const context = vm.createContext(Object.assign(window, {document,window,location,history:{replaceState:updateLocation, pushState:updateLocation},
-    URL, URLSearchParams, Response, localStorage, sessionStorage, structuredClone, TextEncoder, Intl, Date, btoa, atob,
+    URL, URLSearchParams, Response, localStorage, sessionStorage, structuredClone, TextEncoder, TextDecoder, Intl, Date, btoa, atob,
     setTimeout:()=>1, clearTimeout(){}, setInterval:()=>1, clearInterval(){}, crypto:options.crypto || require('node:crypto').webcrypto,
     fetch: async (_,options) => {
       const body = JSON.parse(options.body);
       requests.push({body,authorization:options.headers.Authorization});
       return reply(body, root.innerHTML);
     }}));
+  options.prepare?.({root, panel, document, window});
   for (const file of ['meal-name.js','meal-time.js','invitation-sharing.js','dinner-state.js','planner-calendar.js','planner-mobile.js','planner-social.js','planner-notifications.js',
-    'planner-private.js','planner-profile.js','planner.js','group-finder.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context,{filename:file});
+    'planner-private.js','planner-profile.js','planner.js','group-finder.js']) {
+    const source = fs.readFileSync(file, 'utf8');
+    vm.runInContext(options.stubImports?.(file, source) ?? source, context, {filename:file});
+  }
   const run = code => vm.runInContext(code, context);
   if (!options.duringBoot) await run('initialSignIn');
   function click(action, id) {

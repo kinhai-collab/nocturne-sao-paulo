@@ -32,7 +32,7 @@
     return {status, theme, meal};
   }
 
-  async function authorize(provider) {
+  async function authorize(provider, openingInvite = false, loginHint) {
     if (provider === 'google' && !googleId.test(config?.googleIosClientId || ''))
       throw Object.assign(Error(notConfigured), {code: 'not-configured'});
     const clientId = provider === 'google' ? config.googleIosClientId : config.microsoftClientId;
@@ -48,6 +48,10 @@
       scope: provider === 'google' ? 'openid email profile' : 'openid profile email', state, nonce,
       code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account',
       ...(provider === 'microsoft' ? {response_mode: 'query'} : {})}).toString();
+    if (openingInvite && provider === 'microsoft') {
+      url.searchParams.delete('prompt');
+      if (loginHint) url.searchParams.set('login_hint', loginHint);
+    }
     let result;
     try { result = await auth.start({url: url.href, callbackScheme: scheme}); }
     catch (error) { throw failure(provider, error?.code === 'cancelled' ? 'cancelled' : 'failed'); }
@@ -64,13 +68,13 @@
     } catch { throw failure(provider); }
   }
 
-  async function signIn(provider, {persistent = false, linking = false} = {}) {
+  async function signIn(provider, {persistent = false, linking = false, openingInvite = false, loginHint} = {}) {
     if (!['google', 'microsoft'].includes(provider) || running) throw failure(provider);
     running = true;
     try {
       // Linking always proves Microsoft first, then Google, before one backend request.
       if (linking) provider = 'microsoft';
-      const proof = await authorize(provider);
+      const proof = await authorize(provider, openingInvite && !linking, loginHint);
       const link = linking ? await authorize('google') : undefined;
       const response = await fetch(new URL('meal-planner', window.POLL_CONFIG.endpoint).href, {
         method: 'POST', headers: {'Content-Type': 'application/json'},

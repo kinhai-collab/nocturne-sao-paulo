@@ -105,7 +105,7 @@ function harness(native = false) {
   const listen = (name, handler) => {events[name] = handler;};
   let now = 60_000, editing = false, renders = 0;
   const h = vm.createContext({
-    Date: {now: () => now}, credential: 'account-A', provider: 'google', view: 'dashboard',
+    Date: {now: () => now}, microsoftResponseFrame:false, credential: 'account-A', provider: 'google', view: 'dashboard',
     invite: null, signingIn: false, restoringSignIn: false, dashboardRefreshing: false,
     requestInFlight: false, lastMealRefresh: 0, endpoint: '/meal-planner',
     state: {meals: ['original']}, panel: {open: false, querySelector: () => null},

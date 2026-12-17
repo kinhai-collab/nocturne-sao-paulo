@@ -4,7 +4,10 @@ const vm = require('node:vm');
 const dinnerState = require('../../dinner-state.js');
 const EnkaiMealName = require('../../meal-name.js');
 
-const planner = fs.readFileSync('planner.js', 'utf8');
+// Isolated handler fixtures run as a normal top-level page. Full-page tests exercise
+// onPlannerEvent and its MSAL iframe guard with the unmodified script.
+const planner = fs.readFileSync('planner.js', 'utf8')
+  .replace(/onPlannerEvent\((document|root|panel|window),\s*(?=['"])/g, '$1.addEventListener(');
 const mobile = fs.readFileSync('planner-mobile.js', 'utf8');
 const calendar = fs.readFileSync('planner-calendar.js', 'utf8');
 const timeContext = { window: {EnkaiMealName}, Intl, Date };

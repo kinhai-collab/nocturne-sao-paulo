@@ -1,5 +1,11 @@
 'use strict';
 
+// MSAL monitors this URL in a hidden iframe. Leave its response and the parent's session alone.
+const microsoftResponseFrame = window !== window.top && /[#?&](?:code|state|error)=/.test(location.hash + location.search);
+function onPlannerEvent(target, type, listener, options) {
+  if (!microsoftResponseFrame) target.addEventListener(type, listener, options);
+}
+
 const root = document.querySelector('#planner');
 function dashboardImageEvent(event) {
   const image = event.target;
@@ -26,9 +32,9 @@ function dashboardImageEvent(event) {
     retryDashboardPhoto(card, nextAttempt, fromDevice);
   }
 }
-root.addEventListener('load', dashboardImageEvent, true);
-root.addEventListener('error', dashboardImageEvent, true);
-root.addEventListener('submit',event=>{
+onPlannerEvent(root, 'load', dashboardImageEvent, true);
+onPlannerEvent(root, 'error', dashboardImageEvent, true);
+onPlannerEvent(root, 'submit',event=>{
   if(event.target.dataset.form==='diet-save') {event.preventDefault();saveOwnDiet(event.target);}
 });
 const panel = document.querySelector('#panel');
@@ -38,12 +44,12 @@ const durations = [60, 90, 120, 150, 180, 240];
 const statuses = ['Unbooked', 'Booked', 'Confirmed', 'In-person booking only'];
 const blank = { meals: [], wishes: [], people: [], busy: [] };
 let state;
-try { state = { ...structuredClone(blank), ...JSON.parse(localStorage.getItem(storageKey)) }; }
+try { state = microsoftResponseFrame ? structuredClone(blank) : { ...structuredClone(blank), ...JSON.parse(localStorage.getItem(storageKey)) }; }
 catch { state = structuredClone(blank); }
 state.meals = [];
 state.dashboardStale = false;
 state.dashboardCacheFailed = false;
-let {view, segment: savedSegment} = readPlannerRoute();
+let {view, segment: savedSegment} = microsoftResponseFrame ? {} : readPlannerRoute();
 let activeMeal = null;
 let activeWish = null;
 let noticeTimer;
@@ -91,7 +97,10 @@ async function nativeSignIn(selectedProvider, persistent, linking = false) {
   if (signingIn) return;
   signingIn = true;
   try {
-    const result = await window.EnkaiNativeApp.signIn(selectedProvider, {persistent, linking});
+    const openingInvite = Boolean(invite) && !linking;
+    if (openingInvite) persistent = true;
+    const loginHint = openingInvite && selectedProvider === 'microsoft' ? signInHint('microsoft')?.hint : undefined;
+    const result = await window.EnkaiNativeApp.signIn(selectedProvider, {persistent, linking, openingInvite, loginHint});
     clearSocialData();
     provider = result.provider;
     storeSession(result.token, persistent);
@@ -104,19 +113,38 @@ async function nativeSignIn(selectedProvider, persistent, linking = false) {
       startNotifications();
       if (panel.open) panel.close();
       message('Accounts linked. Both sign-in methods now open the same planner.');
-    } else await finishSignIn();
+    } else {
+      recordSignIn(persistent, provider);
+      // Native OAuth exchanges the code on the server. Only the existing account API exposes the email.
+      if (persistent) void nativeSignInHint(result);
+      await finishSignIn();
+    }
   } catch (error) {
     if (error.code !== 'cancelled') message(error.message);
   } finally { signingIn = false; }
 }
-async function rememberSession(persistent = true) {
+async function nativeSignInHint({token, provider: method}) {
   try {
-    const { token } = await api('remember', { persistent });
+    const info = await api('account-info');
+    if (credential === token && savedSession()?.token === token && info?.provider === method && info.email)
+      recordSignIn(true, method, info.email);
+  } catch {}
+}
+async function rememberSession(persistent = true, silentAuth) {
+  try {
+    const { token } = await api('remember', { persistent }, silentAuth);
+    if (silentAuth) {
+      if (!silentAuth.current() || !/^nocturne_[a-f0-9]{64}$/.test(token)) return false;
+      provider = silentAuth.provider;
+    }
     storeSession(token, persistent);
+    return true;
   } catch {
+    if (silentAuth) return false;
     // Still survive a reload for the remaining lifetime of the provider token.
     try { if (credential) storeSession(credential, false); } catch {}
     message('Signed in for this visit. Longer sign-in could not be saved.');
+    return false;
   }
 }
 async function restoreSession() {
@@ -170,6 +198,10 @@ function clearSignedInView() {
 }
 function finishSignOut() {
   forgetSession();
+  try {
+    localStorage.removeItem(signInHintKey);
+    if (!window.EnkaiNativeApp?.native) localStorage.setItem(explicitSignOutKey, '1');
+  } catch {}
   credential = '';
   restoringSignIn = false;
   // Discard account reads started while the saved session was being revoked.
@@ -216,8 +248,8 @@ function applyPlannerTheme(theme) {
   const brand=document.querySelector('header .brand');
   if(brand) {const home=new URL('planner.html',location.href);home.searchParams.set('theme',theme);brand.href=home;}
 }
-applyPlannerTheme(plannerUrl.searchParams.get('theme') || 'supper-club');
-if (openSignIn) {
+if (!microsoftResponseFrame) applyPlannerTheme(plannerUrl.searchParams.get('theme') || 'supper-club');
+if (!microsoftResponseFrame && openSignIn) {
   const url = new URL(location.href);
   url.searchParams.delete('signin');
   history.replaceState(history.state, '', url);
@@ -225,22 +257,24 @@ if (openSignIn) {
 
 const endpoint = new URL('meal-planner', window.POLL_CONFIG.endpoint).href;
 
-async function api(action, payload = {}) {
+async function api(action, payload = {}, silentAuth) {
   pendingPlannerRequests++;
-  try { return await plannerRequest(action, payload); }
+  try { return await plannerRequest(action, payload, silentAuth); }
   finally { pendingPlannerRequests--; }
 }
 let pendingPlannerRequests = 0;
-async function plannerRequest(action, payload) {
-  const session = credential;
+async function plannerRequest(action, payload, silentAuth) {
+  const session = silentAuth?.credential ?? credential;
+  const method = silentAuth?.provider ?? provider;
   const response = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + session, ...(provider === 'microsoft' ? { 'Authorization-Provider': 'microsoft' } : {}) },
+    signal: silentAuth?.signal,
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + session, ...(method === 'microsoft' ? { 'Authorization-Provider': 'microsoft' } : {}) },
     body: JSON.stringify({ action, ...payload }),
   });
   const data = await response.json().catch(() => ({}));
   if (response.ok && action === 'list' && !Array.isArray(data)) throw Error('Could not load your meals.');
-  if (response.status === 401 && !action.startsWith('profile-') && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
+  if (!silentAuth && response.status === 401 && !action.startsWith('profile-') && !['signout','delete-account','account-info'].includes(action) && !panel.querySelector('[data-deleting-account]') && session === credential) {
     if (panel.dinnerRefresh) stopDinnerRefresh();
     if (credential === savedSession()?.token) forgetSession();
     else globalThis.EnkaiDashboardCache?.clear();
@@ -342,15 +376,15 @@ async function refreshOnReturn() {
   }
 }
 // Check for existing requests before the calendar and notification visibility handlers start theirs.
-document.addEventListener('visibilitychange', () => {
+onPlannerEvent(document, 'visibilitychange', () => {
   globalThis.disconnectDashboardPhotos?.();
   if (panel.dinnerRefresh) { dinnerRefreshVisibilityChanged(); return; }
   if (document.hidden) return;
   refreshOnReturn();
   globalThis.observeDashboardPhotos?.();
 }, true);
-window.addEventListener('pageshow', event => { if (event.persisted) refreshOnReturn(); }, true);
-window.Capacitor?.Plugins?.App?.addListener?.('resume', () => refreshOnReturn())?.catch?.(() => {});
+onPlannerEvent(window, 'pageshow', event => { if (event.persisted) refreshOnReturn(); }, true);
+if (!microsoftResponseFrame) window.Capacitor?.Plugins?.App?.addListener?.('resume', () => refreshOnReturn())?.catch?.(() => {});
 async function finishSignIn() {
   const session = credential;
   if (!session) return;
@@ -410,7 +444,8 @@ async function finishSignIn() {
 
 async function getMicrosoftClient() {
   if (window.EnkaiNativeApp?.native) return;
-  if (!microsoftClient) {
+  if (microsoftClient) return microsoftClient;
+  if (!microsoftClientLoading) microsoftClientLoading = (async () => {
     const { PublicClientApplication } = await import('https://cdn.jsdelivr.net/npm/@azure/msal-browser@4.30.0/+esm');
     const client = new PublicClientApplication({
       auth: {
@@ -423,17 +458,57 @@ async function getMicrosoftClient() {
     });
     await client.initialize();
     microsoftClient = client;
-  }
-  return microsoftClient;
+    return client;
+  })().finally(() => { microsoftClientLoading = null; });
+  return microsoftClientLoading;
+}
+let microsoftClientLoading;
+const signInHintKey = 'enkai-signin-hint';
+const explicitSignOutKey = 'enkai-explicit-signout';
+function signInHint(method) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(signInHintKey));
+    if (['microsoft', 'google'].includes(saved?.provider) && typeof saved.hint === 'string' &&
+        saved.hint && (!method || saved.provider === method)) return saved;
+  } catch {}
+}
+function recordSignIn(persistent, method, hint) {
+  try {
+    localStorage.removeItem(explicitSignOutKey);
+    if (persistent && typeof hint === 'string' && hint.trim()) {
+      localStorage.setItem(signInHintKey, JSON.stringify({provider: method, hint: hint.trim(), at: Date.now()}));
+    } else localStorage.removeItem(signInHintKey);
+  } catch {}
+}
+function googleEmail(idToken) {
+  try {
+    const payload = idToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(payload), c => c.charCodeAt(0)))).email;
+  } catch {}
+}
+function microsoftHint(account, claims) {
+  return account?.username || claims?.login_hint || account?.idTokenClaims?.login_hint;
+}
+function microsoftAccount(client, hint) {
+  const accounts = client.getAllAccounts();
+  if (!hint) return client.getActiveAccount?.() || accounts[0];
+  return accounts.find(account => account.username?.toLowerCase() === hint.toLowerCase() ||
+    account.idTokenClaims?.login_hint === hint);
 }
 async function startMicrosoft(linking) {
   if (window.EnkaiNativeApp?.native)
     return nativeSignIn('microsoft', linking ? savedSession()?.persistent === true : rememberSelected(), linking);
   try {
     persistOpenDraft();
-    sessionStorage.setItem(microsoftFlowKey, JSON.stringify({ invite, meal: pendingMealId, linking, guideBooking, theme: document.body.dataset.plannerTheme, remember: linking ? savedSession()?.persistent === true : rememberSelected() }));
+    const openingInvite = Boolean(invite) && !linking;
+    sessionStorage.setItem(microsoftFlowKey, JSON.stringify({ invite, meal: pendingMealId, linking, guideBooking, theme: document.body.dataset.plannerTheme, remember: linking ? savedSession()?.persistent === true : openingInvite || rememberSelected() }));
     const client = await getMicrosoftClient();
-    await client.loginRedirect({ scopes: ['openid', 'profile'], prompt: 'select_account' });
+    const request = { scopes: ['openid', 'profile'] };
+    if (openingInvite) {
+      const hint = signInHint('microsoft')?.hint || microsoftHint(microsoftAccount(client));
+      if (hint) request.loginHint = hint;
+    } else request.prompt = 'select_account';
+    await client.loginRedirect(request);
   } catch (error) {
     sessionStorage.removeItem(microsoftFlowKey);
     message('Microsoft sign-in could not start. Try again in your browser.');
@@ -465,40 +540,39 @@ async function resumeMicrosoft() {
     provider = 'microsoft';
     render();
     if (linking) { await finishSignIn(); await startSignIn(true, remember); }
-    else { await rememberSession(Boolean(remember)); await finishSignIn(); }
+    else {
+      const persistent = Boolean(invite || remember);
+      const remembered = await rememberSession(persistent);
+      if (remembered) recordSignIn(persistent, provider, microsoftHint(result.account, result.idTokenClaims));
+      await finishSignIn();
+    }
   } catch (error) { message(error.message); }
 }
 
-function chooseSignIn() {
+function chooseSignIn(quietFallback = false) {
   show(invite ? 'Join this date' : 'Sign in to Enkai', `<div class="stack">
     <p><strong>New to Enkai? No separate sign-up needed.</strong></p>
     <p class="muted">Continue with Google or Outlook to keep your invitations and plans together.</p>
     ${invite && !invitationPreview?.hostRemoved ? '<small>Your host sees your name; nobody sees your calendar.</small>' : ''}
     ${window.EnkaiNativeApp?.native ? '<button type="button" data-action="signin">Continue with Google</button>' : '<div id="planner-google" class="stack"><p>Loading Google sign-in…</p></div>'}
     <button type="button" data-action="microsoft">Continue with Outlook / Microsoft</button><small>Use a personal Outlook, Hotmail or Microsoft account.</small>
-    <label class="option"><input type="checkbox" data-remember-me checked><span>Keep me signed in for 30 days</span></label>
-    <small>Otherwise, you’ll stay signed in in this tab for up to 24 hours. <a href="privacy.html">Privacy</a></small>
+    ${invite ? `<small>You'll stay signed in on this browser for 30 days. <a href="privacy.html">Privacy</a></small>` :
+      `<label class="option"><input type="checkbox" data-remember-me checked><span>Keep me signed in for 30 days</span></label>
+    <small>Otherwise, you’ll stay signed in in this tab for up to 24 hours. <a href="privacy.html">Privacy</a></small>`}
   </div>`);
-  if (!window.EnkaiNativeApp?.native) startSignIn(false, rememberSelected(), true);
+  if (!window.EnkaiNativeApp?.native) startSignIn(false, rememberSelected(), true, quietFallback);
 }
 
-async function startSignIn(linking = false, remember = rememberSelected(!linking), inline = false) {
+async function startSignIn(linking = false, remember = rememberSelected(!linking), inline = false, quietFallback = false) {
   if (window.EnkaiNativeApp?.native)
     return nativeSignIn(linking ? 'microsoft' : 'google', remember, linking);
   if (signingIn) return;
   signingIn = true;
   if (!inline) show(linking ? 'Link your Google account' : 'Sign in with Google',
     `<div id="planner-google" class="stack"><p class="muted">Loading Google sign-in…</p></div>
-    ${linking ? '' : `<label class="option"><input type="checkbox" data-google-remember ${remember?'checked':''}><span>Remember me on this browser for 30 days</span></label>`}`);
+    ${linking ? '' : invite ? "<small>You'll stay signed in on this browser for 30 days.</small>" : `<label class="option"><input type="checkbox" data-google-remember ${remember?'checked':''}><span>Remember me on this browser for 30 days</span></label>`}`);
   try {
-    if (!window.EnkaiNativeApp?.native && !window.google?.accounts?.id) await new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = 'https://accounts.google.com/gsi/client';
-      const timer = setTimeout(() => reject(Error('Google sign-in did not load. Try opening this link in Chrome or Safari.')), 12000);
-      script.onload = () => { clearTimeout(timer); resolve(); };
-      script.onerror = () => { clearTimeout(timer); reject(Error('Google sign-in did not load. Try opening this link in Chrome or Safari.')); };
-      document.head.append(script);
-    });
+    if (!window.EnkaiNativeApp?.native && !window.google?.accounts?.id) await loadGoogleIdentity();
     google.accounts.id.initialize({
       client_id: window.POLL_CONFIG.googleClientId,
       callback: async result => {
@@ -516,12 +590,13 @@ async function startSignIn(linking = false, remember = rememberSelected(!linking
             if (panel.open) panel.close();
             message('Accounts linked. Both sign-in methods now open the same planner.');
           } else {
-            const keepSignedIn = rememberSelected(false);
+            const keepSignedIn = Boolean(invite) || rememberSelected(false);
             clearSocialData();
             provider = 'google';
             credential = result.credential;
             render();
-            await rememberSession(keepSignedIn);
+            const remembered = await rememberSession(keepSignedIn);
+            if (remembered) recordSignIn(keepSignedIn, provider, googleEmail(result.credential));
             await finishSignIn();
           }
         } catch (error) {
@@ -537,10 +612,149 @@ async function startSignIn(linking = false, remember = rememberSelected(!linking
     }
   } catch (error) {
     const target = document.querySelector('#planner-google');
+    if (quietFallback) {
+      if (target) target.innerHTML = '<button type="button" data-action="signin">Continue with Google</button>';
+      return;
+    }
     if (target) target.innerHTML = '<p>Google sign-in is unavailable. Open this page in Safari or Chrome, or try Microsoft.</p><button type="button" data-action="signin">Retry Google</button>';
     message(error.message);
   }
   finally { signingIn = false; }
+}
+
+let googleIdentityLoading;
+function loadGoogleIdentity() {
+  if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id);
+  if (!googleIdentityLoading) googleIdentityLoading = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    const failed = () => {
+      clearTimeout(timer);
+      script.remove();
+      reject(Error('Google sign-in did not load. Try opening this link in Chrome or Safari.'));
+    };
+    const timer = setTimeout(failed, 12000);
+    script.onerror = failed;
+    script.onload = () => {
+      clearTimeout(timer);
+      if (window.google?.accounts?.id) resolve(window.google.accounts.id);
+      else failed();
+    };
+    document.head.append(script);
+  }).finally(() => { googleIdentityLoading = null; });
+  return googleIdentityLoading;
+}
+
+async function silentMicrosoft(hint, current) {
+  const client = await getMicrosoftClient();
+  if (!current()) throw Error();
+  const account = microsoftAccount(client, hint);
+  const request = {scopes: ['openid', 'profile'], ...(account && {account}), ...(hint && {loginHint: hint})};
+  let result;
+  if (account) {
+    try { result = await client.acquireTokenSilent(request); } catch {}
+  }
+  if (!result?.idToken && current()) result = await client.ssoSilent(request);
+  if (!result?.idToken) throw Error();
+  return {provider: 'microsoft', credential: result.idToken, hint: microsoftHint(result.account || account, result.idTokenClaims)};
+}
+
+async function silentGoogle(hint, current) {
+  const id = await loadGoogleIdentity();
+  if (!current()) throw Error();
+  return new Promise((resolve, reject) => {
+    id.initialize({
+      client_id: window.POLL_CONFIG.googleClientId, auto_select: true, cancel_on_tap_outside: true,
+      use_fedcm_for_prompt: true, ...(hint && {login_hint: hint}),
+      callback: result => {
+        if (!result?.credential) { reject(Error()); return; }
+        resolve({provider: 'google', credential: result.credential, hint: googleEmail(result.credential)});
+      },
+    });
+    id.prompt(moment => {
+      if (moment.isNotDisplayed?.() || moment.isSkippedMoment?.() || moment.isDismissedMoment?.()) reject(Error());
+    });
+  });
+}
+
+let checkingInvite = null;
+function explicitlySignedOut() {
+  try { return Boolean(localStorage.getItem(explicitSignOutKey)); } catch { return false; }
+}
+async function checkInviteSignIn() {
+  const opening = invite;
+  checkingInvite = opening;
+  const preview = loadInvitation();
+  const controller = new AbortController();
+  const current = () => !controller.signal.aborted && invite === opening && !credential && !panel.open &&
+    !savedSession()?.token && !sessionStorage.getItem(microsoftFlowKey) && !explicitlySignedOut();
+  let waitingForProvider = true;
+  const acceptingProof = () => waitingForProvider && current();
+  const hint = signInHint();
+  const microsoft = () => silentMicrosoft(hint?.provider === 'microsoft' && hint.hint, acceptingProof);
+  const google = () => silentGoogle(hint?.provider === 'google' && hint.hint, acceptingProof);
+  let backupTimer, deadlineTimer;
+  async function signIn() {
+    let attempts;
+    if (hint) {
+      const [first, second] = hint.provider === 'microsoft' ? [microsoft, google] : [google, microsoft];
+      const preferred = first();
+      // Give the remembered account priority. A stalled provider must leave time for the other.
+      const headStart = new Promise(resolve => {
+        backupTimer = setTimeout(resolve, 1500);
+        preferred.catch(resolve);
+      });
+      const backup = headStart.then(() => {
+        if (!acceptingProof()) throw Error();
+        return second();
+      });
+      attempts = [preferred, backup];
+    } else attempts = [microsoft(), google()];
+    const proof = await Promise.any(attempts);
+    if (!current()) return false;
+    waitingForProvider = false;
+    window.google?.accounts?.id?.cancel?.();
+    // Keep provider credentials request-scoped until the server accepts them. A late
+    // response must never replace a session established through the sign-in panel.
+    if (!await rememberSession(true, {...proof, current, signal: controller.signal})) return false;
+    recordSignIn(true, proof.provider, proof.hint);
+    return true;
+  }
+  let signedIn = false;
+  try {
+    const deadline = new Promise(resolve => { deadlineTimer = setTimeout(() => { controller.abort(); resolve(false); }, 3500); });
+    signedIn = await Promise.race([signIn().catch(() => false), deadline]);
+    // Let a fast public preview identify unavailable or cancelled dates. A slow
+    // preview cannot hold up the fallback sheet past the authentication deadline.
+    if (!signedIn) await Promise.race([preview, deadline]);
+  } finally {
+    clearTimeout(deadlineTimer);
+    clearTimeout(backupTimer);
+    controller.abort();
+    if (waitingForProvider) window.google?.accounts?.id?.cancel?.();
+    checkingInvite = null;
+  }
+  if (signedIn) {
+    const session = credential;
+    try { await finishSignIn(); }
+    catch {
+      // The session is valid even if the initial dinner list was unavailable.
+      if (session === credential && invite === opening) await openInvitation(opening);
+    }
+    return;
+  }
+  if (invite === opening && !credential) {
+    render();
+    if (!panel.open && !invitationPreview?.cancelled && !inviteError) {
+      chooseSignIn(true);
+      if (!invitationPreview) {
+        const title = panel.querySelector('#panel-title');
+        await preview;
+        if (invite === opening && !credential && panel.open && panel.querySelector('#panel-title') === title &&
+            (invitationPreview?.cancelled || inviteError)) panel.close();
+      }
+    }
+  }
 }
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -890,7 +1104,7 @@ function showDeleteAccount() {
 }
 function clearDeletedPlannerData() {
   // The signed-out planner can rebuild place lists from old wishes and guide hearts.
-  for (const key of [storageKey, privatePlacesKey, planningPreferencesKey, calendarOnboardingKey,
+  for (const key of [signInHintKey, storageKey, privatePlacesKey, planningPreferencesKey, calendarOnboardingKey,
     'enkai-recent-connections-v1', 'mesa-favorites', 'nocturne-beyond-saved', 'nocturne-ontario-saved']) {
     try { localStorage.removeItem(key); } catch {}
   }
@@ -981,7 +1195,7 @@ function render() {
     ${view==='dashboard'&&!invite?`<button class="primary" data-action="${credential?'new':'choose-signin'}">${credential?'Set up a date':'Get started'}</button>`:''}
     ${credential&&readPlanDraft()&&view==='dashboard'?'<button data-action="resume-plan">Continue your unfinished plan</button>':''}
   </section>
-    ${invite?invitationLanding():view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
+    ${invite?invitationLanding(checkingInvite === invite):view==='dashboard'?(credential?dashboard():discoverView()):view==='discover'?discoverView():view==='wishlist'?wishlist():view==='settings'?settings():
       '<div class="dash-list">'+(state.meals.filter(isPolling).map(meal=>card(meal,'poll')).join('')||'<p>No open polls yet.</p>')+'</div>'}${privateImportMarkup()}`;
   document.querySelector('[data-view=settings]').hidden=!credential;
   if (segmentFocused) root.querySelector('[data-saved-segment]:checked')?.focus({preventScroll:true});
@@ -1760,7 +1974,7 @@ function busyForm() {
     <label>Start <input type="datetime-local" name="start" required></label><label>End <input type="datetime-local" name="end" required></label><button class="primary">Add block</button></form>`);
 }
 
-panel.addEventListener('close',()=>{
+onPlannerEvent(panel, 'close',()=>{
   if (!panel.open) {
     panel.heroPhotoView = null;
     if (panel.dinnerRefresh) stopDinnerRefresh();
@@ -1768,15 +1982,15 @@ panel.addEventListener('close',()=>{
   }
   stopRestaurantPhotos(); restaurantReturn=null; deviceSheet=null; panel.classList.remove('restaurant-browser'); syncPinnedActionLayout();
 });
-panel.addEventListener('input',persistOpenDraft);
-panel.addEventListener('close',()=>{notificationScreen=false;notificationListRequest++;});
-panel.addEventListener('change',persistOpenDraft);
-panel.addEventListener('cancel',()=>persistOpenDraft());
-root.addEventListener('change', event => {
+onPlannerEvent(panel, 'input',persistOpenDraft);
+onPlannerEvent(panel, 'close',()=>{notificationScreen=false;notificationListRequest++;});
+onPlannerEvent(panel, 'change',persistOpenDraft);
+onPlannerEvent(panel, 'cancel',()=>persistOpenDraft());
+onPlannerEvent(root, 'change', event => {
   const segment = event.target.dataset.savedSegment;
   if (segment === 'places' || segment === 'people') navigatePlanner('wishlist', segment);
 });
-window.addEventListener('popstate',()=>{
+onPlannerEvent(window, 'popstate',()=>{
   persistOpenDraft();
   ({view, segment: savedSegment} = readPlannerRoute());
   const invitation=new URLSearchParams(location.hash.slice(1)).get('invite');
@@ -1790,8 +2004,8 @@ window.addEventListener('popstate',()=>{
   if(credential&&id) mealDetails(state.meals.find(m=>m.id===id));
   else if(panel.open) panel.close();
 });
-panel.addEventListener('cancel',event=>{ if(panel.querySelector('[data-deleting-account]')){event.preventDefault();return;} if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
-panel.addEventListener('toggle', event=>{
+onPlannerEvent(panel, 'cancel',event=>{ if(panel.querySelector('[data-deleting-account]')){event.preventDefault();return;} if(deviceSheet){event.preventDefault();closeDeviceSheet();return;} if(restaurantReturn){ event.preventDefault(); closeRestaurantBrowser(); } });
+onPlannerEvent(panel, 'toggle', event=>{
   const disclosure = event.target;
   if (disclosure.matches('details') && disclosure.closest('.dinner-detail')) {
     disclosure.querySelector(':scope > summary')?.setAttribute('aria-expanded', String(disclosure.open));
@@ -1808,11 +2022,11 @@ panel.addEventListener('toggle', event=>{
   form.outerHTML = dinnerManageForm(activeMeal,dinnerState(activeMeal));
   updateTimeInputs(disclosure.querySelector('[data-form=manage]'));
 }, true);
-panel.addEventListener('error', event=>{
+onPlannerEvent(panel, 'error', event=>{
   const image = event.target;
   if (image.matches?.('.dinner-detail-photo .dinner-photo img')) image.closest('figure')?.remove();
 }, true);
-panel.addEventListener('input',event=>{
+onPlannerEvent(panel, 'input',event=>{
   if (['respond','manage'].includes(event.target.form?.dataset.form)) event.target.form.dataset.edited = 'true';
   if (event.target.form?.dataset.form === 'delete-account') {
     event.target.form.querySelector('[type=submit]').disabled = event.target.value !== 'DELETE';
@@ -1833,7 +2047,7 @@ panel.addEventListener('input',event=>{
   }
   persistOpenDraft();
 });
-panel.addEventListener('change',event=>{
+onPlannerEvent(panel, 'change',event=>{
   if(event.target.matches('[data-social-person]'))socialPickerChange(event.target);
   if(event.target.matches('[data-poll-dimension]')) {
     const input=event.target, form=input.form, dimension=input.dataset.pollDimension;
@@ -1859,7 +2073,7 @@ panel.addEventListener('change',event=>{
   while(poll && options.children.length<2) options.insertAdjacentHTML('beforeend',timeInput());
   updateTimeInputs(options.closest('form'));
 });
-document.addEventListener('click', event=>{
+onPlannerEvent(document, 'click', event=>{
   const button = event.target.closest('button');
   if (!button) return;
   const { action, id, view: tab } = button.dataset;
@@ -1988,7 +2202,7 @@ document.addEventListener('click', event=>{
   }
 });
 
-panel.addEventListener('submit',event=>{
+onPlannerEvent(panel, 'submit',event=>{
   event.preventDefault();
   if(event.target.dataset.form==='delete-account') {deleteAccount(event.target);return;}
   if(event.target.dataset.form==='agent-preferences') {saveAgentPreferences(event.target.querySelector('[name=timePreferences]').value);return;}
@@ -2154,21 +2368,29 @@ async function copyCancellationMessage(meal) {
   catch { show('Copy cancellation message', `<label>Copy this cancellation message<textarea readonly rows="7">${escape(content)}</textarea></label>`); }
 }
 
-panel.addEventListener('close', () => {
+onPlannerEvent(panel, 'close', () => {
   if (!panel.open) panel.querySelector('.invite-sheet[open]')?.close();
 });
-panel.addEventListener('input',event=>{
+onPlannerEvent(panel, 'input',event=>{
   if(event.target.name==='timePreferences')panel.querySelector('[data-preference-preview]').innerHTML=agentPreferencePreview(event.target.value);
 });
 
-restoringSignIn=Boolean(savedSession()?.token || sessionStorage.getItem(microsoftFlowKey));
-const microsoftRedirect = !window.EnkaiNativeApp?.native && sessionStorage.getItem(microsoftFlowKey);
-if (!restoringSignIn || microsoftRedirect) render();
-const initialSignIn=microsoftRedirect ? resumeMicrosoft().catch(error=>message(error.message)) : restoreSession().then(() => {
-  if(!credential && invite) loadInvitation();
-  else if(openSignIn && !credential) chooseSignIn();
-});
-initialSignIn.finally(()=>{
-  if (restoringSignIn && !credential) {restoringSignIn=false;render();}
-  if (window.EnkaiNativeApp?.native) window.EnkaiNativeInvites?.onOpen(openInvitation);
-});
+async function bootPlannerSignIn() {
+  const saved = savedSession()?.token;
+  const redirect = sessionStorage.getItem(microsoftFlowKey);
+  restoringSignIn = Boolean(saved || redirect);
+  const microsoftRedirect = !window.EnkaiNativeApp?.native && redirect;
+  if (!restoringSignIn || microsoftRedirect) render();
+  try {
+    if (microsoftRedirect) return await resumeMicrosoft();
+    await restoreSession();
+    if (!credential && invite) {
+      if (!saved && !redirect && !window.EnkaiNativeApp?.native && !explicitlySignedOut()) await checkInviteSignIn();
+      else await loadInvitation();
+    } else if (openSignIn && !credential) chooseSignIn();
+  } finally {
+    if (restoringSignIn && !credential) { restoringSignIn = false; render(); }
+    if (window.EnkaiNativeApp?.native) window.EnkaiNativeInvites?.onOpen(openInvitation);
+  }
+}
+const initialSignIn = microsoftResponseFrame ? undefined : bootPlannerSignIn();

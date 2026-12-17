@@ -524,7 +524,7 @@ function syncPinnedActionLayout() {
     pinnedActionObserver.observe(action);
   }
 }
-function invitationLanding() {
+function invitationLanding(checkingSignIn = false) {
   const info = invitationPreview;
   const appLink = credential ? '' : betaInviteLink(globalThis.EnkaiInvites?.compactCode?.(invite));
   if (inviteError) return '<section class="card stack"><h2>Invitation unavailable</h2><p>' + escape(inviteError) +
@@ -541,7 +541,7 @@ function invitationLanding() {
     (credential?'Join to see the details.':'Sign in with Google or Microsoft to join.') +
     (info.hostRemoved?'':' Your host sees your name; nobody sees your calendar.') +
     '</p><small>Anyone with this invitation can join. Other guests and your host never see your availability. Enkai processes it to find a time and deletes it after the '+name+'.</small>'+appLink+dinnerReportButton(info,true)+
-    '<div class="invite-response-action pinned-action">'+(info.hostRemoved?'':'<p>By joining, you and '+escape(info.hostName)+' become connections. Either of you can remove this any time.</p>')+'<button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'">'+(credential?'Join':'Sign in to join')+'</button></div></section>';
+    '<div class="invite-response-action pinned-action">'+(info.hostRemoved?'':'<p>By joining, you and '+escape(info.hostName)+' become connections. Either of you can remove this any time.</p>')+'<button type="button" class="primary" data-action="'+(credential?'social-join':'choose-signin')+'"'+(checkingSignIn?' disabled':'')+'>'+(checkingSignIn?'Checking your sign-in…':credential?'Join':'Sign in to join')+'</button></div></section>';
 }
 function betaInviteLink(code) {
   if (!/^[A-Za-z0-9_-]{22}$/.test(code) || window.Capacitor?.isNativePlatform?.()) return '';
@@ -588,14 +588,15 @@ function submitInviteForm(form) {
 }
 async function loadInvitation() {
   const opening=invite;
+  const session=credential;
   inviteError = '';
   render();
   try {
     const result=await api('preview', {invite:opening});
-    if(invite!==opening)return;
+    if(invite!==opening || credential!==session)return;
     invitationPreview={...result, invite:opening};
   }
-  catch {if(invite!==opening)return;inviteError='This invite is unavailable.';}
+  catch {if(invite!==opening || credential!==session)return;inviteError='This invite is unavailable.';}
   render();
 }
 async function openInvitation(code) {
