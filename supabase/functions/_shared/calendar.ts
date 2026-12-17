@@ -248,9 +248,114 @@ export async function schedulingBusyCheck(db:DB,account:string,mealId:string):Pr
   }catch{return async()=> 'incomplete';}
 }
 export async function enqueueAccount(db:DB,actor:string) {
-  const owned=await checked(db.from('meal_plans').select('id').eq('owner',actor));
-  const joined=await checked(db.from('meal_plan_members').select('meal_id').eq('account',actor));
-  for(const id of new Set([...owned.map((p:any)=>p.id),...joined.map((m:any)=>m.meal_id)]))await checked(db.rpc('meal_calendar_enqueue',{target:id}));
+  await checked(db.rpc('meal_calendar_enqueue_account',{actor}));
+}
+
+type Invitee = {meal_id:string; account:string; email:string; source:string};
+const emailOf=(value:unknown)=>typeof value==='string'&&EMAIL.test(value)?value.toLowerCase():'';
+async function organizerEvent(token:string,target:string) {
+  const event=await providerFetch(token,target);
+  if(event?.attendeesOmitted||event?.['attendees@odata.nextLink'])throw Error('Incomplete organizer attendee list');
+  return event;
+}
+function attendeeEmails(event:any,provider:Provider):Set<string> {
+  return new Set((event?.attendees||[]).map((a:any)=>emailOf(provider==='google'?a.email:a.emailAddress?.address)).filter(Boolean));
+}
+
+// A truncated PostgREST page must never become the organizer's attendee list.
+async function rosterRows(db:DB,id:string,table:string,columns:string,tieBreaker?:string) {
+  const rows:any[]=[];
+  for(;;) {
+    let q=db.from(table).select(columns).eq('meal_id',id).order('account');
+    if(tieBreaker)q=q.order(tieBreaker);
+    const page=await checked(q.range(rows.length,rows.length+999));
+    rows.push(...page);
+    if(page.length<1000)return rows;
+  }
+}
+async function readDinnerRoster(db:DB,id:string,owner:string) {
+  const members=(await rosterRows(db,id,'meal_plan_members','account,response')).filter(m=>m.account!==owner&&!m.account.startsWith('deleted:'));
+  const connections:any[]=[],profiles:any[]=[];
+  for(let i=0;i<members.length;i+=100) {
+    const accounts=members.slice(i,i+100).map(m=>m.account);
+    connections.push(...await checked(db.from('meal_calendar_connections').select('*').in('account',accounts)));
+    profiles.push(...await checked(db.from('meal_calendar_profiles').select('account,email').in('account',accounts)));
+  }
+  // Read history after the live addresses. A concurrent sign-in either leaves
+  // the old profile visible above or has staged its old address in the ledger.
+  const stored:Invitee[]=await rosterRows(db,id,'meal_calendar_invitees','account,email,source','email');
+  const legacy:{account:string;attendee_hash:string}[]=await rosterRows(db,id,'meal_calendar_legacy_attendees','account,attendee_hash','attendee_hash');
+  return {members,connections,profiles,stored,legacy};
+}
+type DinnerRoster=Awaited<ReturnType<typeof readDinnerRoster>>;
+
+async function dinnerGuests(db:DB,id:string,ownerEmails:Set<string>,roster:DinnerRoster,hosted:Set<string>) {
+  const {members,connections,profiles,stored}=roster;
+  const additions:Invitee[]=[];
+  for(const member of members) {
+    const current=new Map<string,string>();
+    const cs=connections.filter((c:any)=>c.account===member.account);
+    for(const c of cs.sort((a:any,b:any)=>a.provider.localeCompare(b.provider)))current.set(emailOf(c.email),c.provider);
+    const profile=emailOf(profiles.find((p:any)=>p.account===member.account)?.email);
+    // An existing invitation can predate a connection. Remember that fallback
+    // even when this guest now has a connected calendar at a different address.
+    if(!current.has(profile)&&(!cs.length||hosted.has(profile)))current.set(profile,'profile');
+    for(const row of stored.filter(r=>r.account===member.account)) {
+      if(row.source==='legacy_candidate') {
+        // A profile or connection may have changed before the first sync.
+        // Only its presence on the organizer's event proves a past invite.
+        const source=hosted.has(row.email)?'linked':current.get(row.email);
+        const table=db.from('meal_calendar_invitees');
+        await checked((source?table.update({source}):table.delete()).eq('meal_id',id)
+          .eq('account',row.account).eq('email',row.email).eq('source','legacy_candidate'));
+      }
+      current.delete(row.email);
+    }
+    for(const [email,source] of current) {
+      if(email&&!ownerEmails.has(email))additions.push({meal_id:id,account:member.account,email,source});
+    }
+  }
+  // Record the intended recipients before the external write. A lost provider
+  // response can then be retried without losing their identity or provenance.
+  if(additions.length)await checked(db.from('meal_calendar_invitees').upsert(additions,
+    {onConflict:'meal_id,account,email',ignoreDuplicates:true}));
+  const rows:Invitee[]=additions.length||stored.some(r=>r.source==='legacy_candidate')
+    ?await rosterRows(db,id,'meal_calendar_invitees','account,email,source','email'):stored;
+  const guests=members.map((member:any)=>{
+    const emails=rows.filter(r=>r.account===member.account&&r.source!=='disconnected'&&r.source!=='legacy_candidate'&&!ownerEmails.has(r.email))
+      .map(r=>r.email).sort();
+    const cs=connections.filter((c:any)=>c.account===member.account&&emails.includes(emailOf(c.email)))
+      .sort((a:any,b:any)=>a.provider.localeCompare(b.provider));
+    return {...member,emails,connections:cs};
+  });
+  return {guests,known:new Set(rows.map(r=>r.email))};
+}
+
+// The old payload stored no account for an attendee. If even the profile has
+// since vanished, preserve the attendee *on that event only*. Plan-scoped
+// fingerprints let a host remove it externally and never expose its address
+// as an RSVP destination or assign it to an arbitrary guest.
+async function retainedLegacyEmails(db:DB,id:string,roster:DinnerRoster,hosted:Set<string>,known:Set<string>,
+    bootstrap:boolean,departed:string[]) {
+  if(!bootstrap&&!roster.legacy.length)return [];
+  const remaining=new Set(roster.members.map((m:any)=>m.account));
+  const previous=new Set(roster.legacy.filter(r=>remaining.has(r.account)).map(r=>r.attendee_hash));
+  const retained=new Map<string,string>();
+  for(const email of hosted) {
+    if(known.has(email))continue;
+    const bytesHash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes(id+'/'+email)));
+    const hash=Array.from(bytesHash,b=>b.toString(16).padStart(2,'0')).join('');
+    if(!departed.includes(hash)&&(previous.has(hash)||(bootstrap&&remaining.size)))retained.set(hash,email);
+  }
+  // With multiple possible original owners, keep the address while any of
+  // them remains. A guest who joins later never acquires that history.
+  const additions=[...retained.keys()].filter(h=>!previous.has(h)).flatMap(attendee_hash=>
+    [...remaining].map(account=>({meal_id:id,account,attendee_hash})));
+  if(additions.length)await checked(db.from('meal_calendar_legacy_attendees').upsert(additions,
+    {onConflict:'meal_id,account,attendee_hash',ignoreDuplicates:true}));
+  const retired=[...previous].filter(h=>!retained.has(h));
+  for(let i=0;i<retired.length;i+=50)await checked(db.from('meal_calendar_legacy_attendees').delete().eq('meal_id',id).in('attendee_hash',retired.slice(i,i+50)));
+  return [...retained.values()];
 }
 
 export async function syncDinner(db:DB,id:string,deadline=Date.now()+90000) {
@@ -262,7 +367,7 @@ export async function syncDinner(db:DB,id:string,deadline=Date.now()+90000) {
   if((!d.selectedTime||!d.restaurant)&&!record?.event_id)return true;
   const ownerConnections=await checked(db.from('meal_calendar_connections').select('*').eq('account',plan.owner));
   const profile=await checked(db.from('meal_calendar_profiles').select('*').eq('account',plan.owner).maybeSingle());
-  const owner=record?ownerConnections.find((c:any)=>c.provider===record.provider&&c.email===record.email):
+  const owner=record?ownerConnections.find((c:any)=>c.provider===record.provider&&emailOf(c.email)===emailOf(record.email)):
     ownerConnections.find((c:any)=>c.provider===profile?.preferred_provider)||ownerConnections[0];
   if(!owner||owner.status!=='connected') {
     if(record)await checked(db.from('meal_calendar_events').update({status:'reconnect_host'}).eq('meal_id',id));
@@ -283,20 +388,25 @@ export async function syncDinner(db:DB,id:string,deadline=Date.now()+90000) {
   if(record.status==='cancelled') {
     record=await checked(db.from('meal_calendar_events').update({event_key:crypto.randomUUID(),event_id:null,ical_uid:null,payload_hash:null,status:'pending'}).eq('meal_id',id).select().single());
   }
-  const members=await checked(db.from('meal_plan_members').select('account,response').eq('meal_id',id).neq('account',plan.owner));
-  const accounts=members.map((m:any)=>m.account);
-  const connections=accounts.length?await checked(db.from('meal_calendar_connections').select('*').in('account',accounts)):[];
-  const profiles=accounts.length?await checked(db.from('meal_calendar_profiles').select('*').in('account',accounts)):[];
-  const guests=members.map((member:any)=>{
-    const p=profiles.find((p:any)=>p.account===member.account);
-    const cs=connections.filter((c:any)=>c.account===member.account);
-    const c=cs.find((c:any)=>c.provider===p?.preferred_provider)||cs[0];
-    return {...member,connection:c,email:c?.email||p?.email};
-  }).filter((m:any)=>m.email&&EMAIL.test(m.email)&&m.email.toLowerCase()!==owner.email.toLowerCase());
+  const base=owner.provider==='google'?gBase:mBase;
+  const target=base+'/'+encodeURIComponent(record.event_id);
+  const roster=await readDinnerRoster(db,id,plan.owner);
+  // A versioned payload hash marks completion of the initial provider read,
+  // including dinners whose legacy payload already contains every address.
+  const bootstrap=Boolean(record.event_id&&!record.payload_hash?.startsWith('v2:'));
+  const inspectRoster=record.event_id&&(bootstrap||roster.legacy.length||roster.stored.some(r=>r.source==='legacy_candidate'));
+  let event=inspectRoster?await organizerEvent(token,target):null;
+  const hosted=attendeeEmails(event,owner.provider);
+  const ownerEmails=new Set<string>(ownerConnections.map((c:any)=>emailOf(c.email)));
+  const {guests,known}=await dinnerGuests(db,id,ownerEmails,roster,hosted);
+  // A departure can commit between the initial event read and the roster read.
+  const hints=bootstrap?await checked(db.from('meal_calendar_events').select('departed_attendee_hashes').eq('meal_id',id).single()):null;
+  const legacyEmails=await retainedLegacyEmails(db,id,roster,hosted,new Set([...ownerEmails,...known]),bootstrap,hints?.departed_attendee_hashes||[]);
   // Keep declined invitees on the same event so a later change can update their RSVP.
-  const body=eventPayload(owner.provider,id,d,guests.map((g:any)=>g.email));
-  const hash=await digest(JSON.stringify(body));
-  let event:any;
+  const emails=guests.flatMap((g:any)=>g.emails).concat(legacyEmails);
+  const body=eventPayload(owner.provider,id,d,emails);
+  const legacyHash=await digest(JSON.stringify(body));
+  const hash='v2:'+legacyHash;
   if(!record.event_id) {
     let recovered=false;
     if(owner.provider==='google') {
@@ -314,113 +424,195 @@ export async function syncDinner(db:DB,id:string,deadline=Date.now()+90000) {
     // A recovered create may predate edits made while its response was lost.
     // Save its identity first, then reconcile the current plan before accepting.
     record=await checked(db.from('meal_calendar_events').update({event_id:event.id,ical_uid:event.iCalUID||event.iCalUId,payload_hash:recovered?null:hash,schedule:recovered?null:scheduleKey(d),status:'sent',updated_at:new Date().toISOString()}).eq('meal_id',id).select().single());
+    if(recovered)return syncDinner(db,id,deadline);
   }
-  if(record.payload_hash!==hash) {
+  const rosterMatches=hosted.size===new Set(emails).size&&emails.every((email:string)=>hosted.has(email));
+  if(record.payload_hash!==hash||inspectRoster&&!rosterMatches) {
     // Never overwrite existing guest acceptance during an ordinary title/location edit.
-    const target=(owner.provider==='google'?gBase:mBase)+'/'+encodeURIComponent(record.event_id);
-    event=await providerFetch(token,target);
-    if(owner.provider==='google')for(const a of (body as any).attendees) {
-      const previous=event.attendees?.find((x:any)=>x.email?.toLowerCase()===a.email);
-      if(!sameSchedule(record.schedule,scheduleKey(d)))a.responseStatus='needsAction';
-      else if(previous?.responseStatus)a.responseStatus=previous.responseStatus;
+    if(record.payload_hash!==legacyHash||!rosterMatches) {
+      event??=await organizerEvent(token,target);
+      const item=owner.provider==='google'?normalizeGoogle(event,'UTC'):normalizeMicrosoft(event);
+      const unchanged=record.schedule?sameSchedule(record.schedule,scheduleKey(d)):
+        item&&Date.parse(item.start)===Date.parse(d.selectedTime)&&Date.parse(item.end)===Date.parse(eventEnd(d));
+      for(const a of (body as any).attendees) {
+        if(owner.provider==='google') {
+          const previous=event.attendees?.find((x:any)=>emailOf(x.email)===a.email);
+          if(!unchanged)a.responseStatus='needsAction';
+          else if(previous?.responseStatus)a.responseStatus=previous.responseStatus;
+        }else if(unchanged) {
+          const previous=event.attendees?.find((x:any)=>emailOf(x.emailAddress?.address)===a.emailAddress.address);
+          if(previous?.status)a.status=previous.status;
+        }
+      }
+      await providerFetch(token,target+(owner.provider==='google'?'?sendUpdates=all':''),'PATCH',body);
     }
-    event=await providerFetch(token,target+(owner.provider==='google'?'?sendUpdates=all':''),'PATCH',body);
-    await checked(db.from('meal_calendar_events').update({payload_hash:hash,schedule:scheduleKey(d),status:'sent',updated_at:new Date().toISOString()}).eq('meal_id',id));
+    await checked(db.from('meal_calendar_events').update({payload_hash:hash,schedule:scheduleKey(d),status:'sent',
+      ...(bootstrap?{departed_attendee_hashes:[]}:{}),updated_at:new Date().toISOString()}).eq('meal_id',id));
   }
+  return syncGuestReplies({db,plan,record,owner,hostToken:token},guests,deadline);
+}
+
+type ReplyContext={db:DB;plan:any;record:any;owner:any;hostToken:string};
+type CopyReceipt={email:string;intent_hash:string;event_id:string|null;verified:boolean;legacy_event_id?:string};
+type DesiredReply='accepted'|'tentative'|'declined';
+type CopyStatus=DesiredReply|'pending'|'reconnect'|'restore_in_email'|'changed_in_calendar';
+
+function matchesReplySlot(provider:Provider,event:any,ctx:ReplyContext) {
+  const item=provider==='google'?normalizeGoogle(event,'UTC'):normalizeMicrosoft(event);
+  const d=ctx.plan.details;
+  return Boolean(item&&item.uid===ctx.record.ical_uid&&Date.parse(item.start)===Date.parse(d.selectedTime)&&Date.parse(item.end)===Date.parse(eventEnd(d)));
+}
+function googleAttendee(event:any,email:string) {
+  return event.attendees?.find((a:any)=>a.self)||event.attendees?.find((a:any)=>a.email?.toLowerCase()===email);
+}
+function copyResponse(provider:Provider,event:any,email:string) {
+  if(provider==='google')return googleAttendee(event,email)?.responseStatus;
+  return ({accepted:'accepted',tentativelyAccepted:'tentative',declined:'declined'} as Record<string,string>)[event.responseStatus?.response];
+}
+async function hostDeclined(ctx:ReplyContext,email:string) {
+  const {owner,record,hostToken}=ctx;
+  const event=await organizerEvent(hostToken,(owner.provider==='google'?gBase:mBase)+'/'+encodeURIComponent(record.event_id));
+  if(!matchesReplySlot(owner.provider,event,ctx))return false;
+  return owner.provider==='google'?event.attendees?.find((a:any)=>a.email?.toLowerCase()===email)?.responseStatus==='declined':
+    event.attendees?.find((a:any)=>a.emailAddress?.address?.toLowerCase()===email)?.status?.response==='declined';
+}
+async function readCopy(token:string,base:string,id:string) {
+  try {return await providerFetch(token,base+'/'+encodeURIComponent(id));}
+  catch(error) {
+    if(error instanceof ProviderError&&[404,410].includes(error.status))return null;
+    throw error;
+  }
+}
+
+// A provider event ID is meaningful only in the mailbox that supplied it.
+async function syncReplyCopy(ctx:ReplyContext,guest:any,c:any,desired:DesiredReply,copy:CopyReceipt):Promise<CopyStatus|'stale'> {
+  const {db,plan,record}=ctx;
+  const token=await accessToken(db,c);
+  const base=c.provider==='google'?gBase:mBase;
+  let event:any;
+  if(copy.event_id)event=await readCopy(token,base,copy.event_id);
+  else {
+    const url=new URL(base);
+    if(c.provider==='google')url.searchParams.set('iCalUID',record.ical_uid);
+    else url.searchParams.set('$filter',"iCalUId eq '"+record.ical_uid.replaceAll("'","''")+"'");
+    const result=await providerFetch(token,url.href);
+    const items=c.provider==='google'?result.items:result.value;
+    if(!Array.isArray(items))throw Error('Incomplete invitation lookup');
+    event=items.find((item:any)=>matchesReplySlot(c.provider,item,ctx))||items.find((item:any)=>item.status!=='cancelled'&&!item.isCancelled);
+    if(copy.legacy_event_id&&event&&matchesReplySlot(c.provider,event,ctx)) {
+      // Only an independent UID lookup can bind a legacy ID to this mailbox.
+      // Protect an explicit external RSVP on that previously verified copy.
+      const response=copyResponse(c.provider,event,copy.email);
+      if(event.id===copy.legacy_event_id&&['accepted','tentative','declined'].includes(response)&&response!==desired) {
+        copy.event_id=event.id;
+        copy.verified=true;
+      }
+      delete copy.legacy_event_id;
+    }
+  }
+  const observed=(item:any)=>item&&matchesReplySlot(c.provider,item,ctx)&&copyResponse(c.provider,item,copy.email)===desired;
+  if(observed(event)) {
+    copy.event_id=event.id;
+    copy.verified=true;
+    return desired;
+  }
+  if(!event&&(desired==='declined'||c.provider==='microsoft'&&!copy.verified)&&await hostDeclined(ctx,copy.email)) {
+    // Outlook can remove a declined copy. Only the organizer's receipt for this
+    // mailbox and this slot can confirm that decline after the copy disappears.
+    if(desired==='declined') {copy.verified=true;return desired;}
+    if(!copy.verified)return 'restore_in_email';
+  }
+  if(copy.verified)return 'changed_in_calendar';
+  // An acknowledged write still awaiting read-back must never be submitted twice.
+  if(copy.event_id||!event||!matchesReplySlot(c.provider,event,ctx))return 'pending';
+
+  const latest=await checked(db.from('meal_plans').select('details').eq('id',plan.id).single());
+  const member=await checked(db.from('meal_plan_members').select('response').eq('meal_id',plan.id).eq('account',guest.account).single());
+  if(latest.details.cancelled||!latest.details.calendarEnabled||!sameSchedule(scheduleKey(latest.details),scheduleKey(plan.details))||!sameSchedule(member.response,guest.response))return 'stale';
+  const live=await checked(db.from('meal_calendar_connections').select('subject,email,status').eq('account',guest.account).eq('provider',c.provider).maybeSingle());
+  if(live?.status!=='connected'||live.subject!==c.subject||emailOf(live.email)!==copy.email)return 'stale';
+  if(c.provider==='google') {
+    const self=googleAttendee(event,copy.email);
+    if(!self)throw Error('Attendee not found');
+    await providerFetch(token,base+'/'+encodeURIComponent(event.id)+'?sendUpdates=all','PATCH',
+      {attendeesOmitted:true,attendees:[{email:self.email,responseStatus:desired}]});
+  } else {
+    const action={accepted:'accept',tentative:'tentativelyAccept',declined:'decline'}[desired];
+    await providerFetch(token,base+'/'+encodeURIComponent(event.id)+'/'+action,'POST',{sendResponse:true,comment:'Response confirmed in Enkai.'});
+  }
+  // A 202 acknowledges the write. Keep its ID for read-only retries until the
+  // copy (or the organizer's receipt of a removed decline) proves the response.
+  copy.event_id=event.id;
+  const current=await readCopy(token,base,event.id);
+  copy.verified=Boolean(observed(current)||(!current&&desired==='declined'&&await hostDeclined(ctx,copy.email)));
+  return copy.verified?desired:'pending';
+}
+
+async function syncGuestReplies(ctx:ReplyContext,guests:any[],deadline:number) {
+  const {db,plan,record}=ctx;
+  const replies=await rosterRows(db,plan.id,'meal_calendar_replies','*');
+  const byAccount=new Map<string,any>(replies.map((r:any)=>[r.account,r]));
+  const settled=(guest:any)=>{
+    const previous=byAccount.get(guest.account);
+    return ['accepted','tentative','declined','changed_in_calendar'].includes(previous?.status)&&guest.connections.every((c:any)=>{
+      const copy=previous.calendar_copies?.[c.provider];
+      return copy?.verified&&copy.email===c.email.toLowerCase();
+    });
+  };
+  // A mixed result can already be accepted in the UI while a second mailbox
+  // is still awaiting delivery. Process unfinished guests before routine checks.
+  guests.sort((a,b)=>Number(settled(a))-Number(settled(b)));
   let complete=true;
-  const replies=await checked(db.from('meal_calendar_replies').select('account,status').eq('meal_id',id));
-  guests.sort((a:any,b:any)=>Number(['accepted','tentative','declined','changed_in_calendar'].includes(replies.find((r:any)=>r.account===a.account)?.status))-
-    Number(['accepted','tentative','declined','changed_in_calendar'].includes(replies.find((r:any)=>r.account===b.account)?.status)));
   for(const guest of guests) {
     if(Date.now()>deadline)return false;
-    const vote=guest.response,c=guest.connection;
-    const confirmed=isConfirmed(d,vote);
-    const desired=confirmed?({going:'accepted',maybe:'tentative',declined:'declined'} as any)[vote.attendance]:null;
-    if(!c||!desired) {
-      await checked(db.from('meal_calendar_replies').upsert({meal_id:id,account:guest.account,provider:c?.provider||'email',
-        status:!c?'accept_in_email':'needs_confirmation'},{onConflict:'meal_id,account'}));continue;
+    if(!guest.emails.length) {
+      if(byAccount.has(guest.account))await checked(db.from('meal_calendar_replies').delete().eq('meal_id',plan.id).eq('account',guest.account));
+      continue;
     }
-    const desiredHash=await digest(JSON.stringify([record.ical_uid,scheduleKey(d),desired,c.provider,c.email]));
-    const previous=await checked(db.from('meal_calendar_replies').select('*').eq('meal_id',id).eq('account',guest.account).maybeSingle());
-    try {
-      const guestToken=await accessToken(db,c);
-      const prior=(e:any)=>c.provider==='google'?e.attendees?.find((a:any)=>a.self||a.email?.toLowerCase()===c.email.toLowerCase())?.responseStatus:
-        ({accepted:'accepted',tentativelyAccepted:'tentative',declined:'declined'} as any)[e.responseStatus?.response];
-      const matchesTime=(e:any)=>{
-        const item=c.provider==='google'?normalizeGoogle(e,'UTC'):normalizeMicrosoft(e);
-        return Boolean(item&&Date.parse(item.start)===Date.parse(d.selectedTime)&&Date.parse(item.end)===Date.parse(eventEnd(d)));
-      };
-      const hostReply=async()=>{
-        const hosted=await providerFetch(token,(owner.provider==='google'?gBase:mBase)+'/'+encodeURIComponent(record.event_id));
-        const item=owner.provider==='google'?normalizeGoogle(hosted,'UTC'):normalizeMicrosoft(hosted);
-        if(!item||Date.parse(item.start)!==Date.parse(d.selectedTime)||Date.parse(item.end)!==Date.parse(eventEnd(d)))return null;
-        return owner.provider==='google'?hosted.attendees?.find((a:any)=>a.email?.toLowerCase()===c.email.toLowerCase())?.responseStatus:
-          hosted.attendees?.find((a:any)=>a.emailAddress?.address?.toLowerCase()===c.email.toLowerCase())?.status?.response;
-      };
-      if(previous?.desired_hash===desiredHash&&previous.event_id) {
-        let current:any;
-        try {current=await providerFetch(guestToken,(c.provider==='google'?gBase:mBase)+'/'+encodeURIComponent(previous.event_id));}
-        catch(error) {
-          if(!(error instanceof ProviderError&&[404,410].includes(error.status)))throw error;
-          // A previously verified invitation was removed outside Enkai. Do not
-          // silently recreate it or retry indefinitely as though it were new.
-        }
-        const verified=current?matchesTime(current)&&prior(current)===desired:desired==='declined'&&await hostReply()==='declined';
-        await checked(db.from('meal_calendar_replies').update({status:verified?desired:'changed_in_calendar',updated_at:new Date().toISOString()}).eq('meal_id',id).eq('account',guest.account));
-        continue;
-      }
-      let match:any;
-      if(c.provider==='google') {
-        const url=new URL(gBase);url.searchParams.set('iCalUID',record.ical_uid);
-        const data=await providerFetch(guestToken,url.href);match=data.items?.find((e:any)=>e.status!=='cancelled');
-      } else {
-        const url=new URL(mBase);url.searchParams.set('$filter',"iCalUId eq '"+record.ical_uid.replaceAll("'","''")+"'");
-        const data=await providerFetch(guestToken,url.href);match=data.value?.find((e:any)=>!e.isCancelled);
-      }
-      if(!match) {
-        // Outlook can remove declined invitations. Absence alone is never proof
-        // of a response: verify the organizer's received reply for this slot.
-        const reply=await hostReply();
-        if(desired==='declined'&&reply==='declined') {
-          await checked(db.from('meal_calendar_replies').upsert({meal_id:id,account:guest.account,provider:c.provider,event_id:previous?.event_id||null,desired_hash:desiredHash,status:'declined',updated_at:new Date().toISOString()},{onConflict:'meal_id,account'}));continue;
-        }
-        if(c.provider==='microsoft'&&desired!=='declined'&&reply==='declined') {
-          await checked(db.from('meal_calendar_replies').upsert({meal_id:id,account:guest.account,provider:c.provider,status:'restore_in_email',updated_at:new Date().toISOString()},{onConflict:'meal_id,account'}));continue;
-        }
-        throw Error('Invitation is still arriving');
-      }
-      // Cross-provider updates can arrive after the host's change. Consent is
-      // for the new slot only; never accept the old invitation while waiting.
-      if(!matchesTime(match))throw Error('Updated invitation is still arriving');
-      const latest=await checked(db.from('meal_plans').select('details').eq('id',id).single());
-      const latestMember=await checked(db.from('meal_plan_members').select('response').eq('meal_id',id).eq('account',guest.account).single());
-      if(latest.details.cancelled||!latest.details.calendarEnabled||!sameSchedule(scheduleKey(latest.details),scheduleKey(d))||!sameSchedule(latestMember.response,vote))return false;
-      if(c.provider==='google') {
-        const self=match.attendees?.find((a:any)=>a.self||a.email?.toLowerCase()===c.email.toLowerCase());
-        if(!self)throw Error('Attendee not found');
-        await providerFetch(guestToken,gBase+'/'+encodeURIComponent(match.id)+'?sendUpdates=all','PATCH',
-          {attendeesOmitted:true,attendees:[{email:self.email,responseStatus:desired}]});
-      } else {
-        const action=({accepted:'accept',tentative:'tentativelyAccept',declined:'decline'} as any)[desired];
-        await providerFetch(guestToken,mBase+'/'+encodeURIComponent(match.id)+'/'+action,'POST',{sendResponse:true,comment:'Response confirmed in Enkai.'});
-      }
-      // A 202 is only acknowledgement. Read back before showing Synced.
-      let verify:any;
-      try {verify=await providerFetch(guestToken,(c.provider==='google'?gBase:mBase)+'/'+encodeURIComponent(match.id));}
-      catch(error) {
-        if(!(desired==='declined'&&error instanceof ProviderError&&[404,410].includes(error.status)&&await hostReply()==='declined'))throw error;
-      }
-      if(!verify) {
-        await checked(db.from('meal_calendar_replies').upsert({meal_id:id,account:guest.account,provider:c.provider,event_id:match.id,desired_hash:desiredHash,status:'declined',updated_at:new Date().toISOString()},{onConflict:'meal_id,account'}));continue;
-      }
-      const actual=c.provider==='google'?verify.attendees?.find((a:any)=>a.self||a.email?.toLowerCase()===c.email.toLowerCase())?.responseStatus:
-        ({accepted:'accepted',tentativelyAccepted:'tentative',declined:'declined'} as any)[verify.responseStatus?.response];
-      if(actual!==desired||!matchesTime(verify))throw Error('Calendar response is still syncing');
-      await checked(db.from('meal_calendar_replies').upsert({meal_id:id,account:guest.account,provider:c.provider,event_id:match.id,desired_hash:desiredHash,status:desired,updated_at:new Date().toISOString()},{onConflict:'meal_id,account'}));
-    }catch {
-      complete=false;
-      await checked(db.from('meal_calendar_replies').upsert({meal_id:id,account:guest.account,provider:c.provider,status:c.status==='connected'?'pending':'reconnect',updated_at:new Date().toISOString()},{onConflict:'meal_id,account'}));
+    const vote=guest.response,connections=guest.connections;
+    const desired=isConfirmed(plan.details,vote)?({going:'accepted',maybe:'tentative',declined:'declined'} as Record<string,DesiredReply>)[vote.attendance]:null;
+    const key={meal_id:plan.id,account:guest.account};
+    if(!connections.length||!desired) {
+      await checked(db.from('meal_calendar_replies').upsert({...key,provider:connections[0]?.provider||'email',event_id:null,
+        status:connections.length?'needs_confirmation':'accept_in_email',desired_hash:null,calendar_copies:{}},{onConflict:'meal_id,account'}));
+      continue;
     }
+    const intent=await digest(JSON.stringify([record.ical_uid,scheduleKey(plan.details),desired]));
+    const desiredHash=await digest(JSON.stringify([intent,guest.emails]));
+    const previous=byAccount.get(guest.account);
+    // Legacy hashes covered one mailbox and their event_id could belong to a
+    // different provider. Those rows have no per-copy receipt: discover by UID
+    // afresh, including for a legacy changed_in_calendar. When the address set
+    // changes, keep verified receipts for the same mailbox and RSVP intent.
+    // An explicit app RSVP clears desired_hash to authorize a new response.
+    const previousCopies=previous?.desired_hash?previous.calendar_copies||{}:{};
+    const copies:Record<string,CopyReceipt>={};
+    const results:{provider:Provider;status:CopyStatus}[]=[];
+    for(const c of connections) {
+      const email=c.email.toLowerCase();
+      const prior=previousCopies[c.provider];
+      const copy:CopyReceipt=prior?.email===email&&prior.intent_hash===intent?prior:{email,intent_hash:intent,event_id:null,verified:false};
+      if(!prior&&previous?.event_id&&previous.provider===c.provider) {
+        const oldHash=await digest(JSON.stringify([record.ical_uid,scheduleKey(plan.details),desired,c.provider,c.email]));
+        // A comparison candidate survives delayed delivery. Never use it in a provider URL.
+        if(previous.desired_hash===oldHash)copy.legacy_event_id=previous.event_id;
+      }
+      copies[c.provider]=copy;
+      let status:CopyStatus|'stale'='pending';
+      if(Date.now()<=deadline) {
+        try {status=await syncReplyCopy(ctx,guest,c,desired,copy);}
+        catch {status=c.status==='connected'?'pending':'reconnect';}
+      }
+      if(status==='stale')return false;
+      if(status==='pending'||status==='reconnect')complete=false;
+      results.push({provider:c.provider,status});
+    }
+    // One verified mailbox confirms the app status while other copies can
+    // keep the job queued for delivery or read-back.
+    const priority:CopyStatus[]=[desired,'pending','reconnect','restore_in_email','changed_in_calendar'];
+    const summary=results.sort((a,b)=>priority.indexOf(a.status)-priority.indexOf(b.status))[0];
+    await checked(db.from('meal_calendar_replies').upsert({...key,provider:summary.provider,status:summary.status,
+      event_id:copies[summary.provider].event_id,desired_hash:desiredHash,calendar_copies:copies,updated_at:new Date().toISOString()},{onConflict:'meal_id,account'}));
   }
   return complete;
 }
@@ -452,8 +644,9 @@ export async function calendarAction(db:DB,actor:string,input:any,origin:string|
     return calendarStatus(db,actor);
   }
   if(input.action==='calendar-disconnect') {
-    await checked(db.from('meal_calendar_connections').delete().eq('account',actor).eq('provider',input.provider));
-    await checked(db.from('meal_calendar_oauth_states').delete().eq('account',actor).eq('provider',input.provider));
+    // The RPC also calls the same enqueue operation as enqueueAccount, in the
+    // disconnect transaction, so a lost HTTP response cannot strand the edit.
+    await checked(db.rpc('meal_calendar_disconnect',{actor,target_provider:input.provider}));
     return calendarStatus(db,actor);
   }
   if(input.action==='calendar-refresh') {await enqueueAccount(db,actor);return {queued:true};}

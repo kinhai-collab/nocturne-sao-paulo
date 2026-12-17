@@ -2,7 +2,7 @@ import {strict as assert} from 'node:assert';
 import {exportJWK, generateKeyPair, SignJWT} from 'npm:jose@6.2.12';
 import {syncDinner,checkConflicts,calendarAction,schedulingBusyCheck,eventsInRange,digest,finishConnection} from '../supabase/functions/_shared/calendar.ts';
 import {ServerDelegate} from '../supabase/functions/_shared/scheduling.ts';
-import {scheduleKey} from '../supabase/functions/_shared/calendar-core.ts';
+import {eventPayload,scheduleKey} from '../supabase/functions/_shared/calendar-core.ts';
 const b64=(b:Uint8Array)=>btoa(String.fromCharCode(...b)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 const encoder=new TextEncoder();
 const testKey=new Uint8Array(32).fill(7);
@@ -16,17 +16,75 @@ async function cipher(role:string,provider:string) {
   return b64(iv)+'.'+b64(new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode(provider+':'+role)},key,encoder.encode(role))));
 }
 function memoryDB(tables:Record<string,any[]>) {
-  return {from(table:string){
+  function enqueueAccount(account:string){
+    const owned=(tables.meal_plans||[]).filter(p=>p.owner===account).map(p=>p.id);
+    const joined=(tables.meal_plan_members||[]).filter(m=>m.account===account).map(m=>m.meal_id);
+    for(const meal_id of new Set([...owned,...joined]))(tables.meal_calendar_jobs??=[]).push({meal_id});
+  }
+  return {rpc(name:string,args:any){
+    // Model the roster effects used by sync; tests/calendar-invitees.sql
+    // executes the real RPC, constraints, and triggers in PGlite.
+    if(name==='meal_calendar_disconnect'){
+      const match=(row:any)=>row.account===args.actor&&row.provider===args.target_provider;
+      const connection=tables.meal_calendar_connections.find(match);
+      tables.meal_calendar_connections=tables.meal_calendar_connections.filter(row=>!match(row));
+      tables.meal_calendar_oauth_states=(tables.meal_calendar_oauth_states||[]).filter(row=>!match(row));
+      if(connection){
+        const email=connection.email.toLowerCase();
+        const remaining=tables.meal_calendar_connections.find(c=>c.account===args.actor&&c.email.toLowerCase()===email);
+        const source=remaining?.provider||'disconnected';
+        for(const member of tables.meal_plan_members.filter(m=>m.account===args.actor)){
+          if(!tables.meal_calendar_events.some(e=>e.meal_id===member.meal_id&&e.account!==args.actor))continue;
+          const rows=tables.meal_calendar_invitees??=[];
+          const row=rows.find(i=>i.account===args.actor&&i.meal_id===member.meal_id&&i.email===email);
+          if(row?.source===connection.provider||row?.source==='disconnected')row.source=source;
+          else if(!row)rows.push({meal_id:member.meal_id,account:args.actor,email,source});
+        }
+      }
+      enqueueAccount(args.actor);
+      return {data:null,error:null};
+    }
+    if(name==='meal_calendar_enqueue_account')enqueueAccount(args.actor);
+    else{
+      assert.equal(name,'meal_calendar_enqueue');
+      (tables.meal_calendar_jobs??=[]).push({meal_id:args.target});
+    }
+    return {data:null,error:null};
+  },from(table:string){
     tables[table]??=[];
     let filters:((r:any)=>boolean)[]=[],op='select',value:any,options:any={},one=false;
+    const order:string[]=[];
+    let first=0,last=999;
     const q:any={select(){return q;},eq(k:string,v:any){filters.push(r=>r[k]===v);return q;},neq(k:string,v:any){filters.push(r=>r[k]!==v);return q;},in(k:string,v:any[]){filters.push(r=>v.includes(r[k]));return q;},
       lt(k:string,v:string){filters.push(r=>r[k]<v);return q;},gt(k:string,v:string){filters.push(r=>r[k]>v);return q;},
+      order(key:string){order.push(key);return q;},range(from:number,to:number){first=from;last=Math.min(to,from+999);return q;},
       delete(){op='delete';return q;},insert(v:any){op='insert';value=v;return q;},update(v:any){op='update';value=v;return q;},upsert(v:any,o:any){op='upsert';value=v;options=o;return q;},
       maybeSingle(){one=true;return q;},single(){one=true;return q;},then(resolve:any){
         let rows=tables[table].filter(r=>filters.every(f=>f(r)));
-        if(op==='delete')tables[table]=tables[table].filter(r=>!rows.includes(r));
+        if(op==='select'){
+          rows.sort((a,b)=>{
+            for(const k of order){if(a[k]<b[k])return -1;if(a[k]>b[k])return 1;}
+            return 0;
+          });
+          rows=rows.slice(first,last+1);
+        }
+        if(op==='delete'){
+          tables[table]=tables[table].filter(r=>!rows.includes(r));
+          if(table==='meal_plan_members'){
+            for(const child of ['meal_calendar_invitees','meal_calendar_legacy_attendees','meal_calendar_replies']){
+              if(tables[child])tables[child]=tables[child].filter(i=>!rows.some(m=>m.meal_id===i.meal_id&&m.account===i.account));
+            }
+          }
+        }
         if(op==='insert'){const r={event_key:crypto.randomUUID(),...structuredClone(value)};tables[table].push(r);rows=[r];}
-        if(op==='upsert'){const keys=options.onConflict.split(',');let r=tables[table].find(r=>keys.every((k:string)=>r[k]===value[k]));if(r)Object.assign(r,structuredClone(value));else{r=structuredClone(value);tables[table].push(r);}rows=[r];}
+        if(op==='upsert'){
+          const keys=options.onConflict.split(',');
+          rows=(Array.isArray(value)?value:[value]).map(value=>{
+            const existing=tables[table].find(r=>keys.every((k:string)=>r[k]===value[k]));
+            if(existing){if(!options.ignoreDuplicates)Object.assign(existing,structuredClone(value));return existing;}
+            const row=structuredClone(value);tables[table].push(row);return row;
+          });
+        }
         if(op==='update')rows.forEach(r=>Object.assign(r,structuredClone(value)));
         return Promise.resolve({data:structuredClone(one?rows[0]||null:rows),error:null}).then(resolve);
       }};return q;
@@ -205,6 +263,314 @@ for(const hostProvider of ['google','microsoft'])for(const guestProvider of ['go
     }finally{globalThis.fetch=original;}
   });
 }
+type GuestProvider='google'|'microsoft';
+const guestEmails={google:'google@example.test',microsoft:'outlook@example.test'};
+const bothEmails=[guestEmails.google,guestEmails.microsoft];
+async function connection(account:string,provider:GuestProvider,email:string){
+  return {account,provider,subject:account,email,refresh_cipher:await cipher(account,provider),status:'connected'};
+}
+
+// Google organizer with independently delivered copies. Provider IDs deliberately differ
+// so a direct lookup through the wrong mailbox is observable even if sync catches its 404.
+async function multiCalendarDinner(existingAttendees?:string[]){
+  const details={title:'Dinner',selectedTime:'2099-12-24T17:00:00.000Z',duration:90,timeZone:'UTC',
+    restaurant:'Cafe',location:'Toronto',calendarEnabled:true,status:'Unbooked'};
+  const vote={attendance:'going',calendarAccept:true,confirmedSchedule:scheduleKey(details)};
+  const connections=await Promise.all([
+    connection('host','google','host@example.test'),connection('guest','google',guestEmails.google),
+    connection('guest','microsoft',guestEmails.microsoft),
+  ]);
+  const tables:Record<string,any[]>={meal_plans:[{id:'meal',owner:'host',details}],meal_plan_members:[{meal_id:'meal',account:'guest',response:vote}],
+    meal_calendar_connections:connections,meal_calendar_profiles:[],meal_calendar_events:[],meal_calendar_replies:[],meal_calendar_invitees:[]};
+  const db=memoryDB(tables);
+  const oldBody=eventPayload('google','meal',details,existingAttendees||[]);
+  const uid='original-ical-uid';
+  let hosted:any;
+  if(existingAttendees){
+    hosted={...oldBody,id:'original-host-id',iCalUID:uid,attendees:existingAttendees.map(email=>({email,responseStatus:'accepted'}))};
+    tables.meal_calendar_events.push({meal_id:'meal',account:'host',provider:'google',email:'host@example.test',status:'sent',
+      schedule:scheduleKey(details),event_id:hosted.id,ical_uid:uid,payload_hash:await digest(JSON.stringify(oldBody))});
+  }
+  const responses:Record<GuestProvider,string>={google:'needsAction',microsoft:'needsAction'};
+  for(const p of ['google','microsoft'] as const)if(existingAttendees?.includes(guestEmails[p]))responses[p]='accepted';
+  const unavailable=new Set<GuestProvider>(),removed=new Set<GuestProvider>(),deferResponse=new Set<GuestProvider>();
+  const ids={google:'google-guest-copy',microsoft:'outlook-guest-copy'};
+  const wrongLookups:string[]=[],writes:GuestProvider[]=[],hostWrites:{method:string;attendees:any[];id:string;sendUpdates:string|null}[]=[];
+  function fetchMock(input:any,init:any={}):Promise<Response>{
+    const url=new URL(String(input)),method=init.method||'GET';
+    if(url.pathname.endsWith('/token'))return Promise.resolve(Response.json({access_token:new URLSearchParams(init.body).get('refresh_token')}));
+    const actor=init.headers.Authorization.split(' ')[1],provider:GuestProvider=url.hostname==='www.googleapis.com'?'google':'microsoft';
+    const body=init.body?JSON.parse(init.body):null;
+    if(actor==='host'){
+      if(method==='POST'||method==='PATCH'){
+        if(method==='POST'&&hosted)throw Error('Unexpected recreation of an existing event');
+        const id=hosted?.id||body.id;
+        hostWrites.push({method,attendees:structuredClone(body.attendees),id,sendUpdates:url.searchParams.get('sendUpdates')});
+        hosted={...hosted,...body,id,iCalUID:uid};
+      }
+      assert(method==='POST'||(hosted&&url.pathname.endsWith('/'+hosted.id)));
+      return Promise.resolve(Response.json(hosted));
+    }
+    assert.equal(actor,'guest');
+    const address=guestEmails[provider],direct=!url.pathname.endsWith('/events');
+    if(direct&&!url.pathname.split('/').includes(ids[provider])){
+      wrongLookups.push(url.pathname);
+      return Promise.resolve(new Response(null,{status:404}));
+    }
+    if(unavailable.has(provider))return Promise.resolve(new Response(null,{status:503}));
+    const attendee=hosted?.attendees.find((a:any)=>a.email.toLowerCase()===address);
+    const exists=attendee&&!removed.has(provider);
+    const google=provider==='google';
+    if(method!=='GET'){
+      assert(exists,'The guest can only reply after the invitation arrives');
+      writes.push(provider);
+      if(!deferResponse.has(provider)){
+        if(google){assert.equal(body.attendees[0].email,address);responses[provider]=body.attendees[0].responseStatus;}
+        else{assert(url.pathname.endsWith('/accept'));responses[provider]='accepted';}
+        attendee.responseStatus=responses[provider];
+      }
+      if(!google)return Promise.resolve(new Response(null,{status:202}));
+    }
+    const copy=exists?{id:ids[provider],start:hosted.start,end:hosted.end,...(google?
+      {iCalUID:uid,attendees:[{email:address,self:true,responseStatus:responses[provider]}]}:
+      {iCalUId:uid,responseStatus:{response:responses[provider]}})}:null;
+    if(direct)return Promise.resolve(copy?Response.json(copy):new Response(null,{status:404}));
+    if(google)assert.equal(url.searchParams.get('iCalUID'),uid);
+    else assert.equal(url.searchParams.get('$filter'),"iCalUId eq '"+uid+"'");
+    return Promise.resolve(Response.json({[google?'items':'value']:copy?[copy]:[]}));
+  }
+  return {db,tables,details,responses,unavailable,removed,deferResponse,writes,hostWrites,wrongLookups,fetchMock,ids,uid,
+    removeHostAttendee(email:string){hosted.attendees=hosted.attendees.filter((a:any)=>a.email.toLowerCase()!==email);},
+    externalReply(provider:GuestProvider,response:string){
+      responses[provider]=response;hosted.attendees.find((a:any)=>a.email===guestEmails[provider]).responseStatus=response;
+    },
+    emails:()=>hosted?.attendees.map((a:any)=>a.email),sync:()=>syncDinner(db,'meal'),
+    status:()=>tables.meal_calendar_replies.find(row=>row.account==='guest')?.status};
+}
+async function withCalendars(initial:string[]|undefined,test:(fixture:Awaited<ReturnType<typeof multiCalendarDinner>>)=>Promise<void>){
+  const fixture=await multiCalendarDinner(initial),original=globalThis.fetch;
+  const unexpected:unknown[]=[];
+  globalThis.fetch=async(input,init)=>{
+    try{return await fixture.fetchMock(input,init);}
+    catch(error){unexpected.push(error);throw error;}
+  };
+  try{
+    await test(fixture);
+    assert.deepEqual(fixture.wrongLookups,[],'A calendar event ID belongs only to its own provider');
+    assert.deepEqual(unexpected,[],'Production error handling must not hide a failed provider-mock assertion');
+  }
+  finally{globalThis.fetch=original;}
+}
+
+Deno.test('A guest with two calendars is invited and verified on both, independently of connection order',async()=>{
+  await withCalendars(undefined,async f=>{
+    // An unavailable calendar can still receive invitations. A declined member stays invited.
+    f.tables.meal_plan_members.push({meal_id:'meal',account:'declined',response:{attendance:'declined'}});
+    f.tables.meal_calendar_connections.push({...await connection('declined','microsoft','OTHER@example.test'),status:'reconnect'});
+    // Neither an organizer address nor a differently cased duplicate should appear a second time.
+    f.tables.meal_calendar_connections.push(await connection('host','microsoft','second-host@example.test'));
+    for(const [account,email] of [['alias','GOOGLE@example.test'],['organizer-alias','HOST@example.test'],['second-host','SECOND-HOST@example.test']]){
+      f.tables.meal_plan_members.push({meal_id:'meal',account,response:{}});
+      f.tables.meal_calendar_profiles.push({account,email});
+    }
+    const expected=[guestEmails.google,'other@example.test',guestEmails.microsoft];
+    await f.sync();
+    assert.deepEqual(f.emails(),expected);
+    assert.equal(f.status(),'accepted');
+    assert.deepEqual(f.writes.slice().sort(),['google','microsoft']);
+    f.tables.meal_calendar_connections.reverse();
+    await f.sync();
+    f.details.title='Updated title';
+    await f.sync();
+    assert.deepEqual(f.emails(),expected);
+    assert.equal(f.status(),'accepted');
+    assert.equal(f.writes.length,2,'No response is sent twice');
+    assert.equal(f.hostWrites.filter(w=>w.method==='POST').length,1);
+    assert.equal(f.hostWrites.filter(w=>w.method==='PATCH').length,1);
+    for(const write of f.hostWrites)assert.deepEqual(write.attendees.map(a=>a.email),expected,'Neither creation nor a PATCH may omit an invited address');
+  });
+});
+
+Deno.test('An existing Google event gains its missing Outlook attendee and repairs an old provider-mismatched reply',async()=>{
+  await withCalendars([guestEmails.google],async f=>{
+    f.tables.meal_calendar_connections.reverse(); // Outlook now comes first.
+    const priorHash=await digest(JSON.stringify([f.uid,scheduleKey(f.details),'accepted','microsoft',guestEmails.microsoft]));
+    f.tables.meal_calendar_replies.push({meal_id:'meal',account:'guest',provider:'microsoft',event_id:f.ids.google,
+      desired_hash:priorHash,status:'changed_in_calendar'});
+    assert.equal(await f.sync(),true);
+    assert.equal(f.hostWrites.length,1);
+    const patch=f.hostWrites[0];
+    assert.equal(patch.method,'PATCH');assert.equal(patch.sendUpdates,'all');assert.equal(patch.id,'original-host-id');
+    assert.deepEqual(patch.attendees.map(a=>a.email),bothEmails);
+    assert.equal(patch.attendees[0].responseStatus,'accepted');
+    assert.equal(f.tables.meal_calendar_events[0].ical_uid,f.uid);
+    assert.equal(f.tables.meal_calendar_events[0].event_id,'original-host-id');
+    assert.deepEqual(f.writes,['microsoft'],'The existing acceptance is verified and the new Outlook copy is accepted');
+    assert.equal(f.status(),'accepted');
+    assert.notEqual(f.tables.meal_calendar_replies[0].desired_hash,priorHash);
+    assert.deepEqual(f.tables.meal_calendar_invitees.map(row=>row.email).sort(),bothEmails);
+    await f.sync();assert.equal(f.hostWrites.length,1);assert.equal(f.writes.length,1);
+  });
+});
+
+Deno.test('Legacy replies preserve an explicit external RSVP only after the same copy is rediscovered',async()=>{
+  for(const response of ['declined','needsAction'])await withCalendars([guestEmails.google],async f=>{
+    f.tables.meal_calendar_connections=f.tables.meal_calendar_connections.filter(c=>c.account!=='guest'||c.provider==='google');
+    f.externalReply('google',response);
+    const oldHash=await digest(JSON.stringify([f.uid,scheduleKey(f.details),'accepted','google',guestEmails.google]));
+    f.tables.meal_calendar_replies.push({meal_id:'meal',account:'guest',provider:'google',event_id:f.ids.google,
+      desired_hash:oldHash,status:'changed_in_calendar'});
+    // A missing legacy copy could still be in transit. Its unbound ID cannot prove deletion.
+    f.removed.add('google');
+    assert.equal(await f.sync(),false);assert.equal(f.status(),'pending');assert.deepEqual(f.writes,[]);
+    f.removed.delete('google');
+    assert.equal(await f.sync(),true);
+    if(response==='declined'){
+      assert.equal(f.status(),'changed_in_calendar');assert.deepEqual(f.writes,[]);
+      assert.equal(await f.sync(),true);assert.equal(f.responses.google,'declined');assert.deepEqual(f.writes,[]);
+    }else{
+      assert.equal(f.status(),'accepted');assert.deepEqual(f.writes,['google']);
+    }
+  });
+});
+
+Deno.test('A verified guest keeps an external RSVP when another address is connected',async()=>{
+  await withCalendars(undefined,async f=>{
+    const outlook=f.tables.meal_calendar_connections.pop();
+    await f.sync();const originalHash=f.tables.meal_calendar_replies[0].desired_hash;
+    assert.deepEqual(f.writes,['google']);
+    f.externalReply('google','declined');
+    f.tables.meal_calendar_connections.unshift(outlook);
+    await f.sync();
+    assert.deepEqual(f.emails(),bothEmails);
+    assert.equal(f.hostWrites.at(-1)?.attendees[0].responseStatus,'declined');
+    assert.equal(f.responses.google,'declined');assert.equal(f.responses.microsoft,'accepted');
+    assert.notEqual(f.tables.meal_calendar_replies[0].desired_hash,originalHash);
+    assert.deepEqual(f.writes,['google','microsoft']);
+    assert.equal(f.status(),'accepted','The verified Outlook response counts even though Google differs');
+    f.removed.add('google');
+    await f.sync();assert.equal(f.status(),'accepted');assert.equal(f.writes.length,2);
+    f.unavailable.add('microsoft');
+    await f.sync();assert.notEqual(f.status(),'changed_in_calendar','An outage on the only matching calendar cannot establish an external change');
+  });
+});
+
+Deno.test('Outlook returning 202 while its copy is unconfirmed never verifies acceptance',async()=>{
+  await withCalendars(undefined,async f=>{
+    f.tables.meal_calendar_connections=f.tables.meal_calendar_connections.filter(c=>c.account!=='guest'||c.provider==='microsoft');
+    f.deferResponse.add('microsoft');
+    assert.equal(await f.sync(),false);assert.equal(f.status(),'pending');
+    assert.deepEqual(f.writes,['microsoft']);
+    assert.equal(await f.sync(),false);assert.deepEqual(f.writes,['microsoft'],'A pending acknowledgment can be read again without another POST');
+    f.responses.microsoft='accepted';
+    assert.equal(await f.sync(),true);assert.equal(f.status(),'accepted');assert.equal(f.writes.length,1);
+  });
+});
+
+Deno.test('Disconnect queues the dinner and removes only that address, including a last connection matching the profile',async()=>{
+  await withCalendars(undefined,async f=>{
+    f.tables.meal_calendar_profiles.push({account:'guest',email:guestEmails.google});
+    await f.sync();
+    for(const provider of ['microsoft','google'] as const){
+      await calendarAction(f.db,'guest',{action:'calendar-disconnect',provider});
+      assert.equal(f.tables.meal_calendar_jobs.pop()?.meal_id,'meal');
+      await f.sync();assert.deepEqual(f.emails(),provider==='microsoft'?[guestEmails.google]:[]);
+    }
+  });
+});
+
+Deno.test('Profile-only invites accumulate across sign-ins',async()=>{
+  await withCalendars(undefined,async f=>{
+    f.tables.meal_calendar_connections=f.tables.meal_calendar_connections.filter(c=>c.account!=='guest');
+    const profile={account:'guest',email:'old@example.test'};
+    f.tables.meal_calendar_profiles.push(profile);
+    await f.sync();assert.deepEqual(f.emails(),['old@example.test']);assert.equal(f.status(),'accept_in_email');
+    profile.email='new@example.test';
+    await f.sync();assert.deepEqual(f.emails(),['new@example.test','old@example.test']);
+  });
+});
+
+Deno.test('Invited profile addresses survive new connections and sign-ins until the member leaves',async()=>{
+  const first='prior-profile@example.test',second='other-profile@example.test';
+  await withCalendars([first],async f=>{
+    // Restore a pre-ledger, already-invited profile address even when calendars were connected since.
+    const profile={account:'guest',email:first};f.tables.meal_calendar_profiles.push(profile);
+    await f.sync();assert.deepEqual(f.emails(),[...bothEmails,first].sort());
+    profile.email=second;
+    await f.sync();assert.deepEqual(f.emails(),[...bothEmails,first].sort());
+    f.tables.meal_plan_members.push({meal_id:'meal',account:'another',response:{}});
+    f.tables.meal_calendar_profiles.push({account:'another',email:'remaining@example.test'});
+    await f.sync();
+    await f.db.from('meal_plan_members').delete().eq('meal_id','meal').eq('account','guest');
+    await f.sync();assert.deepEqual(f.emails(),['remaining@example.test']);
+    assert(!f.tables.meal_calendar_invitees.some(r=>r.account==='guest'));
+  });
+});
+
+Deno.test('A linked account syncs its surviving calendars and preserves its dropped duplicate address',async()=>{
+  const linked='previous-outlook@example.test';
+  await withCalendars([linked],async f=>{
+    // The PGlite link fixture checks how the trigger produces this canonical row.
+    f.tables.meal_calendar_invitees.push({meal_id:'meal',account:'guest',email:linked,source:'legacy_candidate'},
+      {meal_id:'meal',account:'guest',email:'never-invited@example.test',source:'legacy_candidate'});
+    await f.sync();
+    assert.deepEqual(f.emails(),[...bothEmails,linked].sort());
+    await f.sync();assert.deepEqual(f.emails(),[...bothEmails,linked].sort());
+    assert.equal(f.status(),'accepted');
+    assert.deepEqual(f.writes.slice().sort(),['google','microsoft']);
+  });
+});
+
+Deno.test('An unattributed attendee on a legacy event survives restoration while an original guest remains',async()=>{
+  const former='old-address@example.test',removed='other-old-address@example.test',knownDeparted='departed@example.test';
+  const hash=async(email:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode('meal/'+email))),
+    byte=>byte.toString(16).padStart(2,'0')).join('');
+  await withCalendars([former,removed,knownDeparted],async f=>{
+    // A departed guest's obsolete attendee can still be on the host event while its cancellation is queued.
+    f.tables.meal_calendar_events[0].departed_attendee_hashes=[await hash(knownDeparted)];
+    assert.equal(await f.sync(),true);
+    const expected=[...bothEmails,former,removed].sort();
+    assert.deepEqual(f.emails(),expected);
+    assert.equal(f.hostWrites.length,1);assert.equal(f.hostWrites[0].method,'PATCH');
+    assert(f.hostWrites[0].attendees.filter(a=>[former,removed].includes(a.email)).every(a=>a.responseStatus==='accepted'));
+    assert.deepEqual(f.writes.slice().sort(),['google','microsoft']);assert.equal(f.status(),'accepted');
+    assert.deepEqual(f.tables.meal_calendar_invitees.map(r=>r.email).sort(),bothEmails);
+    const claims=f.tables.meal_calendar_legacy_attendees;
+    assert.deepEqual(claims.map(r=>r.attendee_hash).sort(),[await hash(former),await hash(removed)].sort());
+    assert(claims.every(r=>r.account==='guest'&&r.meal_id==='meal'));
+    for(const email of [former,removed,knownDeparted])assert(!JSON.stringify(f.tables).includes(email),'Unattributed email is read from the organizer, never stored');
+
+    f.details.title='Edited after restoration';await f.sync();
+    assert.deepEqual(f.emails(),expected);assert.equal(f.hostWrites.length,2);
+    f.removeHostAttendee(removed);
+    f.tables.meal_plan_members.push({meal_id:'meal',account:'new-guest',response:{}});
+    f.tables.meal_calendar_profiles.push({account:'new-guest',email:'new-guest@example.test'});
+    await f.sync();assert.deepEqual(f.emails(),[...bothEmails,former,'new-guest@example.test'].sort());
+
+    await f.db.from('meal_plan_members').delete().eq('meal_id','meal').eq('account','guest');
+    await f.sync();assert.deepEqual(f.emails(),['new-guest@example.test']);
+    assert.deepEqual(f.tables.meal_calendar_legacy_attendees,[],'A later member cannot inherit an unidentified legacy invitation');
+  });
+});
+
+Deno.test('Calendar sync retains a sticky invitee beyond the default PostgREST result limit',async()=>{
+  const sticky='zzz-prior-calendar@example.test';
+  await withCalendars([...bothEmails,sticky],async f=>{
+    // This dinner has already had its first upgraded sync, so no legacy provider read can recover a truncated ledger.
+    const event=f.tables.meal_calendar_events[0];event.payload_hash='v2:'+event.payload_hash;
+    const rows=f.tables.meal_calendar_invitees;
+    for(let i=0;i<1001;i++){
+      rows.push({meal_id:'meal',account:'guest',email:'disconnected-'+i+'@example.test',source:'disconnected'});
+    }
+    rows.push({meal_id:'meal',account:'guest',email:sticky,source:'linked'});
+    f.details.title='Edited dinner';
+    assert.equal(await f.sync(),true);
+    assert.deepEqual(f.emails(),[...bothEmails,sticky]);
+    assert.equal(f.hostWrites.length,1);assert.equal(f.hostWrites[0].method,'PATCH');
+    assert.equal(f.hostWrites[0].attendees.at(-1)?.responseStatus,'accepted');
+  });
+});
+
 Deno.test('An unavailable calendar is unknown, never falsely conflict-free; outsiders cannot query conflicts',async()=>{
   const db=memoryDB({meal_calendar_connections:[{account:'a',provider:'google',status:'reconnect'}],meal_calendar_events:[],
     meal_plans:[{id:'meal',owner:'a',details:{times:['2026-12-24T17:00:00Z'],duration:90}}],meal_plan_members:[]});
